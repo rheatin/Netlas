@@ -60,12 +60,12 @@ enum AutoCheckInterval: Int, CaseIterable, Identifiable {
 
 @MainActor
 final class UpdateService: ObservableObject {
-    static let githubOwner = "rheatin"
-    static let githubRepo = "Netlas"
+    nonisolated static let githubOwner = "rheatin"
+    nonisolated static let githubRepo = "Netlas"
     /// 走 GitHub Releases CDN 静态清单，不受 api.github.com 共享 IP 60次/小时限流影响，并自带 SHA-256 校验。
-    static let defaultFeedURL = "https://github.com/\(githubOwner)/\(githubRepo)/releases/latest/download/appcast.json"
-    static let fallbackAPIFeedURL = "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest"
-    static let releasesPageURL = URL(string: "https://github.com/\(githubOwner)/\(githubRepo)/releases")!
+    nonisolated static let defaultFeedURL = "https://github.com/\(githubOwner)/\(githubRepo)/releases/latest/download/appcast.json"
+    nonisolated static let fallbackAPIFeedURL = "https://api.github.com/repos/\(githubOwner)/\(githubRepo)/releases/latest"
+    nonisolated static let releasesPageURL = URL(string: "https://github.com/\(githubOwner)/\(githubRepo)/releases")!
 
     private static let autoCheckKey = "netlas.autoCheckUpdates"
     private static let intervalHoursKey = "netlas.autoCheckIntervalHours"

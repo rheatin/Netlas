@@ -860,8 +860,8 @@ check("14.8 Project/Node customFields 保存重载完整保留",
       && customFieldsReloaded.nodes[0].customFields?["aiReview"] == "pending")
 
 // 15. 内置 GitHub Releases 源与定时检查触发逻辑
-check("15.1 默认更新源固定指向 rheatin/Netlas Releases API",
-      UpdateService.defaultFeedURL == "https://api.github.com/repos/rheatin/Netlas/releases/latest")
+check("15.1 默认更新源固定指向 rheatin/Netlas Releases 静态清单",
+      UpdateService.defaultFeedURL == "https://github.com/rheatin/Netlas/releases/latest/download/appcast.json")
 let checkNow = Date(timeIntervalSince1970: 1_800_000_000)
 check("15.2 自动检查关闭时不触发",
       !UpdateService.shouldRunScheduledCheck(enabled: false, intervalHours: 24, lastCheckedAt: nil, now: checkNow))

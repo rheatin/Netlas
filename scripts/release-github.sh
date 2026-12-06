@@ -23,6 +23,15 @@ SHA256=$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')
 echo "Packaged: $ZIP_PATH"
 echo "SHA-256:  $SHA256"
 
+DOWNLOAD_URL="https://github.com/rheatin/Netlas/releases/download/${TAG}/Netlas-${VERSION}.zip"
+APPCAST_PATH="dist/appcast.json"
+jq -n \
+  --arg version "$VERSION" \
+  --arg notes "$NOTES" \
+  --arg downloadURL "$DOWNLOAD_URL" \
+  --arg sha256 "$SHA256" \
+  '{version: $version, notes: $notes, downloadURL: $downloadURL, sha256: $sha256}' > "$APPCAST_PATH"
+
 BODY=$(cat <<EOF
 ${NOTES}
 
@@ -33,10 +42,10 @@ EOF
 )
 
 if gh release view "$TAG" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$ZIP_PATH" --clobber
+  gh release upload "$TAG" "$ZIP_PATH" "$APPCAST_PATH" --clobber
   gh release edit "$TAG" --notes "$BODY"
 else
-  gh release create "$TAG" "$ZIP_PATH" --title "Netlas ${TAG}" --notes "$BODY"
+  gh release create "$TAG" "$ZIP_PATH" "$APPCAST_PATH" --title "Netlas ${TAG}" --notes "$BODY"
 fi
 
 echo "Published GitHub Release: https://github.com/rheatin/Netlas/releases/tag/${TAG}"

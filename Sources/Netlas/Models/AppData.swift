@@ -12,6 +12,18 @@ struct AppData: Codable {
 
     static let currentSchemaVersion = 2
 
+    /// 全新空工作区（首次启动不自动灌入示范数据）。
+    static func empty(template: WorkspaceTemplate = .general) -> AppData {
+        AppData(
+            schemaVersion: currentSchemaVersion,
+            projects: [],
+            nodes: [],
+            links: [],
+            triggeredAlerts: [],
+            workspaceTemplate: template
+        )
+    }
+
     init(
         schemaVersion: Int = currentSchemaVersion,
         projects: [Project],
@@ -433,7 +445,7 @@ struct AppData: Codable {
                 ],
                 reminders: [
                     ReminderRule(daysBefore: 5, hour: 9, minute: 0, message: "向客户发送答辩状与反请求初稿确认"),
-                    ReminderRule(daysBefore: 2, hour: 9, minute: 0, message: "完成签章并向北仲窗口/线上提交"),
+                    ReminderRule(daysBefore: 2, hour: 9, minute: 0, urgency: .alarm, message: "完成签章并向北仲窗口/线上提交"),
                 ]
             ),
             Node(

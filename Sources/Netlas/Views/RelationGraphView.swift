@@ -75,6 +75,14 @@ struct RelationGraphView: View {
     }
 
     var body: some View {
+        if store.data.projects.isEmpty {
+            EmptyWorkspaceWelcomeView(store: store)
+        } else {
+            populatedBody
+        }
+    }
+
+    private var populatedBody: some View {
         ZStack {
             WarmCanvasBackground()
 

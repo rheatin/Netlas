@@ -127,7 +127,7 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、\(store.vocabulary.stakeholderLabel)…",
+                "筛选\(store.vocabulary.projectNoun)或\(store.vocabulary.codeLabel)…",
                 text: $searchText
             )
                 .textFieldStyle(.plain)

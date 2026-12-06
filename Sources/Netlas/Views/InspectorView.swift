@@ -1,6 +1,24 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum ReminderComposerMode: String, CaseIterable, Identifiable {
+    case daysBefore
+    case minutesBefore
+    case allDayMorning
+    case exactDate
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .daysBefore: return "提前几天"
+        case .minutesBefore: return "日程前分钟"
+        case .allDayMorning: return "当天晨间"
+        case .exactDate: return "指定时刻"
+        }
+    }
+}
+
 /// Inspector（右侧栏）：选中节点的完整编辑器。
 /// 按 Apple HIG macOS 26 Inspector 组织：状态横幅 → 基本信息 → 时间与期限 → 子动作清单 → 阶梯提醒 → 所属案件与层级 → 关联与交集 → 危险区。
 struct InspectorView: View {
@@ -9,9 +27,13 @@ struct InspectorView: View {
     @State private var showDeleteConfirm = false
     @State private var newChecklistTitle = ""
     @State private var showAddReminder = false
+    @State private var newScheduleMode: ReminderComposerMode = .daysBefore
     @State private var newDaysBefore = 3
     @State private var newReminderHour = 9
     @State private var newReminderMinute = 0
+    @State private var newMinutesBefore = 30
+    @State private var newExactDate = Date().addingTimeInterval(3600)
+    @State private var newUrgency: ReminderUrgency = .standard
     @State private var newReminderMessage = ""
     @State private var showNewLinkSheet = false
     @State private var editingLink: NodeLink?
@@ -55,10 +77,13 @@ struct InspectorView: View {
         let isOverdue = node.isOverdue(relativeTo: now)
         let isStatutoryActive = node.deadlineKind == .statutory && !node.status.isTerminal
         let progress = node.checklistProgress
+        let morningHour = store.reminderScheduler.dailyBriefingHour
+        let morningMinute = store.reminderScheduler.dailyBriefingMinute
         let sortedReminders = node.reminders.sorted { lhs, rhs in
-            if lhs.daysBefore != rhs.daysBefore { return lhs.daysBefore > rhs.daysBefore }
-            if lhs.hour != rhs.hour { return lhs.hour < rhs.hour }
-            return lhs.minute < rhs.minute
+            let lhsDate = lhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
+            let rhsDate = rhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            return lhs.message < rhs.message
         }
         let sameCaseParents = sameCaseParentCandidates(for: node)
         let relatedLinks = store.links(involving: nodeID)
@@ -230,28 +255,22 @@ struct InspectorView: View {
 
                 DisclosureGroup("添加自定义提醒", isExpanded: $showAddReminder) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Stepper("提前 \(newDaysBefore) 天", value: $newDaysBefore, in: 0...365)
-
-                        HStack(spacing: 8) {
-                            Text("提醒时间")
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Picker("时", selection: $newReminderHour) {
-                                ForEach(0..<24, id: \.self) { hour in
-                                    Text(String(format: "%02d时", hour)).tag(hour)
-                                }
+                        Picker("提醒方式", selection: $newScheduleMode) {
+                            ForEach(ReminderComposerMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
                             }
-                            .labelsHidden()
-                            .frame(width: 74)
-
-                            Picker("分", selection: $newReminderMinute) {
-                                ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { minute in
-                                    Text(String(format: "%02d分", minute)).tag(minute)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 74)
                         }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        scheduleComposerFields
+
+                        Picker("提醒强度", selection: $newUrgency) {
+                            ForEach(ReminderUrgency.allCases) { urgency in
+                                Label(urgency.label, systemImage: urgency.systemImage).tag(urgency)
+                            }
+                        }
+                        .pickerStyle(.segmented)
 
                         TextField("提醒事项", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
 
@@ -518,31 +537,71 @@ struct InspectorView: View {
     }
 
     private func reminderRow(rule: ReminderRule, node: Node, nodeID: UUID) -> some View {
-        let triggerDate = rule.triggerDate(for: node)
+        let triggerDate = rule.triggerDate(
+            for: node,
+            morningHour: store.reminderScheduler.dailyBriefingHour,
+            morningMinute: store.reminderScheduler.dailyBriefingMinute
+        )
+        let isAlarm = rule.urgency == .alarm
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
+                if isAlarm {
+                    HStack(spacing: 3) {
+                        Image(systemName: "alarm.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("闹钟")
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(rule.isDismissed ? Color.secondary : Color.red)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((rule.isDismissed ? Color.secondary : Color.red).opacity(0.13), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
                 Text(rule.shortOffsetLabel)
                     .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
                     .foregroundStyle(rule.isDismissed ? Color.secondary : Color.orange)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background((rule.isDismissed ? Color.secondary : Color.orange).opacity(0.14), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Text(DateFormats.shortWithTime.string(from: triggerDate))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Spacer()
+                Spacer(minLength: 6)
 
                 if rule.isDismissed {
                     Text("已处理")
                         .font(.caption2)
+                        .lineLimit(1)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.secondary.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
                 } else {
+                    Menu {
+                        ForEach(SnoozeOption.allCases) { option in
+                            Button(option.label) {
+                                store.snoozeReminder(
+                                    nodeID: nodeID,
+                                    ruleID: rule.id,
+                                    option: option
+                                )
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("推迟此提醒")
+
                     Button {
                         store.dismissReminder(nodeID: nodeID, ruleID: rule.id)
                     } label: {
@@ -569,6 +628,26 @@ struct InspectorView: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(rule.isDismissed ? .secondary : .primary)
                 .strikethrough(rule.isDismissed)
+
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                Text(DateFormats.shortWithTime.string(from: triggerDate))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if rule.snoozedUntil != nil {
+                    Text("已推迟")
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
         }
         .padding(.vertical, 2)
     }
@@ -774,14 +853,78 @@ struct InspectorView: View {
         let message = trimmedReminderMessage
         guard !message.isEmpty else { return }
         let rule = ReminderRule(
-            daysBefore: newDaysBefore,
-            hour: newReminderHour,
-            minute: newReminderMinute,
+            schedule: newSchedule,
+            urgency: newUrgency,
             message: message
         )
         store.addReminder(nodeID: nodeID, rule: rule)
         newReminderMessage = ""
         showAddReminder = false
+    }
+
+    private var newSchedule: ReminderSchedule {
+        switch newScheduleMode {
+        case .daysBefore:
+            return .daysBefore(days: newDaysBefore, hour: newReminderHour, minute: newReminderMinute)
+        case .minutesBefore:
+            return .minutesBefore(minutes: newMinutesBefore)
+        case .allDayMorning:
+            return .allDayMorning
+        case .exactDate:
+            return .exactDate(newExactDate)
+        }
+    }
+
+    @ViewBuilder
+    private var scheduleComposerFields: some View {
+        switch newScheduleMode {
+        case .daysBefore:
+            Stepper("提前 \(newDaysBefore) 天", value: $newDaysBefore, in: 0...365)
+
+            HStack(spacing: 8) {
+                Text("提醒时间")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("时", selection: $newReminderHour) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Text(String(format: "%02d时", hour)).tag(hour)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 74)
+
+                Picker("分", selection: $newReminderMinute) {
+                    ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { minute in
+                        Text(String(format: "%02d分", minute)).tag(minute)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 74)
+            }
+        case .minutesBefore:
+            HStack(spacing: 6) {
+                ForEach([15, 30, 60, 120], id: \.self) { minutes in
+                    Button(minutes >= 60 ? "\(minutes / 60)小时" : "\(minutes)分") {
+                        newMinutesBefore = minutes
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .tint(newMinutesBefore == minutes ? Color.accentColor : nil)
+                }
+                Spacer()
+            }
+            Stepper("日程前 \(newMinutesBefore) 分钟", value: $newMinutesBefore, in: 5...1440, step: 5)
+        case .allDayMorning:
+            Text("将在截止当天 \(String(format: "%02d:%02d", store.reminderScheduler.dailyBriefingHour, store.reminderScheduler.dailyBriefingMinute)) 合并到每日晨报发送。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .exactDate:
+            DatePicker(
+                "提醒时刻",
+                selection: $newExactDate,
+                displayedComponents: [.date, .hourAndMinute]
+            )
+        }
     }
 
     private func addDocuments(to nodeID: UUID) {

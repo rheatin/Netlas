@@ -48,7 +48,7 @@ struct NetlasApp: App {
 
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
-                    store.workspaceSettingsTab = 2
+                    store.workspaceSettingsTab = 3
                     store.showWorkspaceSettings = true
                     updater.checkForUpdates()
                 }

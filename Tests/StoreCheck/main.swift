@@ -135,7 +135,10 @@ check("3.3 重载保留法定死线与时分精度",
       loadedHearing.deadlineKind == .statutory
       && loadedHearing.includesTime == true
       && loadedHearing.checklist.count == 4
-      && loadedHearing.reminders.count == 3
+      && loadedHearing.reminders.count == 4
+      && loadedHearing.reminders.contains {
+          $0.urgency == .alarm && $0.schedule == .minutesBefore(minutes: 30)
+      }
       && loadedHearing.scopeSummary == "朝阳法院第14法庭出庭应诉；含举证质证与法庭辩论")
 let loadedEvidence = loaded.nodes.first { $0.id == AppData.SeedIDs.huashengEvidence }!
 check("3.4 重载保留清单完成进度 2/4",
@@ -249,7 +252,7 @@ check("6.3 v1 迁移保留 parentID 与 notes",
 
 // 7. 连线校验：.dependency 防自连/防重/防环；.sharedEvidence 与 .conflict 不阻止成环
 let appURL = tmp.appendingPathComponent("app.json")
-let appStore = AppStore(store: JSONFileStore(fileURL: appURL))
+let appStore = AppStore(store: JSONFileStore(fileURL: appURL), useSeedOnly: true)
 let hearingID = AppData.SeedIDs.huashengHearing
 let judgmentID = AppData.SeedIDs.huashengJudgment
 let resumeID = AppData.SeedIDs.dingtaiResumeApp
@@ -333,7 +336,10 @@ check("9.7 DateFormats 带时分格式化包含 HH:mm",
       && !DateFormats.nodeRange(overdueDateOnly).contains(":"))
 
 // 10. 案件归档过滤与删除级联清理
-let freshStore = AppStore(store: JSONFileStore(fileURL: tmp.appendingPathComponent("archive.json")))
+let freshStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("archive.json")),
+    useSeedOnly: true
+)
 check("10.1 锚定 2026-12-06 时种子数据有 1 个逾期节点（鼎泰房产线索）",
       freshStore.overdueNodes(now: anchorNow).map(\.id) == [AppData.SeedIDs.dingtaiSeizureCheck])
 check("10.2 种子数据有 2 个等待中节点", freshStore.waitingNodes.count == 2)
@@ -387,8 +393,10 @@ check("11.4 shortOffsetLabel 文案格式正确",
 check("11.5 四个提醒预设均生成独立规则",
       ReminderPreset.appeal15Days.makeRules().count == 4
       && ReminderPreset.preservationRenewal.makeRules().count == 3
-      && ReminderPreset.courtHearing.makeRules().count == 3
-      && ReminderPreset.evidencePeriod.makeRules().count == 3)
+      && ReminderPreset.courtHearing.makeRules().count == 4
+      && ReminderPreset.evidencePeriod.makeRules().count == 3
+      && ReminderPreset.courtHearing.makeRules().contains { $0.urgency == .alarm }
+      && ReminderPreset.appeal15Days.makeRules().last?.urgency == .alarm)
 
 // 11.6 dueReminders / urgentBadgeCount / useSeedOnly 不写盘
 let seedOnlyPath = tmp.appendingPathComponent("should-not-exist.json")
@@ -598,11 +606,15 @@ let blueprintLinks = blueprintStore.data.links.filter { link in
     let ids = Set(blueprintNodes.map(\.id))
     return ids.contains(link.sourceNodeID) && ids.contains(link.targetNodeID)
 }
-check("13.6 createProjectWithBlueprint 生成 5 节点、4 依赖与提醒",
+check("13.6 createProjectWithBlueprint 生成 5 节点、4 依赖与含闹钟的提醒",
       blueprintNodes.count == 5
       && blueprintLinks.count == 4
       && blueprintLinks.allSatisfy { $0.kind == .dependency }
-      && blueprintNodes.contains { $0.title == "提测与回归" && $0.reminders.count == 2 }
+      && blueprintNodes.contains {
+          $0.title == "提测与回归"
+              && $0.reminders.count == 3
+              && $0.reminders.contains { $0.urgency == .alarm }
+      }
       && blueprintNodes.allSatisfy { $0.projectID == blueprintProject.id })
 
 check("13.7 isNewerVersion 语义版本比较",
@@ -859,22 +871,169 @@ check("14.8 Project/Node customFields 保存重载完整保留",
       && customFieldsReloaded.projects[0].customFields?["tier"] == "gold"
       && customFieldsReloaded.nodes[0].customFields?["aiReview"] == "pending")
 
-// 15. 内置 GitHub Releases 源与定时检查触发逻辑
-check("15.1 默认更新源固定指向 rheatin/Netlas Releases 静态清单",
+// 15. 空工作区首启、ReminderRule 双向兼容、统一 schedule 与闹钟引擎
+let emptyStartURL = tmp.appendingPathComponent("empty-first-launch.json")
+let emptyStartStore = AppStore(store: JSONFileStore(fileURL: emptyStartURL))
+check("15.1 全新存储首启为空工作区且默认通用模板",
+      emptyStartStore.data.projects.isEmpty
+      && emptyStartStore.data.nodes.isEmpty
+      && emptyStartStore.data.workspaceTemplate == .general)
+
+let seedFirstLaunchStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("seed-first-launch.json")),
+    useSeedOnly: true
+)
+check("15.2 useSeedOnly 首启仍载入 4 案法律种子",
+      seedFirstLaunchStore.data.projects.count == 4
+      && seedFirstLaunchStore.data.nodes.count == 15
+      && seedFirstLaunchStore.data.workspaceTemplate == .legal)
+
+let legacyRuleJSON = """
+{
+  "id": "\(UUID().uuidString)",
+  "daysBefore": 3,
+  "hour": 9,
+  "minute": 30,
+  "message": "旧版提醒",
+  "isDismissed": false
+}
+""".data(using: .utf8)!
+let legacyRule = try! JSONDecoder().decode(ReminderRule.self, from: legacyRuleJSON)
+check("15.3 旧版 v2 提醒 JSON 无 schedule 时回退 .daysBefore 且默认普通提醒",
+      legacyRule.schedule == .daysBefore(days: 3, hour: 9, minute: 30)
+      && legacyRule.urgency == .standard
+      && legacyRule.snoozedUntil == nil
+      && legacyRule.message == "旧版提醒")
+
+let upgradedRule = ReminderRule(
+    schedule: .minutesBefore(minutes: 30),
+    urgency: .alarm,
+    message: "开庭前到庭",
+    snoozedUntil: makeDate(2026, 12, 20, hour: 8, minute: 30, calendar: calendar)
+)
+let upgradedEncoder = JSONEncoder()
+upgradedEncoder.dateEncodingStrategy = .iso8601
+let upgradedData = try! upgradedEncoder.encode(upgradedRule)
+let upgradedJSON = try! JSONSerialization.jsonObject(with: upgradedData) as! [String: Any]
+let upgradedDecoder = JSONDecoder()
+upgradedDecoder.dateDecodingStrategy = .iso8601
+let upgradedRoundTrip = try! upgradedDecoder.decode(ReminderRule.self, from: upgradedData)
+check("15.4 升级版提醒同时编码新旧字段并可完整往返",
+      upgradedJSON["schedule"] != nil
+      && upgradedJSON["urgency"] as? String == "alarm"
+      && upgradedJSON["snoozedUntil"] != nil
+      && upgradedJSON["daysBefore"] as? Int == 0
+      && upgradedJSON["hour"] as? Int == 9
+      && upgradedJSON["minute"] as? Int == 0
+      && upgradedRoundTrip == upgradedRule)
+
+let scheduleNode = Node(
+    title: "提醒时间测试",
+    projectID: testProjID,
+    kind: .milestone,
+    status: .notStarted,
+    start: makeDate(2026, 12, 15, hour: 14, minute: 0, calendar: calendar),
+    end: makeDate(2026, 12, 15, hour: 14, minute: 0, calendar: calendar),
+    includesTime: true,
+    deadlineKind: .statutory
+)
+let daysRule = ReminderRule(schedule: .daysBefore(days: 2, hour: 8, minute: 30), message: "提前两天")
+let minutesRule = ReminderRule(schedule: .minutesBefore(minutes: 30), message: "提前半小时")
+let morningRule = ReminderRule(schedule: .allDayMorning, message: "当天晨间")
+let fixedDate = makeDate(2026, 12, 1, hour: 7, minute: 15, calendar: calendar)
+let exactRule = ReminderRule(schedule: .exactDate(fixedDate), message: "定点")
+let daysTrigger = daysRule.triggerDate(for: scheduleNode, calendar: calendar)
+let minutesTrigger = minutesRule.triggerDate(for: scheduleNode, calendar: calendar)
+let morningTrigger = morningRule.triggerDate(
+    for: scheduleNode,
+    morningHour: 7,
+    morningMinute: 45,
+    calendar: calendar
+)
+check("15.5 四种 schedule 触发时间计算正确",
+      calendar.dateComponents([.year, .month, .day, .hour, .minute], from: daysTrigger)
+          == DateComponents(year: 2026, month: 12, day: 13, hour: 8, minute: 30)
+      && minutesTrigger == makeDate(2026, 12, 15, hour: 13, minute: 30, calendar: calendar)
+      && calendar.dateComponents([.year, .month, .day, .hour, .minute], from: morningTrigger)
+          == DateComponents(year: 2026, month: 12, day: 15, hour: 7, minute: 45)
+      && exactRule.triggerDate(for: scheduleNode, calendar: calendar) == fixedDate)
+
+let snoozeStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("snooze.json")),
+    useSeedOnly: true
+)
+let snoozeNodeID = AppData.SeedIDs.huashengEvidence
+let snoozeRuleID = UUID()
+snoozeStore.addReminder(
+    nodeID: snoozeNodeID,
+    rule: ReminderRule(
+        id: snoozeRuleID,
+        schedule: .daysBefore(days: 3, hour: 9, minute: 0),
+        message: "推迟测试"
+    )
+)
+let snoozeRef = makeDate(2026, 12, 6, hour: 10, minute: 0, calendar: calendar)
+snoozeStore.snoozeReminder(nodeID: snoozeNodeID, ruleID: snoozeRuleID, option: .hour1, now: snoozeRef)
+let snoozedRule = snoozeStore.node(with: snoozeNodeID)?.reminders.first { $0.id == snoozeRuleID }
+check("15.6 snoozedUntil 覆盖基础触发时间并持久化",
+      snoozedRule?.snoozedUntil == snoozeRef.addingTimeInterval(3600)
+      && snoozedRule.map {
+          $0.triggerDate(for: snoozeStore.node(with: snoozeNodeID)!) == snoozeRef.addingTimeInterval(3600)
+      } == true)
+
+let alarmStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("alarm-engine.json")),
+    useSeedOnly: true
+)
+let alarmNodeID = AppData.SeedIDs.huashengEvidence
+let alarmNode = alarmStore.node(with: alarmNodeID)!
+let dueAlarmRule = ReminderRule(
+    schedule: .daysBefore(days: 3, hour: 9, minute: 0),
+    urgency: .alarm,
+    message: "闹钟强提醒测试"
+)
+let standardRule = ReminderRule(
+    schedule: .daysBefore(days: 3, hour: 9, minute: 0),
+    message: "普通提醒测试"
+)
+alarmStore.addReminder(nodeID: alarmNodeID, rule: dueAlarmRule)
+alarmStore.addReminder(nodeID: alarmNodeID, rule: standardRule)
+let alarmTrigger = dueAlarmRule.triggerDate(for: alarmNode)
+let alarmEvalNow = alarmTrigger.addingTimeInterval(60)
+alarmStore.evaluateDueAlarms(now: alarmEvalNow, playSound: false)
+let firstAlarmIDs = alarmStore.activeAlarms.map(\.ruleID)
+alarmStore.acknowledgeAlarm(nodeID: alarmNodeID, ruleID: dueAlarmRule.id)
+alarmStore.evaluateDueAlarms(now: alarmEvalNow.addingTimeInterval(5), playSound: false)
+let afterAckIDs = alarmStore.activeAlarms.map(\.ruleID)
+let snoozeTarget = alarmEvalNow.addingTimeInterval(600)
+alarmStore.snoozeReminder(nodeID: alarmNodeID, ruleID: dueAlarmRule.id, until: snoozeTarget)
+alarmStore.evaluateDueAlarms(now: alarmEvalNow.addingTimeInterval(10), playSound: false)
+let afterSnoozeIDs = alarmStore.activeAlarms.map(\.ruleID)
+alarmStore.evaluateDueAlarms(now: snoozeTarget.addingTimeInterval(1), playSound: false)
+let afterSnoozeDueIDs = alarmStore.activeAlarms.map(\.ruleID)
+check("15.7 闹钟引擎只 surfaced .alarm 规则，确认后抑制同一时刻，推迟后按新时刻重新触发",
+      firstAlarmIDs.contains(dueAlarmRule.id)
+      && !firstAlarmIDs.contains(standardRule.id)
+      && !afterAckIDs.contains(dueAlarmRule.id)
+      && !afterSnoozeIDs.contains(dueAlarmRule.id)
+      && afterSnoozeDueIDs.contains(dueAlarmRule.id))
+
+// 16. 内置 GitHub Releases 源与定时检查触发逻辑
+check("16.1 默认更新源固定指向 rheatin/Netlas Releases 静态清单",
       UpdateService.defaultFeedURL == "https://github.com/rheatin/Netlas/releases/latest/download/appcast.json")
 let checkNow = Date(timeIntervalSince1970: 1_800_000_000)
-check("15.2 自动检查关闭时不触发",
+check("16.2 自动检查关闭时不触发",
       !UpdateService.shouldRunScheduledCheck(enabled: false, intervalHours: 24, lastCheckedAt: nil, now: checkNow))
-check("15.3 首次未检查时立即触发",
+check("16.3 首次未检查时立即触发",
       UpdateService.shouldRunScheduledCheck(enabled: true, intervalHours: 24, lastCheckedAt: nil, now: checkNow))
-check("15.4 间隔未满时不重复触发",
+check("16.4 间隔未满时不重复触发",
       !UpdateService.shouldRunScheduledCheck(
           enabled: true,
           intervalHours: 24,
           lastCheckedAt: checkNow.addingTimeInterval(-12 * 3600),
           now: checkNow
       ))
-check("15.5 达到间隔后准时触发",
+check("16.5 达到间隔后准时触发",
       UpdateService.shouldRunScheduledCheck(
           enabled: true,
           intervalHours: 24,

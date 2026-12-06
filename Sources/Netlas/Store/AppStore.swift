@@ -25,8 +25,10 @@ final class AppStore: ObservableObject {
     @Published var showQuickJump: Bool = false
     /// 是否显示行业模板 / 备份 / 更新设置。
     @Published var showWorkspaceSettings: Bool = false
-    /// 设置面板初始标签：0 行业模板 / 1 备份 / 2 更新。
+    /// 设置面板初始标签：0 行业模板 / 1 通知与闹钟 / 2 数据备份与导出 / 3 软件更新。
     @Published var workspaceSettingsTab: Int = 0
+    /// 新建项目弹窗（工具栏与空工作区欢迎页共用）。
+    @Published var showNewProjectSheet: Bool = false
     /// 待确认载入当前行业示范数据。
     @Published var pendingDemoReset: Bool = false
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
@@ -42,12 +44,16 @@ final class AppStore: ObservableObject {
     @Published private(set) var isWriteProtectedForSafety: Bool = false
     @Published private(set) var safetyBannerMessage: String? = nil
     @Published private(set) var lastBackupURL: URL? = nil
+    /// 当前触发的应用内闹钟（需用户确认或推迟）。
+    @Published private(set) var activeAlarms: [ActiveAlarmItem] = []
 
     private let store: DataStore
     private let useSeedOnly: Bool
-    private let reminderScheduler = ReminderScheduler()
+    let reminderScheduler = ReminderScheduler()
     private var lastUndoCoalescingKey: String?
     private var lastUndoTime: Date = .distantPast
+    private var acknowledgedAlarmKeys: Set<String> = []
+    private var alarmTickerTask: Task<Void, Never>?
 
     init(store: DataStore = JSONFileStore(), useSeedOnly: Bool = false) {
         self.store = store
@@ -58,7 +64,7 @@ final class AppStore: ObservableObject {
             do {
                 switch try store.loadDetailed() {
                 case .empty:
-                    self.data = AppData.seed()
+                    self.data = AppData.empty()
                 case .loaded(let loaded):
                     self.data = loaded
                 case .migrated(let loaded, _, let backupURL):
@@ -86,8 +92,33 @@ final class AppStore: ObservableObject {
                 self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
             }
         }
+        configureReminderScheduler()
+        syncRemindersAndBadge()
+    }
+
+    private func configureReminderScheduler() {
+        reminderScheduler.onSettingsChanged = { [weak self] in
+            guard let self else { return }
+            self.syncRemindersAndBadge()
+        }
+        reminderScheduler.onOpenNode = { [weak self] nodeID in
+            guard let self, self.node(with: nodeID) != nil else { return }
+            self.selectedNodeID = nodeID
+            self.acknowledgeAlarm(nodeID: nodeID, ruleID: nil)
+        }
+        reminderScheduler.onSnoozeRule = { [weak self] nodeID, ruleID, interval in
+            guard let self else { return }
+            self.snoozeReminder(
+                nodeID: nodeID,
+                ruleID: ruleID,
+                until: Date().addingTimeInterval(interval)
+            )
+        }
+        reminderScheduler.onDismissRule = { [weak self] nodeID, ruleID in
+            self?.dismissReminder(nodeID: nodeID, ruleID: ruleID)
+        }
+        reminderScheduler.configureDelegateAndCategories()
         reminderScheduler.requestAuthorizationIfNeeded()
-        reminderScheduler.sync(nodes: data.nodes, projects: data.projects)
     }
 
     // MARK: - 基础查询
@@ -351,11 +382,18 @@ final class AppStore: ObservableObject {
         let startToday = cal.startOfDay(for: now)
         let windowEnd = cal.date(byAdding: .day, value: withinDays + 1, to: startToday) ?? now
         var results: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)] = []
+        let morningHour = reminderScheduler.dailyBriefingHour
+        let morningMinute = reminderScheduler.dailyBriefingMinute
 
         for node in visibleNodes where !node.status.isTerminal {
             let proj = project(with: node.projectID)
             for rule in node.reminders where !rule.isDismissed {
-                let triggerDate = rule.triggerDate(for: node, calendar: cal)
+                let triggerDate = rule.triggerDate(
+                    for: node,
+                    morningHour: morningHour,
+                    morningMinute: morningMinute,
+                    calendar: cal
+                )
                 if triggerDate < windowEnd {
                     results.append((node: node, project: proj, rule: rule, triggerDate: triggerDate))
                 }
@@ -380,7 +418,7 @@ final class AppStore: ObservableObject {
     // MARK: - 持久化与演示数据重置
 
     func save() {
-        reminderScheduler.sync(nodes: data.nodes, projects: data.projects)
+        syncRemindersAndBadge()
         guard !useSeedOnly else { return }
         guard !isWriteProtectedForSafety else { return }
         do {
@@ -557,9 +595,8 @@ final class AppStore: ObservableObject {
                 scopeSummary: blueprintNode.scopeSummary,
                 reminders: blueprintNode.reminders.map {
                     ReminderRule(
-                        daysBefore: $0.daysBefore,
-                        hour: $0.hour,
-                        minute: $0.minute,
+                        schedule: $0.schedule,
+                        urgency: $0.urgency,
                         message: $0.message
                     )
                 }
@@ -976,10 +1013,7 @@ final class AppStore: ObservableObject {
         let newRules = preset.makeRules()
         for rule in newRules {
             let exists = node.reminders.contains {
-                $0.daysBefore == rule.daysBefore
-                    && $0.hour == rule.hour
-                    && $0.minute == rule.minute
-                    && $0.message == rule.message
+                $0.schedule == rule.schedule && $0.message == rule.message
             }
             if !exists {
                 node.reminders.append(rule)
@@ -992,10 +1026,7 @@ final class AppStore: ObservableObject {
         guard var node = node(with: nodeID) else { return }
         for rule in preset.makeRules() {
             let exists = node.reminders.contains {
-                $0.daysBefore == rule.daysBefore
-                    && $0.hour == rule.hour
-                    && $0.minute == rule.minute
-                    && $0.message == rule.message
+                $0.schedule == rule.schedule && $0.message == rule.message
             }
             if !exists {
                 node.reminders.append(rule)
@@ -1021,6 +1052,154 @@ final class AppStore: ObservableObject {
         guard var node = node(with: nodeID) else { return }
         node.reminders.removeAll { $0.id == ruleID }
         updateNode(node)
+    }
+
+    // MARK: - 通知、推迟与闹钟引擎
+
+    /// 同步系统通知、晨报与 Dock 角标。
+    func syncRemindersAndBadge(now: Date = Date()) {
+        reminderScheduler.sync(
+            nodes: data.nodes,
+            projects: data.projects,
+            urgentCount: urgentBadgeCount(now: now),
+            now: now
+        )
+    }
+
+    func snoozeReminder(nodeID: UUID, ruleID: UUID, until date: Date) {
+        guard var node = node(with: nodeID),
+              let ruleIndex = node.reminders.firstIndex(where: { $0.id == ruleID }) else { return }
+        node.reminders[ruleIndex].snoozedUntil = date
+        node.reminders[ruleIndex].isDismissed = false
+        updateNode(node)
+        activeAlarms.removeAll { $0.ruleID == ruleID }
+    }
+
+    func snoozeReminder(
+        nodeID: UUID,
+        ruleID: UUID,
+        option: SnoozeOption,
+        now: Date = Date()
+    ) {
+        let calendar = Calendar.current
+        let target: Date
+        switch option {
+        case .minutes10:
+            target = now.addingTimeInterval(600)
+        case .hour1:
+            target = now.addingTimeInterval(3600)
+        case .tomorrowMorning:
+            let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+            target = calendar.date(
+                bySettingHour: reminderScheduler.dailyBriefingHour,
+                minute: reminderScheduler.dailyBriefingMinute,
+                second: 0,
+                of: tomorrow
+            ) ?? tomorrow
+        }
+        snoozeReminder(nodeID: nodeID, ruleID: ruleID, until: target)
+    }
+
+    /// 确认（关闭）某条闹钟，不再在本次触发时间重复弹出。
+    func acknowledgeAlarm(nodeID: UUID, ruleID: UUID?) {
+        if let ruleID {
+            acknowledgedAlarmKeys.insert(
+                alarmKey(ruleID: ruleID, triggerDate: alarmTriggerDate(nodeID: nodeID, ruleID: ruleID))
+            )
+        }
+        activeAlarms.removeAll { alarm in
+            alarm.nodeID == nodeID && (ruleID == nil || alarm.ruleID == ruleID)
+        }
+    }
+
+    /// 评估当前到期的闹钟强提醒，刷新 `activeAlarms`（应用内常驻横幅）。
+    func evaluateDueAlarms(now: Date = Date(), playSound: Bool = true) {
+        let morningHour = reminderScheduler.dailyBriefingHour
+        let morningMinute = reminderScheduler.dailyBriefingMinute
+        let windowStart = now.addingTimeInterval(-86_400)
+        var due: [ActiveAlarmItem] = []
+
+        for node in data.nodes where !node.status.isTerminal {
+            guard let project = project(with: node.projectID) else { continue }
+            for rule in node.reminders where !rule.isDismissed && rule.urgency == .alarm {
+                let triggerDate = rule.triggerDate(
+                    for: node,
+                    morningHour: morningHour,
+                    morningMinute: morningMinute
+                )
+                guard triggerDate <= now, triggerDate >= windowStart else { continue }
+                let key = alarmKey(ruleID: rule.id, triggerDate: triggerDate)
+                guard !acknowledgedAlarmKeys.contains(key) else { continue }
+                due.append(
+                    ActiveAlarmItem(
+                        nodeID: node.id,
+                        ruleID: rule.id,
+                        projectName: project.name,
+                        projectColor: project.color,
+                        nodeTitle: node.title,
+                        message: rule.message.isEmpty ? rule.shortOffsetLabel : rule.message,
+                        triggerDate: triggerDate,
+                        isStatutory: node.deadlineKind == .statutory
+                    )
+                )
+            }
+        }
+
+        due.sort { $0.triggerDate < $1.triggerDate }
+        let previousIDs = Set(activeAlarms.map(\.id))
+        let hasNewAlarm = due.contains { !previousIDs.contains($0.id) }
+        activeAlarms = due
+
+        if hasNewAlarm, playSound, reminderScheduler.alarmSoundEnabled, NSApp != nil {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+    }
+
+    /// 从设置面板一键预览应用内闹钟横幅。
+    func triggerSampleAlarmPreview() {
+        let preview = ActiveAlarmItem(
+            nodeID: UUID(),
+            ruleID: UUID(),
+            projectName: "Netlas 预览",
+            projectColor: .orange,
+            nodeTitle: "闹钟横幅示例",
+            message: "这是应用内常驻闹钟横幅，可查看、推迟或确认处理。",
+            triggerDate: Date(),
+            isStatutory: true
+        )
+        activeAlarms = [preview] + activeAlarms
+        if reminderScheduler.alarmSoundEnabled, NSApp != nil {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+    }
+
+    /// 前台闹钟轮询：启动时立即评估一次，随后每 30 秒评估。由 ContentView.onAppear 显式启动。
+    func startAlarmTicker() {
+        guard alarmTickerTask == nil else { return }
+        evaluateDueAlarms()
+        alarmTickerTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { break }
+                self?.evaluateDueAlarms()
+            }
+        }
+    }
+
+    private func alarmTriggerDate(nodeID: UUID, ruleID: UUID) -> Date {
+        guard let node = node(with: nodeID),
+              let rule = node.reminders.first(where: { $0.id == ruleID }) else {
+            return Date()
+        }
+        return rule.triggerDate(
+            for: node,
+            morningHour: reminderScheduler.dailyBriefingHour,
+            morningMinute: reminderScheduler.dailyBriefingMinute
+        )
+    }
+
+    private func alarmKey(ruleID: UUID, triggerDate: Date) -> String {
+        "\(ruleID.uuidString)-\(Int(triggerDate.timeIntervalSince1970))"
     }
 
     // MARK: - Private helpers

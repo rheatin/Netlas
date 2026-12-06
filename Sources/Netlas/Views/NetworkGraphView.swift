@@ -39,11 +39,15 @@ struct NetworkGraphView: View {
     }
 
     var body: some View {
-        let scope = store.networkScope()
-        if scope.nodes.isEmpty {
-            emptyState
+        if store.data.projects.isEmpty {
+            EmptyWorkspaceWelcomeView(store: store)
         } else {
-            graphBody(scope: scope)
+            let scope = store.networkScope()
+            if scope.nodes.isEmpty {
+                emptyState
+            } else {
+                graphBody(scope: scope)
+            }
         }
     }
 

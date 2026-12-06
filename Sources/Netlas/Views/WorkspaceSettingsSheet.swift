@@ -1,8 +1,10 @@
 import SwiftUI
+import UserNotifications
 
 /// 偏好设置：行业模板、数据备份 / ICS 导出、非 App Store 更新。
 struct WorkspaceSettingsSheet: View {
     @ObservedObject var store: AppStore
+    @ObservedObject private var scheduler: ReminderScheduler
     @EnvironmentObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
 
@@ -12,6 +14,7 @@ struct WorkspaceSettingsSheet: View {
 
     init(store: AppStore, initialTab: Int = 0) {
         self.store = store
+        self.scheduler = store.reminderScheduler
         _selectedTab = State(initialValue: initialTab)
     }
 
@@ -22,8 +25,9 @@ struct WorkspaceSettingsSheet: View {
 
             Picker("设置分类", selection: $selectedTab) {
                 Text("行业模板").tag(0)
-                Text("数据备份与导出").tag(1)
-                Text("软件更新").tag(2)
+                Text("通知与闹钟").tag(1)
+                Text("数据备份与导出").tag(2)
+                Text("软件更新").tag(3)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -35,7 +39,8 @@ struct WorkspaceSettingsSheet: View {
             Group {
                 switch selectedTab {
                 case 0: templateTab
-                case 1: backupTab
+                case 1: notificationsTab
+                case 2: backupTab
                 default: updateTab
                 }
             }
@@ -50,7 +55,7 @@ struct WorkspaceSettingsSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
         }
-        .frame(width: 520, height: 560)
+        .frame(width: 560, height: 640)
         .background(WarmCanvasBackground())
         .confirmationDialog(
             "载入当前行业示范数据？",
@@ -196,6 +201,146 @@ struct WorkspaceSettingsSheet: View {
     }
 
     // MARK: - Backup
+
+    // MARK: - Notifications & Alarm
+
+    private var notificationsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 11) {
+                settingsCard(title: "macOS 系统通知权限", systemImage: "bell.badge.fill") {
+                    HStack(spacing: 8) {
+                        Text("当前状态")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        authorizationBadge
+                    }
+
+                    HStack(spacing: 8) {
+                        if scheduler.authorizationStatus == .notDetermined {
+                            Button("请求权限") {
+                                scheduler.requestAuthorizationIfNeeded()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        Button("打开系统通知设置") {
+                            scheduler.openSystemNotificationSettings()
+                        }
+                        .controlSize(.small)
+                        Button("刷新状态") {
+                            scheduler.refreshAuthorizationStatus()
+                        }
+                        .controlSize(.small)
+                        Spacer()
+                    }
+
+                    if !scheduler.canUseNotificationCenter {
+                        Text("当前以命令行/测试形态运行，系统通知与 Dock 角标仅在实际 .app 包内生效。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                settingsCard(title: "每日晨间汇总", systemImage: "sun.horizon.fill") {
+                    Toggle("开启每日晨间汇总通知", isOn: $scheduler.dailyBriefingEnabled)
+                        .font(.system(size: 11.5))
+
+                    HStack(spacing: 8) {
+                        Text("汇总时间")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("时", selection: $scheduler.dailyBriefingHour) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Text(String(format: "%02d时", hour)).tag(hour)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 78)
+                        .disabled(!scheduler.dailyBriefingEnabled)
+
+                        Picker("分", selection: $scheduler.dailyBriefingMinute) {
+                            ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { minute in
+                                Text(String(format: "%02d分", minute)).tag(minute)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 78)
+                        .disabled(!scheduler.dailyBriefingEnabled)
+                    }
+
+                    Text("「当天晨间汇总」提醒与当日到期节点会合并为 1 条晨报，避免早间多条弹窗刷屏。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                settingsCard(title: "闹钟强提醒", systemImage: "alarm.fill") {
+                    Toggle("应用内闹钟播放提示音", isOn: $scheduler.alarmSoundEnabled)
+                        .font(.system(size: 11.5))
+
+                    Text("标记为「闹钟强提醒」的规则会以 macOS 时效性通知（Time Sensitive）推送，且应用运行时会在顶部停留提示，需手动确认或推迟。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                settingsCard(title: "通知通道测试", systemImage: "paperplane.fill") {
+                    HStack(spacing: 8) {
+                        Button("发送测试系统通知") {
+                            scheduler.sendTestNotification()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button("预览应用内闹钟横幅") {
+                            store.triggerSampleAlarmPreview()
+                            dismiss()
+                        }
+                        .controlSize(.small)
+
+                        Spacer()
+                    }
+
+                    if let feedback = scheduler.lastTestFeedback {
+                        Label(feedback, systemImage: "info.circle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .onAppear {
+            scheduler.refreshAuthorizationStatus()
+        }
+    }
+
+    @ViewBuilder
+    private var authorizationBadge: some View {
+        switch scheduler.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            statusPill("已开启", color: .green)
+        case .denied:
+            statusPill("已关闭", color: .red)
+        case .notDetermined:
+            statusPill("未授权", color: .orange)
+        @unknown default:
+            statusPill("未知", color: .secondary)
+        }
+    }
+
+    private func statusPill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.14), in: Capsule())
+    }
 
     private var backupTab: some View {
         ScrollView {

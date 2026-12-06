@@ -1,88 +1,303 @@
+import AppKit
 import Foundation
 import UserNotifications
 
-/// 本地系统通知调度器（包装 UNUserNotificationCenter）。
+/// 本地系统通知 / 晨间汇总 / 闹钟动作调度器（包装 UNUserNotificationCenter）。
 /// 仅在以 `.app` Bundle 形态运行时生效；CLI 单测与非 Bundle 环境安全空操作，避免抛出 NSInternalInconsistencyException。
 @MainActor
-final class ReminderScheduler {
-    private static let identifierPrefix = "netlas.reminder."
+final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    static let identifierPrefix = "netlas.reminder."
+    static let digestPrefix = "netlas.digest."
+    static let categoryIdentifier = "netlas.reminder.category"
+    static let actionSnooze1h = "netlas.action.snooze1h"
+    static let actionMarkDone = "netlas.action.done"
     private static let maxScheduledNotifications = 60
 
-    private struct ScheduledItem: Sendable {
+    // MARK: - 持久化设置
+
+    @Published var dailyBriefingEnabled: Bool {
+        didSet {
+            guard dailyBriefingEnabled != oldValue else { return }
+            UserDefaults.standard.set(dailyBriefingEnabled, forKey: Keys.dailyBriefingEnabled)
+            onSettingsChanged?()
+        }
+    }
+
+    @Published var dailyBriefingHour: Int {
+        didSet {
+            guard dailyBriefingHour != oldValue else { return }
+            UserDefaults.standard.set(dailyBriefingHour, forKey: Keys.dailyBriefingHour)
+            onSettingsChanged?()
+        }
+    }
+
+    @Published var dailyBriefingMinute: Int {
+        didSet {
+            guard dailyBriefingMinute != oldValue else { return }
+            UserDefaults.standard.set(dailyBriefingMinute, forKey: Keys.dailyBriefingMinute)
+            onSettingsChanged?()
+        }
+    }
+
+    @Published var alarmSoundEnabled: Bool {
+        didSet {
+            guard alarmSoundEnabled != oldValue else { return }
+            UserDefaults.standard.set(alarmSoundEnabled, forKey: Keys.alarmSoundEnabled)
+            onSettingsChanged?()
+        }
+    }
+
+    @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var lastTestFeedback: String?
+
+    // MARK: - 回调（由 AppStore 接线）
+
+    var onSettingsChanged: (() -> Void)?
+    var onOpenNode: ((UUID) -> Void)?
+    var onSnoozeRule: ((UUID, UUID, TimeInterval) -> Void)?
+    var onDismissRule: ((UUID, UUID) -> Void)?
+
+    private enum Keys {
+        static let dailyBriefingEnabled = "netlas.notifications.dailyBriefingEnabled"
+        static let dailyBriefingHour = "netlas.notifications.dailyBriefingHour"
+        static let dailyBriefingMinute = "netlas.notifications.dailyBriefingMinute"
+        static let alarmSoundEnabled = "netlas.notifications.alarmSoundEnabled"
+    }
+
+    private struct ScheduledItem {
         let identifier: String
         let title: String
         let subtitle: String
         let body: String
-        let triggerComponents: DateComponents
+        let triggerDate: Date
+        let isAlarm: Bool
+        let nodeID: UUID?
+        let ruleID: UUID?
     }
 
-    private var canUseNotificationCenter: Bool {
+    override init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Keys.dailyBriefingEnabled) == nil {
+            dailyBriefingEnabled = true
+        } else {
+            dailyBriefingEnabled = defaults.bool(forKey: Keys.dailyBriefingEnabled)
+        }
+        dailyBriefingHour = defaults.object(forKey: Keys.dailyBriefingHour) as? Int ?? 9
+        dailyBriefingMinute = defaults.object(forKey: Keys.dailyBriefingMinute) as? Int ?? 0
+        if defaults.object(forKey: Keys.alarmSoundEnabled) == nil {
+            alarmSoundEnabled = true
+        } else {
+            alarmSoundEnabled = defaults.bool(forKey: Keys.alarmSoundEnabled)
+        }
+        super.init()
+    }
+
+    var canUseNotificationCenter: Bool {
         Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    // MARK: - 授权与分类
+
+    func configureDelegateAndCategories() {
+        guard canUseNotificationCenter else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let snooze = UNNotificationAction(
+            identifier: Self.actionSnooze1h,
+            title: "推迟 1 小时",
+            options: []
+        )
+        let markDone = UNNotificationAction(
+            identifier: Self.actionMarkDone,
+            title: "标记已处理",
+            options: []
+        )
+        let category = UNNotificationCategory(
+            identifier: Self.categoryIdentifier,
+            actions: [snooze, markDone],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([category])
+        refreshAuthorizationStatus()
     }
 
     func requestAuthorizationIfNeeded() {
         guard canUseNotificationCenter else { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.refreshAuthorizationStatus()
+            }
+        }
     }
 
-    func sync(nodes: [Node], projects: [Project], now: Date = Date(), calendar: Calendar = .current) {
+    func refreshAuthorizationStatus() {
+        guard canUseNotificationCenter else {
+            authorizationStatus = .notDetermined
+            return
+        }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            Task { @MainActor in
+                self?.authorizationStatus = settings.authorizationStatus
+            }
+        }
+    }
+
+    func openSystemNotificationSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: - 同步待发通知与 Dock 角标
+
+    func sync(
+        nodes: [Node],
+        projects: [Project],
+        urgentCount: Int = 0,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
         guard canUseNotificationCenter else { return }
+
+        NSApp.dockTile.badgeLabel = urgentCount > 0 ? "\(urgentCount)" : nil
 
         let activeProjectsByID = Dictionary(
             uniqueKeysWithValues: projects.filter { !$0.isArchived }.map { ($0.id, $0) }
         )
+        let briefingHour = dailyBriefingHour
+        let briefingMinute = dailyBriefingMinute
 
-        var candidates: [(triggerDate: Date, item: ScheduledItem)] = []
+        var individualCandidates: [ScheduledItem] = []
         for node in nodes {
             guard !node.status.isTerminal,
                   let project = activeProjectsByID[node.projectID] else { continue }
             for rule in node.reminders where !rule.isDismissed {
-                let triggerDate = rule.triggerDate(for: node, calendar: calendar)
-                guard triggerDate > now else { continue }
-                let components = calendar.dateComponents(
-                    [.year, .month, .day, .hour, .minute, .second],
-                    from: triggerDate
+                if case .allDayMorning = rule.schedule,
+                   rule.urgency == .standard,
+                   rule.snoozedUntil == nil,
+                   dailyBriefingEnabled {
+                    continue
+                }
+                let triggerDate = rule.triggerDate(
+                    for: node,
+                    morningHour: briefingHour,
+                    morningMinute: briefingMinute,
+                    calendar: calendar
                 )
-                let identifier = "\(Self.identifierPrefix)\(node.id.uuidString).\(rule.id.uuidString)"
-                let title = "\(project.name) · \(node.title)"
-                let subtitle = node.deadlineKind == .statutory ? "法定死线提醒" : "案件节点提醒"
-                let body = rule.message.isEmpty ? rule.shortOffsetLabel : rule.message
-                candidates.append((
-                    triggerDate,
+                guard triggerDate > now else { continue }
+
+                let isAlarm = rule.urgency == .alarm
+                let subtitle: String
+                if isAlarm {
+                    subtitle = "闹钟强提醒 · \(project.name)"
+                } else {
+                    subtitle = node.deadlineKind == .statutory ? "法定死线提醒" : "节点提醒"
+                }
+                individualCandidates.append(
                     ScheduledItem(
-                        identifier: identifier,
-                        title: title,
+                        identifier: "\(Self.identifierPrefix)\(node.id.uuidString).\(rule.id.uuidString)",
+                        title: "\(project.name) · \(node.title)",
                         subtitle: subtitle,
-                        body: body,
-                        triggerComponents: components
+                        body: rule.message.isEmpty ? rule.shortOffsetLabel : rule.message,
+                        triggerDate: triggerDate,
+                        isAlarm: isAlarm,
+                        nodeID: node.id,
+                        ruleID: rule.id
                     )
-                ))
+                )
             }
         }
 
-        let upcoming = candidates
+        var digestCandidates: [ScheduledItem] = []
+        if dailyBriefingEnabled {
+            let startToday = calendar.startOfDay(for: now)
+            for offset in 0...7 {
+                guard let dayStart = calendar.date(byAdding: .day, value: offset, to: startToday),
+                      let digestDate = calendar.date(
+                          bySettingHour: briefingHour,
+                          minute: briefingMinute,
+                          second: 0,
+                          of: dayStart
+                      ),
+                      digestDate > now else { continue }
+
+                var summaries: [String] = []
+                for node in nodes {
+                    guard !node.status.isTerminal,
+                          activeProjectsByID[node.projectID] != nil else { continue }
+                    let allDayDue = node.reminders.contains { rule in
+                        guard !rule.isDismissed, rule.snoozedUntil == nil else { return false }
+                        if case .allDayMorning = rule.schedule { return true }
+                        return false
+                    }
+                    let deadlineDue = calendar.isDate(node.end, inSameDayAs: dayStart)
+                    guard allDayDue || deadlineDue else { continue }
+                    let projectName = activeProjectsByID[node.projectID]?.name ?? ""
+                    summaries.append("\(projectName) · \(node.title)")
+                }
+                guard !summaries.isEmpty else { continue }
+
+                let body = summaries.prefix(3).joined(separator: "；")
+                    + (summaries.count > 3 ? " 等 \(summaries.count) 项" : "")
+                digestCandidates.append(
+                    ScheduledItem(
+                        identifier: "\(Self.digestPrefix)\(Self.dayKey.string(from: dayStart))",
+                        title: "Netlas 今日期限晨报（共 \(summaries.count) 项）",
+                        subtitle: "每日 \(String(format: "%02d:%02d", briefingHour, briefingMinute)) 汇总",
+                        body: body,
+                        triggerDate: digestDate,
+                        isAlarm: false,
+                        nodeID: nil,
+                        ruleID: nil
+                    )
+                )
+            }
+        }
+
+        let scheduled = (digestCandidates + individualCandidates)
             .sorted { $0.triggerDate < $1.triggerDate }
             .prefix(Self.maxScheduledNotifications)
-            .map(\.item)
 
-        let prefix = Self.identifierPrefix
+        let soundEnabled = alarmSoundEnabled
         Task { @MainActor in
             let center = UNUserNotificationCenter.current()
             let existing = await center.pendingNotificationRequests()
             let staleIDs = existing
                 .map(\.identifier)
-                .filter { $0.hasPrefix(prefix) }
+                .filter {
+                    $0.hasPrefix(Self.identifierPrefix) || $0.hasPrefix(Self.digestPrefix)
+                }
             if !staleIDs.isEmpty {
                 center.removePendingNotificationRequests(withIdentifiers: staleIDs)
             }
-            for item in upcoming {
+
+            for item in scheduled {
                 let content = UNMutableNotificationContent()
                 content.title = item.title
                 content.subtitle = item.subtitle
                 content.body = item.body
-                content.sound = .default
+                content.categoryIdentifier = Self.categoryIdentifier
+                content.interruptionLevel = item.isAlarm ? .timeSensitive : .active
+                if item.isAlarm {
+                    content.sound = soundEnabled ? .default : nil
+                } else {
+                    content.sound = .default
+                }
+                if let nodeID = item.nodeID, let ruleID = item.ruleID {
+                    content.userInfo = [
+                        "nodeID": nodeID.uuidString,
+                        "ruleID": ruleID.uuidString,
+                    ]
+                }
+                let components = calendar.dateComponents(
+                    [.year, .month, .day, .hour, .minute, .second],
+                    from: item.triggerDate
+                )
                 let trigger = UNCalendarNotificationTrigger(
-                    dateMatching: item.triggerComponents,
+                    dateMatching: components,
                     repeats: false
                 )
                 let request = UNNotificationRequest(
@@ -94,4 +309,77 @@ final class ReminderScheduler {
             }
         }
     }
+
+    // MARK: - 测试通道
+
+    func sendTestNotification() {
+        guard canUseNotificationCenter else {
+            lastTestFeedback = "当前环境不支持系统通知（仅 .app 运行时可用）。"
+            return
+        }
+        let soundEnabled = alarmSoundEnabled
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshAuthorizationStatus()
+                guard granted else {
+                    self.lastTestFeedback = "系统通知权限未开启，请先在系统设置中允许 Netlas 通知。"
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = "Netlas 测试提醒"
+                content.body = "系统通知与闹钟通道工作正常，可点击推迟或打开节点。"
+                content.categoryIdentifier = Self.categoryIdentifier
+                content.interruptionLevel = .timeSensitive
+                content.sound = soundEnabled ? .default : nil
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)
+                let request = UNNotificationRequest(
+                    identifier: "\(Self.identifierPrefix)test.\(UUID().uuidString)",
+                    content: content,
+                    trigger: trigger
+                )
+                try? await UNUserNotificationCenter.current().add(request)
+                self.lastTestFeedback = "已发送测试通知，约 2 秒后在右上角弹出。"
+            }
+        }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let userInfo = response.notification.request.content.userInfo
+        let nodeID = (userInfo["nodeID"] as? String).flatMap(UUID.init(uuidString:))
+        let ruleID = (userInfo["ruleID"] as? String).flatMap(UUID.init(uuidString:))
+        let actionIdentifier = response.actionIdentifier
+
+        await MainActor.run {
+            guard let nodeID else { return }
+            switch actionIdentifier {
+            case Self.actionSnooze1h:
+                if let ruleID { self.onSnoozeRule?(nodeID, ruleID, 3600) }
+            case Self.actionMarkDone:
+                if let ruleID { self.onDismissRule?(nodeID, ruleID) }
+            default:
+                NSApp.activate(ignoringOtherApps: true)
+                self.onOpenNode?(nodeID)
+            }
+        }
+    }
+
+    private static let dayKey: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd"
+        return formatter
+    }()
 }

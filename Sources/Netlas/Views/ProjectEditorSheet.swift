@@ -85,6 +85,23 @@ struct ProjectEditorSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("想先体验完整跨项目效果？")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text("载入示范案例可查看跨\(vocabulary.projectNoun)关联与阶梯提醒。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("载入「\(store.data.workspaceTemplate.title)」示范案例") {
+                                loadDemo()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.top, 2)
                     }
                 }
 
@@ -278,5 +295,14 @@ struct ProjectEditorSheet: View {
         let bookmark = DocumentStoreService.makeFolderBookmark(for: url)
         folderPath = bookmark.path
         folderBookmarkData = bookmark.bookmarkData
+    }
+
+    private func loadDemo() {
+        if store.data.projects.isEmpty {
+            store.loadDemoDataForCurrentTemplate()
+        } else {
+            store.pendingDemoReset = true
+        }
+        dismiss()
     }
 }

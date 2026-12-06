@@ -9,7 +9,6 @@ struct ContentView: View {
 
     @State private var currentView: AppView
     @State private var showSeedAlert = false
-    @State private var showNewProjectSheet = false
     @State private var lastInspectorNodeID: UUID?
     @State private var safetyBannerDismissed = false
     @State private var dismissedUpdateVersion: String?
@@ -67,6 +66,7 @@ struct ContentView: View {
                 .frame(minWidth: 560, minHeight: 500)
                 .overlay(alignment: .top) {
                     VStack(spacing: 6) {
+                        AlarmOverlayBanner(store: store)
                         if let message = store.safetyBannerMessage, !safetyBannerDismissed {
                             safetyBanner(message)
                         }
@@ -115,7 +115,7 @@ struct ContentView: View {
                     }
                     Divider()
                     Button("\(store.vocabulary.newProjectTitle)…") {
-                        showNewProjectSheet = true
+                        store.showNewProjectSheet = true
                     }
                 } label: {
                     Label("新建", systemImage: "plus")
@@ -149,6 +149,7 @@ struct ContentView: View {
             applyDebugLaunchArgs()
             restoreWindowSize()
             updater.startAutoCheckTimer()
+            store.startAlarmTicker()
             if let requestedView = store.requestedView {
                 currentView = requestedView
                 store.requestedView = nil
@@ -162,7 +163,7 @@ struct ContentView: View {
         .onPreferenceChange(WindowSizeKey.self) { newSize in
             saveWindowSize(newSize)
         }
-        .sheet(isPresented: $showNewProjectSheet) {
+        .sheet(isPresented: $store.showNewProjectSheet) {
             ProjectEditorSheet(store: store)
         }
         .sheet(item: editingProjectBinding) { project in
@@ -255,7 +256,7 @@ struct ContentView: View {
                 .font(.system(size: 12, weight: .medium))
             Spacer()
             Button("查看并更新") {
-                store.workspaceSettingsTab = 2
+                store.workspaceSettingsTab = 3
                 store.showWorkspaceSettings = true
             }
             .buttonStyle(.borderedProminent)
@@ -349,6 +350,10 @@ struct ContentView: View {
     private func applyDebugLaunchArgs() {
         if let argAppearance {
             NSApp.appearance = NSAppearance(named: argAppearance == "dark" ? .darkAqua : .aqua)
+        }
+        if let rawTab = Self.argValue("-openSettingsTab"), let tab = Int(rawTab), (0...3).contains(tab) {
+            store.workspaceSettingsTab = tab
+            store.showWorkspaceSettings = true
         }
         if let argSelectNode,
            store.selectedNodeID == nil,

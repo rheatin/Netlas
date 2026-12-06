@@ -44,6 +44,14 @@ struct NodeListView: View {
     }
 
     var body: some View {
+        if store.data.projects.isEmpty {
+            EmptyWorkspaceWelcomeView(store: store)
+        } else {
+            populatedBody
+        }
+    }
+
+    private var populatedBody: some View {
         let now = Date()
         let visibleProjects = store.scopedProjects
         let grouped = visibleProjects.compactMap { project -> (project: Project, nodes: [Node])? in
@@ -51,7 +59,7 @@ struct NodeListView: View {
             return nodes.isEmpty ? nil : (project: project, nodes: nodes)
         }
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             filterToolbar(now: now)
 
             Divider()

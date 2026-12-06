@@ -26,10 +26,14 @@ struct GanttView: View {
     }
 
     var body: some View {
-        if store.scopedNodes.isEmpty {
-            emptyState
+        if store.data.projects.isEmpty {
+            EmptyWorkspaceWelcomeView(store: store)
         } else {
-            ganttBody
+            if store.scopedNodes.isEmpty {
+                emptyState
+            } else {
+                ganttBody
+            }
         }
     }
 

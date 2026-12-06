@@ -29,6 +29,14 @@ struct DeadlineInboxView: View {
     @State private var activeFilter: SectionFilter = .all
 
     var body: some View {
+        if store.data.projects.isEmpty {
+            EmptyWorkspaceWelcomeView(store: store)
+        } else {
+            populatedBody
+        }
+    }
+
+    private var populatedBody: some View {
         let now = Date()
         let focusedProject = store.focusedProjectID.flatMap { store.project(with: $0) }
         let focusedID = focusedProject?.id
@@ -59,7 +67,7 @@ struct DeadlineInboxView: View {
 
         let activeCaseCount = store.data.projects.filter { !$0.isArchived }.count
 
-        ZStack {
+        return ZStack {
             WarmCanvasBackground()
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -614,19 +622,29 @@ struct DeadlineInboxView: View {
         let isPast = item.triggerDate < now && !cal.isDate(item.triggerDate, inSameDayAs: now)
         let bellColor: Color = isPast ? .red : (isTodayOrPast ? .orange : .blue)
         let isSelected = store.selectedNodeID == item.node.id
+        let isAlarm = item.rule.urgency == .alarm
 
         return HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(bellColor.opacity(0.14))
+                    .fill((isAlarm ? Color.red : bellColor).opacity(0.14))
                     .frame(width: 32, height: 32)
-                Image(systemName: isTodayOrPast ? "bell.badge.fill" : "bell.fill")
+                Image(systemName: isAlarm ? "alarm.fill" : (isTodayOrPast ? "bell.badge.fill" : "bell.fill"))
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(bellColor)
+                    .foregroundStyle(isAlarm ? Color.red : bellColor)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
+                    if isAlarm {
+                        Text("闹钟")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.red.opacity(0.13), in: Capsule())
+                    }
+
                     Text(item.rule.message)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -638,6 +656,15 @@ struct DeadlineInboxView: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(bellColor.opacity(0.12), in: Capsule())
+
+                    if item.rule.snoozedUntil != nil {
+                        Text("已推迟")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.blue.opacity(0.12), in: Capsule())
+                    }
                 }
 
                 HStack(spacing: 6) {
@@ -666,6 +693,24 @@ struct DeadlineInboxView: View {
             }
 
             Spacer(minLength: 10)
+
+            Menu {
+                ForEach(SnoozeOption.allCases) { option in
+                    Button(option.label) {
+                        store.snoozeReminder(
+                            nodeID: item.node.id,
+                            ruleID: item.rule.id,
+                            option: option
+                        )
+                    }
+                }
+            } label: {
+                Label("推迟", systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 11.5))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .controlSize(.small)
 
             Button("完成提醒") {
                 store.dismissReminder(nodeID: item.node.id, ruleID: item.rule.id)

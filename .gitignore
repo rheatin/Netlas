@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+Netlas.app/
+dist/
+*.zip
+.DS_Store

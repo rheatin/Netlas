@@ -1,0 +1,599 @@
+import Foundation
+
+/// 数据文件根结构。`schemaVersion` 用于跨版本边界迁移。
+struct AppData: Codable {
+    var schemaVersion: Int
+    var projects: [Project]
+    var nodes: [Node]
+    var links: [NodeLink]
+    var triggeredAlerts: [TriggeredAlert]
+    /// 当前行业模板；仅影响词汇、提醒模板与新建流程，不改动既有数据。
+    var workspaceTemplate: WorkspaceTemplate
+
+    static let currentSchemaVersion = 2
+
+    init(
+        schemaVersion: Int = currentSchemaVersion,
+        projects: [Project],
+        nodes: [Node],
+        links: [NodeLink] = [],
+        triggeredAlerts: [TriggeredAlert] = [],
+        workspaceTemplate: WorkspaceTemplate = .legal
+    ) {
+        self.schemaVersion = schemaVersion
+        self.projects = projects
+        self.nodes = nodes
+        self.links = links
+        self.triggeredAlerts = triggeredAlerts
+        self.workspaceTemplate = workspaceTemplate
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.projects = try container.decode([Project].self, forKey: .projects)
+        self.nodes = try container.decode([Node].self, forKey: .nodes)
+        self.links = try container.decodeIfPresent([NodeLink].self, forKey: .links) ?? []
+        self.triggeredAlerts = try container.decodeIfPresent([TriggeredAlert].self, forKey: .triggeredAlerts) ?? []
+        self.workspaceTemplate = container.decodeEnumOrDefault(
+            WorkspaceTemplate.self,
+            forKey: .workspaceTemplate,
+            default: .general
+        )
+    }
+
+    // MARK: - 边界解码与版本迁移（v0 / v1 → v2）
+
+    private struct VersionProbe: Decodable {
+        var schemaVersion: Int?
+    }
+
+    private struct LegacyNodeV1: Decodable {
+        var id: UUID
+        var title: String
+        var projectID: UUID
+        var kind: NodeKind
+        var status: NodeStatus
+        var start: Date
+        var end: Date
+        var parentID: UUID?
+        var dependencyIDs: [UUID]?
+        var notes: String?
+        var tags: [String]?
+        var progress: Double?
+    }
+
+    private struct LegacyAppDataV1: Decodable {
+        var schemaVersion: Int?
+        var projects: [Project]
+        var nodes: [LegacyNodeV1]
+    }
+
+    /// 从磁盘字节解码，同时报告原始文件版本（无 schemaVersion 时为 0）。
+    /// 新版本文件保持原 schemaVersion，不静默降级；旧版本走 v0/v1 → v2 迁移。
+    static func decodeWithMeta(from data: Data) throws -> (data: AppData, sourceVersion: Int) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let probe = try decoder.decode(VersionProbe.self, from: data)
+        let sourceVersion = probe.schemaVersion ?? 0
+        if let version = probe.schemaVersion, version >= currentSchemaVersion {
+            var decoded = try decoder.decode(AppData.self, from: data)
+            if version > currentSchemaVersion {
+                decoded.schemaVersion = version
+            }
+            return (decoded, sourceVersion)
+        }
+
+        // v0（无 schemaVersion）与 v1（节点内嵌 dependencyIDs）统一迁移到 v2
+        let legacy = try decoder.decode(LegacyAppDataV1.self, from: data)
+        var migrated = migrateFromV1(legacy)
+        migrated.schemaVersion = currentSchemaVersion
+        return (migrated, sourceVersion)
+    }
+
+    /// 兼容入口：只返回解码/迁移后的数据。
+    static func decode(from data: Data) throws -> AppData {
+        try decodeWithMeta(from: data).data
+    }
+
+    private static func migrateFromV1(_ legacy: LegacyAppDataV1) -> AppData {
+        var migratedNodes: [Node] = []
+        var migratedLinks: [NodeLink] = []
+        var seenDeps: Set<String> = []
+
+        for old in legacy.nodes {
+            migratedNodes.append(
+                Node(
+                    id: old.id,
+                    title: old.title,
+                    projectID: old.projectID,
+                    kind: old.kind,
+                    status: old.status,
+                    start: old.start,
+                    end: old.end,
+                    includesTime: false,
+                    deadlineKind: .planned,
+                    parentID: old.parentID,
+                    scopeSummary: nil,
+                    checklist: [],
+                    reminders: [],
+                    notes: old.notes,
+                    tags: old.tags,
+                    progress: old.progress
+                )
+            )
+            for depID in old.dependencyIDs ?? [] where depID != old.id {
+                let key = "\(depID.uuidString)->\(old.id.uuidString)"
+                guard seenDeps.insert(key).inserted else { continue }
+                migratedLinks.append(
+                    NodeLink(
+                        sourceNodeID: depID,
+                        targetNodeID: old.id,
+                        kind: .dependency,
+                        note: "",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+        }
+
+        return AppData(
+            schemaVersion: currentSchemaVersion,
+            projects: legacy.projects,
+            nodes: migratedNodes,
+            links: migratedLinks,
+            triggeredAlerts: []
+        )
+    }
+
+    // MARK: - 法律案件演示种子数据（锚定 2026-12-06，固定 UUID 保证测试可复现）
+
+    static let huashengProjectID = UUID(uuidString: "A1000000-0000-0000-0000-000000000001")!
+    static let dingtaiProjectID  = UUID(uuidString: "A2000000-0000-0000-0000-000000000002")!
+    static let xingheProjectID   = UUID(uuidString: "A3000000-0000-0000-0000-000000000003")!
+    static let huashengArchive2024ProjectID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+
+    enum SeedIDs {
+        // 案件一：华盛建设工程施工合同纠纷
+        static let huashengPreservation = UUID(uuidString: "B1000000-0000-0000-0000-000000000001")!
+        static let huashengEvidence     = UUID(uuidString: "B1000000-0000-0000-0000-000000000002")!
+        static let huashengHearing      = UUID(uuidString: "B1000000-0000-0000-0000-000000000003")!
+        static let huashengJudgment     = UUID(uuidString: "B1000000-0000-0000-0000-000000000004")!
+        static let huashengBranchExec   = UUID(uuidString: "B1000000-0000-0000-0000-000000000005")!
+        static let huashengBranchAppeal = UUID(uuidString: "B1000000-0000-0000-0000-000000000006")!
+        static let huashengRenewal      = UUID(uuidString: "B1000000-0000-0000-0000-000000000007")!
+
+        // 案件二：鼎泰担保追偿权纠纷
+        static let dingtaiSeizureCheck  = UUID(uuidString: "B2000000-0000-0000-0000-000000000001")!
+        static let dingtaiStayPending   = UUID(uuidString: "B2000000-0000-0000-0000-000000000002")!
+        static let dingtaiResumeApp     = UUID(uuidString: "B2000000-0000-0000-0000-000000000003")!
+
+        // 案件三：星河科技股权转让仲裁案
+        static let xingheJurisdiction   = UUID(uuidString: "B3000000-0000-0000-0000-000000000001")!
+        static let xingheDefense        = UUID(uuidString: "B3000000-0000-0000-0000-000000000002")!
+        static let xingheHearing        = UUID(uuidString: "B3000000-0000-0000-0000-000000000003")!
+
+        // 案件四：华盛2024诉前财产保全案（历史归档）
+        static let huashengArchiveSeizure = UUID(uuidString: "B4000000-0000-0000-0000-000000000001")!
+        static let huashengArchiveInventory = UUID(uuidString: "B4000000-0000-0000-0000-000000000002")!
+
+        // 固定连线与初始联动提醒 UUID
+        static let linkHuashengToDingtaiEvidence = UUID(uuidString: "C1000000-0000-0000-0000-000000000001")!
+        static let linkHuashengToDingtaiStay     = UUID(uuidString: "C1000000-0000-0000-0000-000000000002")!
+        static let linkHearingConflict           = UUID(uuidString: "C1000000-0000-0000-0000-000000000003")!
+        static let linkHuashengHearingJudgment   = UUID(uuidString: "C1000000-0000-0000-0000-000000000004")!
+        static let linkDingtaiStayResume         = UUID(uuidString: "C1000000-0000-0000-0000-000000000005")!
+        static let linkHuashengPreservEvidence   = UUID(uuidString: "C1000000-0000-0000-0000-000000000006")!
+        static let linkHuashengEvidenceHearing   = UUID(uuidString: "C1000000-0000-0000-0000-000000000007")!
+        static let linkXingheJurisDefense        = UUID(uuidString: "C1000000-0000-0000-0000-000000000008")!
+        static let linkXingheDefenseHearing      = UUID(uuidString: "C1000000-0000-0000-0000-000000000009")!
+        static let linkArchiveSeizureToHuasheng  = UUID(uuidString: "C1000000-0000-0000-0000-000000000010")!
+        static let linkArchiveInventoryToDingtai = UUID(uuidString: "C1000000-0000-0000-0000-000000000011")!
+
+        static let initialAlertID                = UUID(uuidString: "D1000000-0000-0000-0000-000000000001")!
+    }
+
+    static func seed() -> AppData {
+        func date(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12, minute: Int = 0) -> Date {
+            var c = DateComponents()
+            c.year = y
+            c.month = m
+            c.day = d
+            c.hour = hour
+            c.minute = minute
+            return Calendar.current.date(from: c) ?? Date()
+        }
+
+        let projects: [Project] = [
+            Project(
+                id: huashengProjectID,
+                name: "华盛建设工程施工合同纠纷",
+                color: .blue,
+                caseNumber: "(2026)京0105民初12890号",
+                clientName: "华盛建工集团",
+                court: "北京市朝阳区人民法院",
+                isArchived: false
+            ),
+            Project(
+                id: dingtaiProjectID,
+                name: "鼎泰担保追偿权纠纷",
+                color: .purple,
+                caseNumber: "(2026)京0108民初8841号",
+                clientName: "华盛建工集团",
+                court: "北京市海淀区人民法院",
+                isArchived: false
+            ),
+            Project(
+                id: xingheProjectID,
+                name: "星河科技股权转让仲裁案",
+                color: .teal,
+                caseNumber: "(2026)京仲案字第0419号",
+                clientName: "星河科技有限公司",
+                court: "北京仲裁委员会",
+                isArchived: false
+            ),
+            Project(
+                id: huashengArchive2024ProjectID,
+                name: "华盛2024诉前财产保全案",
+                color: .orange,
+                caseNumber: "(2024)京0105财保1128号",
+                clientName: "华盛建工集团",
+                court: "北京市朝阳区人民法院",
+                isArchived: true
+            ),
+        ]
+
+        let nodes: [Node] = [
+            // MARK: 案件一 · 华盛建设工程施工合同纠纷（7 节点）
+            Node(
+                id: SeedIDs.huashengPreservation,
+                title: "诉前财产保全与立案",
+                projectID: huashengProjectID,
+                kind: .phase,
+                status: .done,
+                start: date(2026, 11, 24),
+                end: date(2026, 11, 30),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "完成诉前保全担保保函出具、朝阳法院查封冻结裁定送达及正式立案缴费。",
+                checklist: [
+                    ChecklistItem(title: "提交保全申请书与保险公司保函", isDone: true),
+                    ChecklistItem(title: "取得查封冻结财产清单与回执", isDone: true),
+                    ChecklistItem(title: "缴纳案件受理费并领取受理通知书", isDone: true),
+                ],
+                notes: "已查封被告名下朝阳区两套商铺并冻结基本户余额 420 万元。"
+            ),
+            Node(
+                id: SeedIDs.huashengEvidence,
+                title: "一审举证期限",
+                projectID: huashengProjectID,
+                kind: .task,
+                status: .inProgress,
+                start: date(2026, 12, 1),
+                end: date(2026, 12, 9),
+                includesTime: false,
+                deadlineKind: .statutory,
+                scopeSummary: "按朝阳法院举证通知书要求提交施工合同、工程签证单、竣工验收及结算往来凭证。",
+                checklist: [
+                    ChecklistItem(title: "整理总包合同及补充协议原件复印件", isDone: true),
+                    ChecklistItem(title: "核对 18 份工程签证单签章完整性", isDone: true),
+                    ChecklistItem(title: "编制工程款本金及逾期利息计算表", isDone: false),
+                    ChecklistItem(title: "装订证据目录并在线/窗口提交法院", isDone: false),
+                ],
+                reminders: ReminderPreset.evidencePeriod.makeRules()
+            ),
+            Node(
+                id: SeedIDs.huashengHearing,
+                title: "一审开庭",
+                projectID: huashengProjectID,
+                kind: .milestone,
+                status: .notStarted,
+                start: date(2026, 12, 15, hour: 9, minute: 30),
+                end: date(2026, 12, 15, hour: 9, minute: 30),
+                includesTime: true,
+                deadlineKind: .statutory,
+                scopeSummary: "朝阳法院第14法庭出庭应诉；含举证质证与法庭辩论",
+                checklist: [
+                    ChecklistItem(title: "完成当事人庭前辅导与发问提纲", isDone: false),
+                    ChecklistItem(title: "核对全部证据原件与质证意见书", isDone: false),
+                    ChecklistItem(title: "携带律师执业证、律所公函与授权委托书", isDone: false),
+                    ChecklistItem(title: "准备工程造价鉴定申请预案", isDone: false),
+                ],
+                reminders: ReminderPreset.courtHearing.makeRules()
+            ),
+            Node(
+                id: SeedIDs.huashengJudgment,
+                title: "收到一审判决书",
+                projectID: huashengProjectID,
+                kind: .milestone,
+                status: .notStarted,
+                start: date(2026, 12, 28),
+                end: date(2026, 12, 28),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "签收一审民事判决书并立即起算 15 日法定上诉期，同步评估鼎泰案恢复审理条件。"
+            ),
+            Node(
+                id: SeedIDs.huashengBranchExec,
+                title: "分支A · 胜诉且对方不上诉，申请强制执行",
+                projectID: huashengProjectID,
+                kind: .branch,
+                status: .notStarted,
+                start: date(2026, 12, 29),
+                end: date(2027, 1, 15),
+                includesTime: false,
+                deadlineKind: .statutory,
+                parentID: SeedIDs.huashengJudgment,
+                scopeSummary: "一审判决生效后申请出具生效证明并立执行案，衔接已保全财产直接扣划处置。"
+            ),
+            Node(
+                id: SeedIDs.huashengBranchAppeal,
+                title: "分支B · 不服判决，15日内提起上诉",
+                projectID: huashengProjectID,
+                kind: .branch,
+                status: .notStarted,
+                start: date(2026, 12, 29),
+                end: date(2027, 1, 12),
+                includesTime: false,
+                deadlineKind: .statutory,
+                parentID: SeedIDs.huashengJudgment,
+                scopeSummary: "如工程签证或违约金认定不利，在签收判决书次日起 15 日法定期间内向北京三中院递交上诉状。",
+                reminders: ReminderPreset.appeal15Days.makeRules()
+            ),
+            Node(
+                id: SeedIDs.huashengRenewal,
+                title: "财产保全续封红线",
+                projectID: huashengProjectID,
+                kind: .milestone,
+                status: .waiting,
+                start: date(2027, 1, 18),
+                end: date(2027, 1, 18),
+                includesTime: false,
+                deadlineKind: .statutory,
+                scopeSummary: "账户冻结满一年前30日提交续行查封申请，漏续将导致资产解封",
+                reminders: ReminderPreset.preservationRenewal.makeRules()
+            ),
+
+            // MARK: 案件二 · 鼎泰担保追偿权纠纷（3 节点）
+            Node(
+                id: SeedIDs.dingtaiSeizureCheck,
+                title: "核查被执行人轮候查封房产线索",
+                projectID: dingtaiProjectID,
+                kind: .task,
+                status: .inProgress,
+                start: date(2026, 11, 28),
+                end: date(2026, 12, 4),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "比对华盛主案查封文号，核实海淀区及朝阳区不动产抵押顺位与剩余处置价值。",
+                checklist: [
+                    ChecklistItem(title: "提取华盛案保全裁定与查封清单", isDone: true),
+                    ChecklistItem(title: "调取不动产登记中心抵押顺位证明", isDone: false),
+                    ChecklistItem(title: "出具轮候查封顺位分析备忘录", isDone: false),
+                ]
+            ),
+            Node(
+                id: SeedIDs.dingtaiStayPending,
+                title: "中止审理等待华盛主案判决",
+                projectID: dingtaiProjectID,
+                kind: .phase,
+                status: .waiting,
+                start: date(2026, 12, 3),
+                end: date(2026, 12, 28),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "海淀法院裁定本案中止审理，待华盛主案一审判决确定主债权金额后恢复审理。"
+            ),
+            Node(
+                id: SeedIDs.dingtaiResumeApp,
+                title: "提交恢复审理申请书",
+                projectID: dingtaiProjectID,
+                kind: .task,
+                status: .notStarted,
+                start: date(2026, 12, 29),
+                end: date(2027, 1, 4),
+                includesTime: false,
+                deadlineKind: .statutory,
+                scopeSummary: "附华盛案判决书及生效证明提交恢复审理申请，并同步申请变更诉讼请求金额。"
+            ),
+
+            // MARK: 案件三 · 星河科技股权转让仲裁案（3 节点）
+            Node(
+                id: SeedIDs.xingheJurisdiction,
+                title: "管辖权异议裁定驳回",
+                projectID: xingheProjectID,
+                kind: .milestone,
+                status: .done,
+                start: date(2026, 12, 2),
+                end: date(2026, 12, 2),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "北仲驳回对方管辖权异议，仲裁程序继续推进。"
+            ),
+            Node(
+                id: SeedIDs.xingheDefense,
+                title: "整理仲裁答辩状与反请求材料",
+                projectID: xingheProjectID,
+                kind: .phase,
+                status: .inProgress,
+                start: date(2026, 12, 3),
+                end: date(2026, 12, 11),
+                includesTime: false,
+                deadlineKind: .statutory,
+                scopeSummary: "围绕对赌回购触发条件起草仲裁答辩状，并提起反请求主张违约损害赔偿。",
+                checklist: [
+                    ChecklistItem(title: "完成股权转让协议违约条款拆解", isDone: true),
+                    ChecklistItem(title: "与财务顾问核定审计基准日利润口径", isDone: false),
+                    ChecklistItem(title: "提交仲裁答辩状及反请求申请书", isDone: false),
+                ],
+                reminders: [
+                    ReminderRule(daysBefore: 5, hour: 9, minute: 0, message: "向客户发送答辩状与反请求初稿确认"),
+                    ReminderRule(daysBefore: 2, hour: 9, minute: 0, message: "完成签章并向北仲窗口/线上提交"),
+                ]
+            ),
+            Node(
+                id: SeedIDs.xingheHearing,
+                title: "仲裁庭开庭审理",
+                projectID: xingheProjectID,
+                kind: .milestone,
+                status: .notStarted,
+                start: date(2026, 12, 15, hour: 9, minute: 30),
+                end: date(2026, 12, 15, hour: 9, minute: 30),
+                includesTime: true,
+                deadlineKind: .statutory,
+                scopeSummary: "北京仲裁委员会第二仲裁庭开庭审理；注意与华盛案开庭时间冲突需协调延期或代庭。",
+                reminders: ReminderPreset.courtHearing.makeRules()
+            ),
+
+            // MARK: 案件四 · 华盛2024诉前财产保全案（历史归档，2 节点）
+            Node(
+                id: SeedIDs.huashengArchiveSeizure,
+                title: "朝阳商铺首次查封裁定",
+                projectID: huashengArchive2024ProjectID,
+                kind: .milestone,
+                status: .done,
+                start: date(2024, 8, 12),
+                end: date(2024, 8, 12),
+                includesTime: false,
+                deadlineKind: .planned,
+                scopeSummary: "查封朝阳区两套商铺并完成不动产登记中心协助执行"
+            ),
+            Node(
+                id: SeedIDs.huashengArchiveInventory,
+                title: "查封清单与财产线索归档",
+                projectID: huashengArchive2024ProjectID,
+                kind: .task,
+                status: .done,
+                start: date(2024, 8, 14),
+                end: date(2024, 8, 20),
+                includesTime: false,
+                deadlineKind: .planned,
+                parentID: SeedIDs.huashengArchiveSeizure,
+                notes: "含两套商铺不动产权证号及首封顺位回执"
+            ),
+        ]
+
+        let links: [NodeLink] = [
+            // 华盛案内部依赖
+            NodeLink(
+                id: SeedIDs.linkHuashengPreservEvidence,
+                sourceNodeID: SeedIDs.huashengPreservation,
+                targetNodeID: SeedIDs.huashengEvidence,
+                kind: .dependency,
+                note: "立案受理通知书下达后启动一审举证期",
+                notifyOnSourceDone: false
+            ),
+            NodeLink(
+                id: SeedIDs.linkHuashengEvidenceHearing,
+                sourceNodeID: SeedIDs.huashengEvidence,
+                targetNodeID: SeedIDs.huashengHearing,
+                kind: .dependency,
+                note: "举证期满后进入庭审质证阶段",
+                notifyOnSourceDone: false
+            ),
+            NodeLink(
+                id: SeedIDs.linkHuashengHearingJudgment,
+                sourceNodeID: SeedIDs.huashengHearing,
+                targetNodeID: SeedIDs.huashengJudgment,
+                kind: .dependency,
+                note: "庭审结束后等待合议庭宣判并送达一审判决书",
+                notifyOnSourceDone: false
+            ),
+            // 跨案共用证据（华盛 → 鼎泰）
+            NodeLink(
+                id: SeedIDs.linkHuashengToDingtaiEvidence,
+                sourceNodeID: SeedIDs.huashengPreservation,
+                targetNodeID: SeedIDs.dingtaiSeizureCheck,
+                kind: .sharedEvidence,
+                note: "复用华盛案查封清单中的朝阳区两套商铺查封文号",
+                notifyOnSourceDone: true
+            ),
+            // 跨案先决依赖（华盛 → 鼎泰）
+            NodeLink(
+                id: SeedIDs.linkHuashengToDingtaiStay,
+                sourceNodeID: SeedIDs.huashengJudgment,
+                targetNodeID: SeedIDs.dingtaiStayPending,
+                kind: .dependency,
+                note: "需附华盛案一审判决书及生效证明向海淀法院申请恢复审理",
+                notifyOnSourceDone: true
+            ),
+            // 鼎泰案内部依赖
+            NodeLink(
+                id: SeedIDs.linkDingtaiStayResume,
+                sourceNodeID: SeedIDs.dingtaiStayPending,
+                targetNodeID: SeedIDs.dingtaiResumeApp,
+                kind: .dependency,
+                note: "主案判决送达后及时递交恢复审理申请",
+                notifyOnSourceDone: false
+            ),
+            // 星河案内部依赖
+            NodeLink(
+                id: SeedIDs.linkXingheJurisDefense,
+                sourceNodeID: SeedIDs.xingheJurisdiction,
+                targetNodeID: SeedIDs.xingheDefense,
+                kind: .dependency,
+                note: "管辖异议驳回后正式进入实体答辩与反请求阶段",
+                notifyOnSourceDone: false
+            ),
+            NodeLink(
+                id: SeedIDs.linkXingheDefenseHearing,
+                sourceNodeID: SeedIDs.xingheDefense,
+                targetNodeID: SeedIDs.xingheHearing,
+                kind: .dependency,
+                note: "答辩及反请求提交完毕后开庭审理",
+                notifyOnSourceDone: false
+            ),
+            // 跨案排期冲突（华盛一审开庭 ↔ 星河仲裁开庭）
+            NodeLink(
+                id: SeedIDs.linkHearingConflict,
+                sourceNodeID: SeedIDs.huashengHearing,
+                targetNodeID: SeedIDs.xingheHearing,
+                kind: .conflict,
+                note: "与华盛案同日上午09:30开庭冲突，需提前向仲裁委申请延期或安排团队律师代庭",
+                notifyOnSourceDone: false
+            ),
+            // 跨年历史归档 → 2026 在办案件
+            NodeLink(
+                id: SeedIDs.linkArchiveSeizureToHuasheng,
+                sourceNodeID: SeedIDs.huashengArchiveSeizure,
+                targetNodeID: SeedIDs.huashengPreservation,
+                kind: .dependency,
+                note: "2024年首封裁定为2026年主案续封与诉讼衔接前提",
+                notifyOnSourceDone: false
+            ),
+            NodeLink(
+                id: SeedIDs.linkArchiveInventoryToDingtai,
+                sourceNodeID: SeedIDs.huashengArchiveInventory,
+                targetNodeID: SeedIDs.dingtaiSeizureCheck,
+                kind: .sharedEvidence,
+                note: "直接复用2024年归档查封清单中的商铺不动产权证号申请轮候查封",
+                notifyOnSourceDone: false
+            ),
+        ]
+
+        let triggeredAlerts: [TriggeredAlert] = [
+            TriggeredAlert(
+                id: SeedIDs.initialAlertID,
+                linkID: SeedIDs.linkHuashengToDingtaiEvidence,
+                sourceNodeID: SeedIDs.huashengPreservation,
+                targetNodeID: SeedIDs.dingtaiSeizureCheck,
+                message: "「华盛建设工程施工合同纠纷 · 诉前财产保全与立案」已完成，请复用查封清单推进「核查被执行人轮候查封房产线索」",
+                createdAt: date(2026, 11, 30, hour: 16, minute: 30),
+                isResolved: false
+            ),
+        ]
+
+        return AppData(
+            schemaVersion: currentSchemaVersion,
+            projects: projects,
+            nodes: nodes,
+            links: links,
+            triggeredAlerts: triggeredAlerts
+        )
+    }
+}

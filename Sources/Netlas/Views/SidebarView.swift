@@ -1,0 +1,554 @@
+import AppKit
+import SwiftUI
+
+/// 侧栏：Case-First 导航器（工作台 + 在办案件 + 已归档案件 + 新建案件入口）。
+/// 侧栏只管理「视图与案件聚焦」，具体节点统一由右侧画布承载，避免与时间轴/列表重复渲染。
+struct SidebarView: View {
+    private enum WorkspaceNavItem: Hashable {
+        case inbox
+        case allCases
+    }
+
+    @ObservedObject var store: AppStore
+    @Binding var currentView: AppView
+
+    @State private var lastNonInboxView: AppView = .network
+    @State private var searchText = ""
+    @FocusState private var isSearchFocused: Bool
+    @State private var hoveredProjectID: UUID?
+    @State private var hoveredNavItem: WorkspaceNavItem?
+    @State private var showNewProjectSheet = false
+    @State private var pendingDeleteProject: Project?
+
+    private var trimmedQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        let now = Date()
+        let activeCases = store.data.projects.filter { !$0.isArchived }
+        let archivedCases = store.data.projects.filter(\.isArchived)
+
+        let visibleActiveCases = filteredProjects(from: activeCases)
+        let visibleArchivedCases = filteredProjects(from: archivedCases)
+        let urgentCount = store.urgentBadgeCount(now: now)
+        let hasOverdue = !store.overdueNodes(now: now).isEmpty
+
+        List {
+            Section {
+                inboxNavRow(urgentCount: urgentCount, hasOverdue: hasOverdue)
+                allCasesNavRow(activeCaseCount: activeCases.count)
+            } header: {
+                sectionCaption("工作台")
+            }
+
+            Section {
+                if visibleActiveCases.isEmpty {
+                    Text(trimmedQuery.isEmpty
+                         ? "暂无\(store.vocabulary.activeProjectsTitle)"
+                         : "未找到匹配的\(store.vocabulary.projectNoun)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .listRowSeparator(.hidden)
+                } else {
+                    ForEach(visibleActiveCases) { project in
+                        activeCaseRow(project, now: now)
+                    }
+                }
+            } header: {
+                sectionCaption(store.vocabulary.activeProjectsTitle)
+            }
+
+            if !archivedCases.isEmpty && (trimmedQuery.isEmpty || !visibleArchivedCases.isEmpty) {
+                Section {
+                    DisclosureGroup(
+                        "\(store.vocabulary.archivedProjectsTitle) (\(archivedCases.count))",
+                        isExpanded: $store.showArchivedProjects
+                    ) {
+                        ForEach(visibleArchivedCases) { project in
+                            archivedCaseRow(project)
+                        }
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+                    .listRowSeparator(.hidden)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchBar
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            bottomBar
+        }
+        .onAppear {
+            if currentView != .inbox {
+                lastNonInboxView = currentView
+            }
+        }
+        .onChange(of: currentView) { _, newValue in
+            if newValue != .inbox {
+                lastNonInboxView = newValue
+            }
+        }
+        .sheet(isPresented: $showNewProjectSheet) {
+            ProjectEditorSheet(store: store)
+        }
+        .confirmationDialog(
+            "删除\(store.vocabulary.projectNoun)「\(pendingDeleteProject?.name ?? "")」？",
+            isPresented: deleteProjectDialogBinding,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let project = pendingDeleteProject {
+                    store.deleteProject(project.id)
+                }
+                pendingDeleteProject = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingDeleteProject = nil
+            }
+        } message: {
+            Text("将同时删除该\(store.vocabulary.projectNoun)下所有节点与关联，此操作无法撤销。")
+        }
+    }
+
+    // MARK: - Search & Bottom Chrome
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+
+            TextField(
+                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、\(store.vocabulary.stakeholderLabel)…",
+                text: $searchText
+            )
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .focused($isSearchFocused)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        isSearchFocused = false
+                        (NSApp.keyWindow ?? NSApp.mainWindow)?.makeFirstResponder(nil)
+                    }
+                }
+
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("清空筛选")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.quaternary.opacity(0.65), in: Capsule())
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Button {
+                    showNewProjectSheet = true
+                } label: {
+                    Label(store.vocabulary.newProjectTitle, systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+
+                Spacer()
+
+                Button {
+                    store.workspaceSettingsTab = 0
+                    store.showWorkspaceSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("行业模板、备份与更新设置（⌘,）")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+        .background(.bar)
+    }
+
+    // MARK: - Section Caption
+
+    private func sectionCaption(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+            .padding(.leading, 4)
+            .padding(.top, 4)
+    }
+
+    // MARK: - Workspace Rows
+
+    private func inboxNavRow(urgentCount: Int, hasOverdue: Bool) -> some View {
+        let isSelected = currentView == .inbox && store.focusedProjectID == nil
+        let isHovered = hoveredNavItem == .inbox
+        let bellColor: Color = urgentCount > 0 ? (hasOverdue ? .red : .orange) : .secondary
+
+        return HStack(spacing: 9) {
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(bellColor)
+                .frame(width: 20, alignment: .center)
+
+            Text("提醒总览")
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if urgentCount > 0 {
+                Text("\(urgentCount)")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.red, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background {
+            navSelectionBackground(isSelected: isSelected, isHovered: isHovered, cornerRadius: 8)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            store.focusedProjectID = nil
+            currentView = .inbox
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredNavItem = .inbox
+            } else if hoveredNavItem == .inbox {
+                hoveredNavItem = nil
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+        .listRowSeparator(.hidden)
+    }
+
+    private func allCasesNavRow(activeCaseCount: Int) -> some View {
+        let isSelected = currentView != .inbox && store.focusedProjectID == nil
+        let isHovered = hoveredNavItem == .allCases
+
+        return HStack(spacing: 9) {
+            Image(systemName: "square.stack.3d.up.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 20, alignment: .center)
+
+            Text(store.vocabulary.allProjectsTitle)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Text("\(activeCaseCount)")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background {
+            navSelectionBackground(isSelected: isSelected, isHovered: isHovered, cornerRadius: 8)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            store.focusedProjectID = nil
+            if currentView == .inbox {
+                currentView = lastNonInboxView
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredNavItem = .allCases
+            } else if hoveredNavItem == .allCases {
+                hoveredNavItem = nil
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+        .listRowSeparator(.hidden)
+    }
+
+    // MARK: - Case Rows
+
+    private func activeCaseRow(_ project: Project, now: Date) -> some View {
+        let nodes = store.nodes(in: project.id)
+        let total = nodes.count
+        let done = nodes.filter { $0.status == .done }.count
+        let overdueCount = nodes.filter { $0.isOverdue(relativeTo: now) }.count
+        let ratio: CGFloat = total > 0 ? CGFloat(done) / CGFloat(total) : 0
+        let subtitle = nonEmpty(project.caseNumber) ?? nonEmpty(project.court)
+        let isSelected = store.focusedProjectID == project.id
+        let isHovered = hoveredProjectID == project.id
+
+        return HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(project.color.color.opacity(0.16))
+                    .frame(width: 28, height: 28)
+
+                Image(systemName: "briefcase.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(project.color.color)
+            }
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(project.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Button {
+                            _ = store.addNode(projectID: project.id)
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .help("在「\(project.name)」新建节点")
+
+                        Button {
+                            store.editingProjectID = project.id
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .help("编辑案件信息")
+                    }
+                    .foregroundStyle(.secondary)
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(isHovered)
+                }
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.09))
+                            .frame(width: 44, height: 4)
+                        if ratio > 0 {
+                            Capsule()
+                                .fill(project.color.color)
+                                .frame(width: max(4, 44 * ratio), height: 4)
+                        }
+                    }
+
+                    Text("已完成 \(done)/\(total)")
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if overdueCount > 0 {
+                        Text("逾\(overdueCount)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                            .help("\(overdueCount) 个节点已逾期")
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background {
+            navSelectionBackground(isSelected: isSelected, isHovered: isHovered, cornerRadius: 10)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture {
+            store.focusedProjectID = project.id
+            if currentView == .inbox {
+                currentView = lastNonInboxView
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredProjectID = project.id
+            } else if hoveredProjectID == project.id {
+                hoveredProjectID = nil
+            }
+        }
+        .contextMenu {
+            Button("新建节点") {
+                _ = store.addNode(projectID: project.id)
+            }
+            Button("编辑\(store.vocabulary.projectNoun)信息") {
+                store.editingProjectID = project.id
+            }
+            Button("归档\(store.vocabulary.projectNoun)") {
+                store.toggleArchiveProject(project.id)
+            }
+            Divider()
+            Button("删除\(store.vocabulary.projectNoun)", role: .destructive) {
+                pendingDeleteProject = project
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 2.5, leading: 6, bottom: 2.5, trailing: 6))
+        .listRowSeparator(.hidden)
+    }
+
+    private func archivedCaseRow(_ project: Project) -> some View {
+        let isSelected = store.focusedProjectID == project.id
+        let isHovered = hoveredProjectID == project.id
+        let subtitle = nonEmpty(project.caseNumber) ?? nonEmpty(project.court)
+
+        return HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(project.color.color.opacity(0.12))
+                    .frame(width: 22, height: 22)
+
+                Image(systemName: "briefcase.fill")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(project.color.color.opacity(0.65))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(project.name)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background {
+            navSelectionBackground(isSelected: isSelected, isHovered: isHovered, cornerRadius: 8)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            store.focusedProjectID = project.id
+            if currentView == .inbox {
+                currentView = lastNonInboxView
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredProjectID = project.id
+            } else if hoveredProjectID == project.id {
+                hoveredProjectID = nil
+            }
+        }
+        .contextMenu {
+            Button("在关系图谱中查看") {
+                store.focusInRelationGraph(.project(project.id))
+            }
+            Button("取消归档") {
+                store.toggleArchiveProject(project.id)
+            }
+            Button("编辑\(store.vocabulary.projectNoun)信息") {
+                store.editingProjectID = project.id
+            }
+            Divider()
+            Button("删除\(store.vocabulary.projectNoun)", role: .destructive) {
+                pendingDeleteProject = project
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 1.5, leading: 2, bottom: 1.5, trailing: 2))
+        .listRowSeparator(.hidden)
+    }
+
+    // MARK: - Selection Chrome
+
+    @ViewBuilder
+    private func navSelectionBackground(isSelected: Bool, isHovered: Bool, cornerRadius: CGFloat) -> some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.accentColor.opacity(0.15))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                }
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        }
+    }
+
+    // MARK: - Filtering Helpers
+
+    private func projectMatchesQuery(_ project: Project) -> Bool {
+        let q = trimmedQuery
+        guard !q.isEmpty else { return true }
+        if project.name.localizedCaseInsensitiveContains(q) { return true }
+        if let caseNumber = project.caseNumber, caseNumber.localizedCaseInsensitiveContains(q) { return true }
+        if let client = project.clientName, client.localizedCaseInsensitiveContains(q) { return true }
+        if let court = project.court, court.localizedCaseInsensitiveContains(q) { return true }
+        return false
+    }
+
+    private func filteredProjects(from projects: [Project]) -> [Project] {
+        guard !trimmedQuery.isEmpty else { return projects }
+        return projects.filter(projectMatchesQuery)
+    }
+
+    private func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private var deleteProjectDialogBinding: Binding<Bool> {
+        Binding(
+            get: { pendingDeleteProject != nil },
+            set: { if !$0 { pendingDeleteProject = nil } }
+        )
+    }
+}

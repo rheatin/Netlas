@@ -1,0 +1,893 @@
+// Netlas v2 Models & Store 综合自检（不进 app 包）：
+// 覆盖空存储、法律种子数据、持久化往返、损坏回退、v0/v1→v2 迁移、有向无环校验、
+// 跨案完成联动告警幂等性、逾期与倒计时、案件归档过滤与删除级联清理、提醒触发时间计算。
+import Foundation
+
+@MainActor
+var failures = 0
+@MainActor
+func check(_ label: String, _ cond: Bool) {
+    print((cond ? "PASS" : "FAIL") + "  \(label)")
+    if !cond { failures += 1 }
+}
+
+func makeDate(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12, minute: Int = 0, calendar: Calendar = .current) -> Date {
+    var c = DateComponents()
+    c.year = y
+    c.month = m
+    c.day = d
+    c.hour = hour
+    c.minute = minute
+    c.second = 0
+    return calendar.date(from: c)!
+}
+
+@MainActor
+func runStoreChecks() {
+let calendar = Calendar.current
+let anchorNow = makeDate(2026, 12, 6, hour: 10, minute: 0, calendar: calendar)
+
+let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("netlas-v2-test-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+let url = tmp.appendingPathComponent("data.json")
+let fileStore = JSONFileStore(fileURL: url)
+
+// 1. 空文件返回 nil
+check("1. 空文件返回 nil", (try? fileStore.load()) == nil)
+
+// 2. 法律种子数据结构校验（4 案件、15 节点、连线、初始联动提醒、schemaVersion=2）
+let seed = AppData.seed()
+check("2.1 schemaVersion == 2", seed.schemaVersion == 2)
+check("2.2 种子包含 4 个案件", seed.projects.count == 4)
+check("2.3 种子包含 15 个节点", seed.nodes.count == 15)
+check("2.4 种子包含跨案与案内部连线", seed.links.count == 11)
+check("2.5 种子包含 1 条未处理的跨案初始提醒", seed.triggeredAlerts.count == 1 && !seed.triggeredAlerts[0].isResolved)
+check("2.6 华盛案元数据完整",
+      seed.projects.first { $0.id == AppData.huashengProjectID }?.caseNumber == "(2026)京0105民初12890号"
+      && seed.projects.first { $0.id == AppData.huashengProjectID }?.court == "北京市朝阳区人民法院"
+      && seed.projects.first { $0.id == AppData.huashengProjectID }?.clientName == "华盛建工集团")
+check("2.7 华盛案含两个条件分支子节点",
+      seed.nodes.filter { $0.parentID == AppData.SeedIDs.huashengJudgment && $0.kind == .branch }.count == 2)
+check("2.8 2024 历史归档案件元数据完整",
+      seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.name == "华盛2024诉前财产保全案"
+      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.caseNumber == "(2024)京0105财保1128号"
+      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.clientName == "华盛建工集团"
+      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.court == "北京市朝阳区人民法院"
+      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.isArchived == true)
+
+let archiveHubFocus = RelationFocus.node(AppData.SeedIDs.huashengPreservation)
+let archiveVisibleSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(focus: archiveHubFocus, maxHops: 2, includeArchived: true),
+    data: seed,
+    now: anchorNow
+)
+check("2.9 includeArchived 时 2026 节点可穿透到 2024 归档节点",
+      archiveVisibleSubgraph.items.contains { $0.id == AppData.SeedIDs.huashengArchiveSeizure && $0.isArchived }
+      && archiveVisibleSubgraph.items.contains { $0.id == AppData.SeedIDs.huashengArchiveInventory && $0.isArchived }
+      && archiveVisibleSubgraph.hiddenArchivedCount == 0)
+
+let archiveHiddenSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(focus: archiveHubFocus, maxHops: 2, includeArchived: false),
+    data: seed,
+    now: anchorNow
+)
+check("2.10 关闭归档穿透时隐藏 2024 归档节点并报告隐藏数量",
+      archiveHiddenSubgraph.items.allSatisfy { !$0.isArchived }
+      && archiveHiddenSubgraph.hiddenArchivedCount > 0)
+
+let search2024 = RelationGraphEngine.search(query: "2024", data: seed, includeArchived: true)
+check("2.11 快速检索「2024」命中历史归档案件",
+      search2024.first?.focus == .project(AppData.huashengArchive2024ProjectID)
+      && search2024.first?.isArchived == true)
+
+let searchDocket = RelationGraphEngine.search(query: "财保1128", data: seed, includeArchived: true)
+check("2.12 快速检索「财保1128」命中归档案号",
+      searchDocket.contains { $0.focus == .project(AppData.huashengArchive2024ProjectID) })
+
+let searchArchiveNote = RelationGraphEngine.search(query: "商铺不动产权证号", data: seed, includeArchived: true)
+check("2.13 快速检索「商铺不动产权证号」命中跨案备注节点",
+      searchArchiveNote.contains { $0.focus == .node(AppData.SeedIDs.huashengArchiveInventory) })
+
+let unlimitedSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(focus: archiveHubFocus, maxHops: nil, includeArchived: true),
+    data: seed,
+    now: anchorNow
+)
+check("2.14 maxHops 为 nil 时无上限遍历连通分量",
+      (unlimitedSubgraph.items.map(\.hop).max() ?? 0) >= 2)
+
+let allCasesSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .project(AppData.huashengProjectID),
+        maxHops: nil,
+        includeArchived: true,
+        includeAllCasesInProjectMode: true
+    ),
+    data: seed,
+    now: anchorNow
+)
+check("2.15 全盘案件模式包含全部 4 个案件",
+      allCasesSubgraph.items.count == seed.projects.count)
+
+let allCasesActiveSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .project(AppData.huashengProjectID),
+        maxHops: nil,
+        includeArchived: false,
+        includeAllCasesInProjectMode: true
+    ),
+    data: seed,
+    now: anchorNow
+)
+check("2.16 全盘案件模式关闭归档时仅含 3 个在办案件并报告 1 个隐藏归档",
+      allCasesActiveSubgraph.items.count == 3
+      && allCasesActiveSubgraph.hiddenArchivedCount == 1)
+
+// 3. 保存 → 重载完整往返（保留 caseNumber / deadlineKind / includesTime / checklist / reminders / links / triggeredAlerts）
+try! fileStore.save(seed)
+let loaded = try! fileStore.load()!
+check("3.1 重载 schemaVersion == 2", loaded.schemaVersion == 2)
+check("3.2 重载保留案件案号与法院",
+      loaded.projects.first { $0.id == AppData.xingheProjectID }?.caseNumber == "(2026)京仲案字第0419号"
+      && loaded.projects.first { $0.id == AppData.xingheProjectID }?.court == "北京仲裁委员会")
+let loadedHearing = loaded.nodes.first { $0.id == AppData.SeedIDs.huashengHearing }!
+check("3.3 重载保留法定死线与时分精度",
+      loadedHearing.deadlineKind == .statutory
+      && loadedHearing.includesTime == true
+      && loadedHearing.checklist.count == 4
+      && loadedHearing.reminders.count == 3
+      && loadedHearing.scopeSummary == "朝阳法院第14法庭出庭应诉；含举证质证与法庭辩论")
+let loadedEvidence = loaded.nodes.first { $0.id == AppData.SeedIDs.huashengEvidence }!
+check("3.4 重载保留清单完成进度 2/4",
+      loadedEvidence.checklistProgress.done == 2 && loadedEvidence.checklistProgress.total == 4)
+check("3.5 重载保留全部 links 与 triggeredAlerts",
+      loaded.links == seed.links && loaded.triggeredAlerts == seed.triggeredAlerts)
+
+// 4. 损坏文件抛错 & AppStore 回退种子不崩溃
+try! "not valid json {{{".data(using: .utf8)!.write(to: url)
+var threwOnCorrupt = false
+do { _ = try fileStore.load() } catch { threwOnCorrupt = true }
+check("4.1 损坏文件解码抛错", threwOnCorrupt)
+let fallbackStore = AppStore(store: fileStore)
+check("4.2 AppStore 遇到损坏文件安全回退种子",
+      fallbackStore.didFallbackToSeed && fallbackStore.data.nodes.count == 15 && fallbackStore.lastError != nil)
+
+// 5. v0 JSON（无 schemaVersion、无案件新字段）→ v2 迁移
+let v0ProjectID = UUID()
+let v0NodeID = UUID()
+let v0JSON = """
+{
+  "projects": [
+    {"id": "\(v0ProjectID.uuidString)", "name": "旧项目", "color": "blue"}
+  ],
+  "nodes": [
+    {
+      "id": "\(v0NodeID.uuidString)",
+      "title": "旧节点",
+      "projectID": "\(v0ProjectID.uuidString)",
+      "kind": "task",
+      "status": "inProgress",
+      "start": "2026-12-01T12:00:00Z",
+      "end": "2026-12-05T12:00:00Z"
+    }
+  ]
+}
+""".data(using: .utf8)!
+try! v0JSON.write(to: url)
+let migratedV0 = try! fileStore.load()!
+check("5.1 v0 迁移到 schemaVersion == 2", migratedV0.schemaVersion == 2)
+check("5.2 v0 项目默认 isArchived == false 且元数据为 nil",
+      migratedV0.projects.count == 1
+      && migratedV0.projects[0].isArchived == false
+      && migratedV0.projects[0].caseNumber == nil)
+check("5.3 v0 节点保留基本信息与默认新字段",
+      migratedV0.nodes.count == 1
+      && migratedV0.nodes[0].id == v0NodeID
+      && migratedV0.nodes[0].deadlineKind == .planned
+      && migratedV0.nodes[0].includesTime == false
+      && migratedV0.links.isEmpty)
+
+// 6. v1 JSON（含 dependencyIDs）→ v2 NodeLink(kind: .dependency) 迁移
+let v1ProjID = UUID()
+let v1NodeA = UUID()
+let v1NodeB = UUID()
+let v1Child = UUID()
+let v1JSON = """
+{
+  "schemaVersion": 1,
+  "projects": [
+    {"id": "\(v1ProjID.uuidString)", "name": "旧版 v1 项目", "color": "purple"}
+  ],
+  "nodes": [
+    {
+      "id": "\(v1NodeA.uuidString)",
+      "title": "阶段 A",
+      "projectID": "\(v1ProjID.uuidString)",
+      "kind": "phase",
+      "status": "done",
+      "start": "2026-12-01T12:00:00Z",
+      "end": "2026-12-03T12:00:00Z",
+      "dependencyIDs": [],
+      "notes": "保留备注"
+    },
+    {
+      "id": "\(v1Child.uuidString)",
+      "title": "子任务 A1",
+      "projectID": "\(v1ProjID.uuidString)",
+      "kind": "task",
+      "status": "done",
+      "start": "2026-12-02T12:00:00Z",
+      "end": "2026-12-02T12:00:00Z",
+      "parentID": "\(v1NodeA.uuidString)",
+      "dependencyIDs": []
+    },
+    {
+      "id": "\(v1NodeB.uuidString)",
+      "title": "任务 B",
+      "projectID": "\(v1ProjID.uuidString)",
+      "kind": "task",
+      "status": "notStarted",
+      "start": "2026-12-04T12:00:00Z",
+      "end": "2026-12-08T12:00:00Z",
+      "dependencyIDs": ["\(v1NodeA.uuidString)"]
+    }
+  ]
+}
+""".data(using: .utf8)!
+try! v1JSON.write(to: url)
+let migratedV1 = try! fileStore.load()!
+check("6.1 v1 迁移到 schemaVersion == 2", migratedV1.schemaVersion == 2)
+check("6.2 v1 dependencyIDs 迁移为 NodeLink(.dependency)",
+      migratedV1.links.count == 1
+      && migratedV1.links[0].sourceNodeID == v1NodeA
+      && migratedV1.links[0].targetNodeID == v1NodeB
+      && migratedV1.links[0].kind == .dependency
+      && migratedV1.links[0].notifyOnSourceDone == false)
+check("6.3 v1 迁移保留 parentID 与 notes",
+      migratedV1.nodes.first { $0.id == v1Child }?.parentID == v1NodeA
+      && migratedV1.nodes.first { $0.id == v1NodeA }?.notes == "保留备注")
+
+// 7. 连线校验：.dependency 防自连/防重/防环；.sharedEvidence 与 .conflict 不阻止成环
+let appURL = tmp.appendingPathComponent("app.json")
+let appStore = AppStore(store: JSONFileStore(fileURL: appURL))
+let hearingID = AppData.SeedIDs.huashengHearing
+let judgmentID = AppData.SeedIDs.huashengJudgment
+let resumeID = AppData.SeedIDs.dingtaiResumeApp
+let stayID = AppData.SeedIDs.dingtaiStayPending
+
+check("7.1 禁止自连",
+      appStore.canLink(from: hearingID, to: hearingID, kind: .dependency) == false
+      && appStore.canLink(from: hearingID, to: hearingID, kind: .sharedEvidence) == false)
+check("7.2 禁止重复同类型连线",
+      appStore.canLink(from: hearingID, to: judgmentID, kind: .dependency) == false)
+check("7.3 禁止 .dependency 直接或传递成环（鼎泰恢复审理 → 华盛一审开庭）",
+      appStore.canLink(from: judgmentID, to: hearingID, kind: .dependency) == false
+      && appStore.canLink(from: resumeID, to: hearingID, kind: .dependency) == false)
+check("7.4 反向 .sharedEvidence 与 .conflict 允许建立（不强制 DAG）",
+      appStore.canLink(from: judgmentID, to: hearingID, kind: .sharedEvidence) == true
+      && appStore.canLink(from: judgmentID, to: hearingID, kind: .conflict) == true)
+let addedShared = appStore.addLink(sourceID: judgmentID, targetID: hearingID, kind: .sharedEvidence, note: "测试共用证据")
+check("7.5 addLink 成功写入非依赖连线，addLink 成环依赖被拒绝",
+      addedShared != nil && appStore.addLink(sourceID: resumeID, targetID: hearingID, kind: .dependency) == nil)
+if let addedShared { appStore.deleteLink(addedShared.id) }
+
+// 8. 上游完成触发 TriggeredAlert 幂等性校验
+let initialAlertCount = appStore.data.triggeredAlerts.count
+appStore.setStatus(judgmentID, .done)
+let alertsAfterFirstDone = appStore.data.triggeredAlerts.filter { $0.linkID == AppData.SeedIDs.linkHuashengToDingtaiStay }
+check("8.1 华盛「收到一审判决书」完成时触发鼎泰案跨案联动提醒",
+      appStore.data.triggeredAlerts.count == initialAlertCount + 1
+      && alertsAfterFirstDone.count == 1
+      && alertsAfterFirstDone[0].targetNodeID == stayID
+      && !alertsAfterFirstDone[0].isResolved)
+// 再次触发（切回进行中再切回完成），因未处理告警已存在，不得重复生成
+appStore.setStatus(judgmentID, .inProgress)
+appStore.setStatus(judgmentID, .done)
+let alertsAfterSecondDone = appStore.data.triggeredAlerts.filter { $0.linkID == AppData.SeedIDs.linkHuashengToDingtaiStay }
+check("8.2 重复标记完成具有幂等性（不重复生成未处理告警）", alertsAfterSecondDone.count == 1)
+appStore.resolveAlert(alertsAfterFirstDone[0].id)
+check("8.3 resolveAlert 标记为已处理",
+      appStore.unresolvedAlerts.contains { $0.id == alertsAfterFirstDone[0].id } == false)
+
+// 9. 逾期计算（计划/法定、自然日/精确到时分、终态不逾期、倒计时文案与带时分格式化）
+let testProjID = AppData.huashengProjectID
+let overdueDateOnly = Node(
+    title: "自然日逾期任务", projectID: testProjID, kind: .task, status: .inProgress,
+    start: makeDate(2026, 12, 1), end: makeDate(2026, 12, 4), includesTime: false, deadlineKind: .planned)
+let todayDateOnly = Node(
+    title: "今日截止任务", projectID: testProjID, kind: .task, status: .inProgress,
+    start: makeDate(2026, 12, 4), end: makeDate(2026, 12, 6, hour: 8, minute: 0), includesTime: false, deadlineKind: .statutory)
+let overdueWithTime = Node(
+    title: "今日09:30开庭", projectID: testProjID, kind: .milestone, status: .notStarted,
+    start: makeDate(2026, 12, 6, hour: 9, minute: 30), end: makeDate(2026, 12, 6, hour: 9, minute: 30),
+    includesTime: true, deadlineKind: .statutory)
+let futureWithTime = Node(
+    title: "今日14:00谈话", projectID: testProjID, kind: .milestone, status: .notStarted,
+    start: makeDate(2026, 12, 6, hour: 14, minute: 0), end: makeDate(2026, 12, 6, hour: 14, minute: 0),
+    includesTime: true, deadlineKind: .planned)
+let donePast = Node(
+    title: "已完成旧任务", projectID: testProjID, kind: .task, status: .done,
+    start: makeDate(2026, 11, 1), end: makeDate(2026, 11, 5), includesTime: false)
+let skippedPast = Node(
+    title: "未触发分支", projectID: testProjID, kind: .branch, status: .skipped,
+    start: makeDate(2026, 11, 1), end: makeDate(2026, 11, 5), includesTime: false)
+let future3Days = Node(
+    title: "三天后截止", projectID: testProjID, kind: .task, status: .inProgress,
+    start: makeDate(2026, 12, 6), end: makeDate(2026, 12, 9), includesTime: false)
+
+check("9.1 自然日过去日期判定逾期", overdueDateOnly.isOverdue(relativeTo: anchorNow, calendar: calendar) == true)
+check("9.2 自然日当天即使小时更早也不判定逾期", todayDateOnly.isOverdue(relativeTo: anchorNow, calendar: calendar) == false)
+check("9.3 精确到时分的节点过点即判定逾期（09:30 < 10:00）", overdueWithTime.isOverdue(relativeTo: anchorNow, calendar: calendar) == true)
+check("9.4 精确到时分的未来节点未逾期（14:00 > 10:00）", futureWithTime.isOverdue(relativeTo: anchorNow, calendar: calendar) == false)
+check("9.5 终态 .done 与 .skipped 永不逾期",
+      donePast.isOverdue(relativeTo: anchorNow, calendar: calendar) == false
+      && skippedPast.isOverdue(relativeTo: anchorNow, calendar: calendar) == false)
+check("9.6 倒计时天数与标签正确",
+      overdueDateOnly.daysUntilDeadline(relativeTo: anchorNow, calendar: calendar) == -2
+      && overdueDateOnly.deadlineCountdownLabel(relativeTo: anchorNow, calendar: calendar) == "已逾期 2 天"
+      && todayDateOnly.deadlineCountdownLabel(relativeTo: anchorNow, calendar: calendar) == "今日截止"
+      && future3Days.deadlineCountdownLabel(relativeTo: anchorNow, calendar: calendar) == "剩余 3 天")
+check("9.7 DateFormats 带时分格式化包含 HH:mm",
+      DateFormats.nodeRange(overdueWithTime).contains("09:30")
+      && DateFormats.cardNodeRange(overdueWithTime).contains("09:30")
+      && !DateFormats.nodeRange(overdueDateOnly).contains(":"))
+
+// 10. 案件归档过滤与删除级联清理
+let freshStore = AppStore(store: JSONFileStore(fileURL: tmp.appendingPathComponent("archive.json")))
+check("10.1 锚定 2026-12-06 时种子数据有 1 个逾期节点（鼎泰房产线索）",
+      freshStore.overdueNodes(now: anchorNow).map(\.id) == [AppData.SeedIDs.dingtaiSeizureCheck])
+check("10.2 种子数据有 2 个等待中节点", freshStore.waitingNodes.count == 2)
+
+freshStore.toggleArchiveProject(AppData.dingtaiProjectID)
+check("10.3 归档鼎泰案后 activeProjects=2 且 visibleNodes=10 且逾期节点被过滤",
+      freshStore.activeProjects.count == 2
+      && freshStore.visibleNodes.count == 10
+      && freshStore.overdueNodes(now: anchorNow).isEmpty)
+freshStore.showArchivedProjects = true
+check("10.4 开启 showArchivedProjects 后重新显示全部 4 案件与 15 节点",
+      freshStore.activeProjects.count == 4 && freshStore.visibleNodes.count == 15)
+freshStore.showArchivedProjects = false
+
+freshStore.deleteProject(AppData.dingtaiProjectID)
+check("10.5 删除案件级联清理其节点、相关连线与联动提醒",
+      freshStore.data.projects.count == 3
+      && freshStore.data.nodes.count == 12
+      && freshStore.data.nodes.allSatisfy { $0.projectID != AppData.dingtaiProjectID }
+      && freshStore.data.links.allSatisfy {
+          $0.sourceNodeID != AppData.SeedIDs.dingtaiSeizureCheck
+          && $0.targetNodeID != AppData.SeedIDs.dingtaiSeizureCheck
+          && $0.sourceNodeID != AppData.SeedIDs.dingtaiStayPending
+          && $0.targetNodeID != AppData.SeedIDs.dingtaiStayPending
+      }
+      && freshStore.data.triggeredAlerts.isEmpty)
+
+// 11. 提醒规则触发时间计算、预设、清单与 useSeedOnly 保护
+let hearingNode = Node(
+    title: "早间开庭", projectID: testProjID, kind: .milestone, status: .notStarted,
+    start: makeDate(2026, 12, 15, hour: 8, minute: 30, calendar: calendar),
+    end: makeDate(2026, 12, 15, hour: 8, minute: 30, calendar: calendar),
+    includesTime: true, deadlineKind: .statutory)
+let rule7DaysBefore = ReminderRule(daysBefore: 7, hour: 9, minute: 0, message: "提前7天准备")
+let ruleSameDayLate = ReminderRule(daysBefore: 0, hour: 9, minute: 0, message: "当天提醒")
+let ruleSameDayEarly = ReminderRule(daysBefore: 0, hour: 8, minute: 0, message: "当天早间提醒")
+
+let t7 = rule7DaysBefore.triggerDate(for: hearingNode, calendar: calendar)
+let tSameClamped = ruleSameDayLate.triggerDate(for: hearingNode, calendar: calendar)
+let tSameEarly = ruleSameDayEarly.triggerDate(for: hearingNode, calendar: calendar)
+
+check("11.1 提前 7 天 09:00 触发时间准确",
+      calendar.dateComponents([.year, .month, .day, .hour, .minute], from: t7)
+      == DateComponents(year: 2026, month: 12, day: 8, hour: 9, minute: 0))
+check("11.2 includesTime 且 daysBefore==0 时触发时间钳制不超过节点截止时刻（09:00 → 08:30）",
+      tSameClamped == hearingNode.end)
+check("11.3 includesTime 且 daysBefore==0 但早于截止时刻时保持原设定（08:00）",
+      calendar.dateComponents([.hour, .minute], from: tSameEarly) == DateComponents(hour: 8, minute: 0))
+check("11.4 shortOffsetLabel 文案格式正确",
+      rule7DaysBefore.shortOffsetLabel == "提前 7 天" && ruleSameDayEarly.shortOffsetLabel == "当天 08:00")
+check("11.5 四个提醒预设均生成独立规则",
+      ReminderPreset.appeal15Days.makeRules().count == 4
+      && ReminderPreset.preservationRenewal.makeRules().count == 3
+      && ReminderPreset.courtHearing.makeRules().count == 3
+      && ReminderPreset.evidencePeriod.makeRules().count == 3)
+
+// 11.6 dueReminders / urgentBadgeCount / useSeedOnly 不写盘
+let seedOnlyPath = tmp.appendingPathComponent("should-not-exist.json")
+let seedOnlyStore = AppStore(store: JSONFileStore(fileURL: seedOnlyPath), useSeedOnly: true)
+let dueToday = seedOnlyStore.dueReminders(withinDays: 0, now: anchorNow)
+check("11.6 锚定 2026-12-06 时存在到期提醒（举证期限提前7天=12/02、提前3天=12/06，仲裁答辩提前5天=12/06）",
+      dueToday.count >= 3)
+check("11.7 urgentBadgeCount == 逾期 + 未处理联动提醒 + 今日到期提醒",
+      seedOnlyStore.urgentBadgeCount(now: anchorNow)
+      == seedOnlyStore.overdueNodes(now: anchorNow).count
+         + seedOnlyStore.unresolvedAlerts.count
+         + dueToday.count)
+seedOnlyStore.addChecklistItem(nodeID: AppData.SeedIDs.huashengHearing, title: "新增核对项")
+check("11.8 useSeedOnly 模式下修改状态不写入磁盘文件",
+      !FileManager.default.fileExists(atPath: seedOnlyPath.path))
+
+// 12. 真实 macOS Bookmark：改名 / 同卷移动不断链、失联检测、持久化往返与文档检索
+let docsRoot = tmp.appendingPathComponent("documents-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: docsRoot, withIntermediateDirectories: true)
+let evidenceURL = docsRoot.appendingPathComponent("evidence_v1.pdf")
+try! Data("netlas bookmark test".utf8).write(to: evidenceURL)
+
+let evidenceAttachment = DocumentStoreService.makeAttachment(
+    from: evidenceURL,
+    category: .evidence,
+    note: "结算审计底稿"
+)
+check("12.1 makeAttachment 记录文件名、路径、分类与 Bookmark",
+      evidenceAttachment.originalFileName == "evidence_v1.pdf"
+      && evidenceAttachment.lastKnownPath == evidenceURL.path
+      && evidenceAttachment.category == .evidence
+      && evidenceAttachment.bookmarkData != nil
+      && evidenceAttachment.isDirectory == false)
+
+let initialResolution = DocumentStoreService.resolve(evidenceAttachment)
+check("12.2 新建 Bookmark 解析为 available",
+      {
+          if case .available(let url) = initialResolution {
+              return url.standardizedFileURL.path == evidenceURL.standardizedFileURL.path
+          }
+          return false
+      }())
+
+let archivedFolder = docsRoot.appendingPathComponent("archived_2026")
+try! FileManager.default.createDirectory(at: archivedFolder, withIntermediateDirectories: true)
+let movedEvidenceURL = archivedFolder.appendingPathComponent("evidence_final.pdf")
+try! FileManager.default.moveItem(at: evidenceURL, to: movedEvidenceURL)
+
+let movedResolution = DocumentStoreService.resolve(evidenceAttachment)
+check("12.3 文件改名并移动到同卷子目录后 Bookmark 仍定位到新路径",
+      {
+          switch movedResolution {
+          case .available(let url), .stale(let url, _):
+              return url.standardizedFileURL.path == movedEvidenceURL.standardizedFileURL.path
+                  && FileManager.default.fileExists(atPath: movedEvidenceURL.path)
+          case .missing:
+              return false
+          }
+      }())
+
+try! FileManager.default.removeItem(at: movedEvidenceURL)
+let missingResolution = DocumentStoreService.resolve(evidenceAttachment)
+check("12.4 原文件删除后解析为 missing 且不崩溃",
+      {
+          if case .missing(let lastKnownPath) = missingResolution {
+              return lastKnownPath == evidenceURL.path
+          }
+          return false
+      }())
+
+let folderBookmark = DocumentStoreService.makeFolderBookmark(for: docsRoot)
+var roundTripData = AppData.seed()
+if let projectIndex = roundTripData.projects.firstIndex(where: { $0.id == AppData.huashengProjectID }) {
+    roundTripData.projects[projectIndex].folderPath = folderBookmark.path
+    roundTripData.projects[projectIndex].folderBookmarkData = folderBookmark.bookmarkData
+}
+let liveDocumentURL = docsRoot.appendingPathComponent("live-note.txt")
+try! Data("live".utf8).write(to: liveDocumentURL)
+let liveAttachment = DocumentStoreService.makeAttachment(
+    from: liveDocumentURL,
+    category: .correspondence,
+    note: "隐蔽工程签证往来函"
+)
+if let nodeIndex = roundTripData.nodes.firstIndex(where: { $0.id == AppData.SeedIDs.huashengEvidence }) {
+    roundTripData.nodes[nodeIndex].attachments = [liveAttachment]
+}
+
+let roundTripURL = tmp.appendingPathComponent("documents-roundtrip.json")
+let roundTripStore = JSONFileStore(fileURL: roundTripURL)
+try! roundTripStore.save(roundTripData)
+let reloadedDocuments = try! roundTripStore.load()!
+let reloadedProject = reloadedDocuments.projects.first { $0.id == AppData.huashengProjectID }
+let reloadedNode = reloadedDocuments.nodes.first { $0.id == AppData.SeedIDs.huashengEvidence }
+check("12.5 保存/重载保留节点 attachments 与案件卷宗绑定",
+      reloadedNode?.attachments.count == 1
+      && reloadedNode?.attachments.first?.displayName == "live-note.txt"
+      && reloadedNode?.attachments.first?.category == .correspondence
+      && reloadedProject?.folderPath == docsRoot.path
+      && reloadedProject?.folderBookmarkData != nil)
+
+var searchableDocuments = reloadedDocuments
+if let nodeIndex = searchableDocuments.nodes.firstIndex(where: { $0.id == AppData.SeedIDs.huashengEvidence }) {
+    searchableDocuments.nodes[nodeIndex].attachments[0].displayName = "结算审计报告.pdf"
+    searchableDocuments.nodes[nodeIndex].attachments[0].note = "隐蔽工程签证与结算审计"
+}
+let documentNameMatches = RelationGraphEngine.search(
+    query: "结算审计报告",
+    data: searchableDocuments,
+    includeArchived: true
+)
+let documentNoteMatches = RelationGraphEngine.search(
+    query: "隐蔽工程签证",
+    data: searchableDocuments,
+    includeArchived: true
+)
+check("12.6 ⌘K 检索命中附件 displayName 与 note",
+      documentNameMatches.first?.focus == .node(AppData.SeedIDs.huashengEvidence)
+      && documentNameMatches.first?.matchReason == "匹配文档：结算审计报告.pdf"
+      && documentNoteMatches.contains { $0.focus == .node(AppData.SeedIDs.huashengEvidence) })
+
+let caseFolderURL = docsRoot.appendingPathComponent("bound-case")
+try! FileManager.default.createDirectory(at: caseFolderURL, withIntermediateDirectories: true)
+let looseURL = docsRoot.appendingPathComponent("loose.pdf")
+try! Data("loose".utf8).write(to: looseURL)
+let movedIntoFolder = try! DocumentStoreService.copyOrMoveIntoCaseFolder(
+    sourceURL: looseURL,
+    caseFolderURL: caseFolderURL,
+    nodeTitle: "一审/证据",
+    move: true
+)
+check("12.7 移入绑定卷宗时清洗节点名并保留文件",
+      movedIntoFolder.deletingLastPathComponent().lastPathComponent == "一审-证据"
+      && FileManager.default.fileExists(atPath: movedIntoFolder.path)
+      && !FileManager.default.fileExists(atPath: looseURL.path))
+
+let dedupeStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("dedupe.json")),
+    useSeedOnly: true
+)
+let dedupeURL = docsRoot.appendingPathComponent("dedupe.pdf")
+try! Data("dedupe".utf8).write(to: dedupeURL)
+dedupeStore.addAttachments(to: AppData.SeedIDs.huashengEvidence, urls: [dedupeURL])
+dedupeStore.addAttachments(to: AppData.SeedIDs.huashengEvidence, urls: [dedupeURL])
+check("12.8 重复拖入同一文件按解析路径去重",
+      dedupeStore.node(with: AppData.SeedIDs.huashengEvidence)?.attachments.count == 1)
+
+// 13. 撤销 / 重做、行业模板、流程蓝图、更新解析与 ICS 导出
+let undoStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("undo.json")),
+    useSeedOnly: true
+)
+let undoNodeID = AppData.SeedIDs.huashengEvidence
+let originalNode = undoStore.node(with: undoNodeID)!
+var editedNode = originalNode
+editedNode.title = "撤销测试标题"
+editedNode.status = .blocked
+undoStore.updateNode(editedNode)
+check("13.1 updateNode 后可撤销",
+      undoStore.canUndo
+      && undoStore.node(with: undoNodeID)?.title == "撤销测试标题"
+      && undoStore.node(with: undoNodeID)?.status == .blocked)
+undoStore.undo()
+check("13.2 undo 恢复旧标题与状态",
+      undoStore.node(with: undoNodeID)?.title == originalNode.title
+      && undoStore.node(with: undoNodeID)?.status == originalNode.status
+      && undoStore.canRedo)
+undoStore.redo()
+check("13.3 redo 重新应用编辑",
+      undoStore.node(with: undoNodeID)?.title == "撤销测试标题"
+      && undoStore.node(with: undoNodeID)?.status == .blocked)
+
+let templateStoreURL = tmp.appendingPathComponent("workspace-template.json")
+let templateStore = AppStore(store: JSONFileStore(fileURL: templateStoreURL))
+templateStore.setWorkspaceTemplate(.engineering)
+let reloadedTemplate = try! JSONFileStore(fileURL: templateStoreURL).load()!
+check("13.4 行业模板切换持久化且默认法律模板",
+      templateStore.vocabulary.projectNoun == "项目"
+      && templateStore.vocabulary.codeLabel == "迭代代号"
+      && templateStore.vocabulary.hardDeadlineLabel == "发布红线"
+      && reloadedTemplate.workspaceTemplate == .engineering
+      && AppData.seed().workspaceTemplate == .legal)
+
+check("13.5 四个行业模板词汇彼此不同",
+      WorkspaceTemplate.general.vocabulary.activeProjectsTitle == "在办项目"
+      && WorkspaceTemplate.legal.vocabulary.activeProjectsTitle == "在办案件"
+      && WorkspaceTemplate.engineering.vocabulary.activeProjectsTitle == "进行中项目"
+      && WorkspaceTemplate.consulting.vocabulary.activeProjectsTitle == "在建项目"
+      && WorkspaceTemplate.consulting.vocabulary.codeLabel == "合同编号"
+      && WorkspaceTemplate.legal.vocabulary.documentLabel(for: .evidence) == "证据材料"
+      && WorkspaceTemplate.engineering.vocabulary.documentLabel(for: .evidence) == "需求设计")
+
+let blueprintStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("blueprint.json")),
+    useSeedOnly: true
+)
+blueprintStore.setWorkspaceTemplate(.engineering)
+let blueprintProject = blueprintStore.createProjectWithBlueprint(
+    name: "发布蓝图测试",
+    color: .teal,
+    caseNumber: "R26.12",
+    clientName: "增长团队",
+    court: "平台研发组",
+    blueprintID: "eng-release"
+)
+let blueprintNodes = blueprintStore.nodes(in: blueprintProject.id)
+let blueprintLinks = blueprintStore.data.links.filter { link in
+    let ids = Set(blueprintNodes.map(\.id))
+    return ids.contains(link.sourceNodeID) && ids.contains(link.targetNodeID)
+}
+check("13.6 createProjectWithBlueprint 生成 5 节点、4 依赖与提醒",
+      blueprintNodes.count == 5
+      && blueprintLinks.count == 4
+      && blueprintLinks.allSatisfy { $0.kind == .dependency }
+      && blueprintNodes.contains { $0.title == "提测与回归" && $0.reminders.count == 2 }
+      && blueprintNodes.allSatisfy { $0.projectID == blueprintProject.id })
+
+check("13.7 isNewerVersion 语义版本比较",
+      UpdateService.isNewerVersion("0.2.0", than: "0.1.0")
+      && UpdateService.isNewerVersion("1.0.0", than: "0.9.9")
+      && !UpdateService.isNewerVersion("0.1.0", than: "0.1.0")
+      && !UpdateService.isNewerVersion("v0.1.0", than: "0.1.0"))
+
+let githubReleaseJSON = """
+{
+  "tag_name": "v0.2.0",
+  "body": "修复若干问题",
+  "html_url": "https://github.com/example/netlas/releases/tag/v0.2.0",
+  "assets": [
+    {"browser_download_url": "https://github.com/example/netlas/releases/download/v0.2.0/Netlas-0.2.0.zip"}
+  ]
+}
+""".data(using: .utf8)!
+let githubRelease = try! UpdateService.parseReleaseJSON(githubReleaseJSON)
+check("13.8 parseReleaseJSON 支持 GitHub Releases",
+      githubRelease.version == "v0.2.0"
+      && githubRelease.notes == "修复若干问题"
+      && githubRelease.downloadURL?.lastPathComponent == "Netlas-0.2.0.zip"
+      && githubRelease.releasePageURL?.host == "github.com")
+
+let customManifestJSON = """
+{
+  "version": "0.3.0",
+  "notes": "自定义更新源",
+  "downloadURL": "https://example.com/Netlas-0.3.0.zip",
+  "sha256": "abc123"
+}
+""".data(using: .utf8)!
+let customRelease = try! UpdateService.parseReleaseJSON(customManifestJSON)
+check("13.9 parseReleaseJSON 支持自定义静态清单",
+      customRelease.version == "0.3.0"
+      && customRelease.notes == "自定义更新源"
+      && customRelease.downloadURL?.absoluteString == "https://example.com/Netlas-0.3.0.zip"
+      && customRelease.sha256 == "abc123")
+
+let ics = ExportService.generateICS(nodes: seed.nodes, projects: seed.projects)
+check("13.10 generateICS 输出合法 VCALENDAR/VEVENT 且含硬死线与定时节点",
+      ics.hasPrefix("BEGIN:VCALENDAR\r\n")
+      && ics.contains("BEGIN:VEVENT")
+      && ics.contains("END:VCALENDAR")
+      && ics.contains("SUMMARY:【硬死线】一审举证期限")
+      && ics.contains("SUMMARY:【硬死线】一审开庭")
+      && ics.contains("DTSTART:"))
+check("13.11 generateICS 排除已完成 / 未触发节点",
+      !ics.contains("诉前财产保全与立案")
+      && !ics.contains("朝阳商铺首次查封裁定"))
+
+// 14. 升级安全持久化：未知枚举、迁移快照、未来版本保护、损坏隔离、每日备份与扩展字段
+let futureProjectID = UUID()
+let futureNodeID = UUID()
+let futureLinkID = UUID()
+let futureAttachmentID = UUID()
+let futureJSON = """
+{
+  "schemaVersion": 2,
+  "workspaceTemplate": "future_medical",
+  "projects": [
+    {
+      "id": "\(futureProjectID.uuidString)",
+      "name": "未来行业项目",
+      "color": "future_color",
+      "customFields": {"sector": "medical", "risk": "high"}
+    }
+  ],
+  "nodes": [
+    {
+      "id": "\(futureNodeID.uuidString)",
+      "title": "未来节点标题",
+      "projectID": "\(futureProjectID.uuidString)",
+      "kind": "future_epic",
+      "status": "future_ai_review",
+      "start": "2026-12-01T12:00:00Z",
+      "end": "2026-12-02T12:00:00Z",
+      "deadlineKind": "future_soft",
+      "notes": "必须保留的备注",
+      "customFields": {"reviewMode": "ai"},
+      "attachments": [
+        {
+          "id": "\(futureAttachmentID.uuidString)",
+          "displayName": "未来音频",
+          "originalFileName": "audio.m4a",
+          "lastKnownPath": "/tmp/audio.m4a",
+          "category": "future_audio"
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "id": "\(futureLinkID.uuidString)",
+      "sourceNodeID": "\(futureNodeID.uuidString)",
+      "targetNodeID": "\(futureNodeID.uuidString)",
+      "kind": "future_relation",
+      "note": "必须保留的关系备注"
+    }
+  ]
+}
+""".data(using: .utf8)!
+let futureDecoded = try! AppData.decode(from: futureJSON)
+check("14.1 未知未来枚举安全回退且保留标题/日期/备注/customFields",
+      futureDecoded.workspaceTemplate == .general
+      && futureDecoded.projects[0].color == .blue
+      && futureDecoded.projects[0].customFields?["sector"] == "medical"
+      && futureDecoded.nodes[0].kind == .task
+      && futureDecoded.nodes[0].status == .notStarted
+      && futureDecoded.nodes[0].deadlineKind == .planned
+      && futureDecoded.nodes[0].title == "未来节点标题"
+      && futureDecoded.nodes[0].notes == "必须保留的备注"
+      && futureDecoded.nodes[0].customFields?["reviewMode"] == "ai"
+      && futureDecoded.nodes[0].attachments.first?.category == .other
+      && futureDecoded.links[0].kind == .reference
+      && futureDecoded.links[0].note == "必须保留的关系备注")
+
+let migrationProjectID = UUID()
+let migrationNodeID = UUID()
+let v1OriginalBytes = """
+{
+  "schemaVersion": 1,
+  "projects": [
+    {"id": "\(migrationProjectID.uuidString)", "name": "迁移前的项目", "color": "blue"}
+  ],
+  "nodes": [
+    {
+      "id": "\(migrationNodeID.uuidString)",
+      "title": "迁移前的节点",
+      "projectID": "\(migrationProjectID.uuidString)",
+      "kind": "task",
+      "status": "inProgress",
+      "start": "2026-12-01T12:00:00Z",
+      "end": "2026-12-02T12:00:00Z",
+      "dependencyIDs": []
+    }
+  ]
+}
+""".data(using: .utf8)!
+let migrationURL = tmp.appendingPathComponent("pre-migration.json")
+try! v1OriginalBytes.write(to: migrationURL)
+let migrationStore = JSONFileStore(fileURL: migrationURL)
+let migrationOutcome = try! migrationStore.loadDetailed()
+var migrationBackupURL: URL?
+var migrationFromVersion: Int?
+var migrationData: AppData?
+if case .migrated(let data, let fromVersion, let backupURL) = migrationOutcome {
+    migrationData = data
+    migrationFromVersion = fromVersion
+    migrationBackupURL = backupURL
+}
+check("14.2 旧版加载返回 migrated 且备份原始 v1 字节",
+      migrationFromVersion == 1
+      && migrationData?.schemaVersion == AppData.currentSchemaVersion
+      && migrationBackupURL != nil
+      && migrationBackupURL?.lastPathComponent.hasPrefix("data-pre-v2-") == true
+      && (try? Data(contentsOf: migrationBackupURL!)) == v1OriginalBytes)
+
+let newerProjectID = UUID()
+let newerNodeID = UUID()
+let newerOriginalBytes = """
+{
+  "schemaVersion": 99,
+  "workspaceTemplate": "legal",
+  "projects": [
+    {"id": "\(newerProjectID.uuidString)", "name": "未来版本项目", "color": "blue"}
+  ],
+  "nodes": [
+    {
+      "id": "\(newerNodeID.uuidString)",
+      "title": "未来版本节点",
+      "projectID": "\(newerProjectID.uuidString)",
+      "kind": "task",
+      "status": "notStarted",
+      "start": "2026-12-01T12:00:00Z",
+      "end": "2026-12-02T12:00:00Z"
+    }
+  ]
+}
+""".data(using: .utf8)!
+let newerURL = tmp.appendingPathComponent("newer-schema.json")
+try! newerOriginalBytes.write(to: newerURL)
+let newerStore = JSONFileStore(fileURL: newerURL)
+let newerProtectedStore = AppStore(store: newerStore)
+check("14.3 新版本 schema 自动备份并开启只读保护",
+      newerProtectedStore.isWriteProtectedForSafety
+      && newerProtectedStore.safetyBannerMessage?.contains("v99") == true
+      && newerProtectedStore.lastBackupURL?.lastPathComponent.hasPrefix("data-newer-v99-") == true
+      && (try? Data(contentsOf: newerProtectedStore.lastBackupURL!)) == newerOriginalBytes)
+if var newerNode = newerProtectedStore.node(with: newerNodeID) {
+    newerNode.title = "尝试覆盖未来版本"
+    newerProtectedStore.updateNode(newerNode)
+}
+newerProtectedStore.save()
+check("14.4 只读保护下 updateNode/save 不覆盖 v99 文件",
+      (try? Data(contentsOf: newerURL)) == newerOriginalBytes)
+
+let corruptURL = tmp.appendingPathComponent("corrupt.json")
+let corruptOriginalBytes = Data("this is not valid json {{{".utf8)
+try! corruptOriginalBytes.write(to: corruptURL)
+let corruptStore = JSONFileStore(fileURL: corruptURL)
+let corruptFallbackStore = AppStore(store: corruptStore)
+check("14.5 损坏文件隔离到 corrupt 快照并开启只读保护",
+      corruptFallbackStore.didFallbackToSeed
+      && corruptFallbackStore.isWriteProtectedForSafety
+      && corruptFallbackStore.lastBackupURL?.lastPathComponent.hasPrefix("data-corrupt-") == true
+      && (try? Data(contentsOf: corruptFallbackStore.lastBackupURL!)) == corruptOriginalBytes)
+_ = corruptFallbackStore.addNode(title: "不应写入损坏文件")
+corruptFallbackStore.save()
+check("14.6 损坏回退后编辑不覆盖原损坏文件",
+      (try? Data(contentsOf: corruptURL)) == corruptOriginalBytes)
+
+let dailyURL = tmp.appendingPathComponent("daily.json")
+let dailyStore = JSONFileStore(fileURL: dailyURL)
+let dailyAppStore = AppStore(store: dailyStore)
+try! FileManager.default.createDirectory(
+    at: dailyStore.backupsDirectoryURL,
+    withIntermediateDirectories: true
+)
+let preservedPreURL = dailyStore.backupsDirectoryURL
+    .appendingPathComponent("data-pre-v2-manual.json")
+try! Data("preserve-me".utf8).write(to: preservedPreURL)
+for index in 1...12 {
+    let name = String(format: "data-daily-2025%02d01.json", index)
+    try! Data("old".utf8).write(to: dailyStore.backupsDirectoryURL.appendingPathComponent(name))
+}
+dailyAppStore.save()
+let dailyFiles = (try? FileManager.default.contentsOfDirectory(
+    at: dailyStore.backupsDirectoryURL,
+    includingPropertiesForKeys: nil
+)) ?? []
+let dailySnapshots = dailyFiles.filter {
+    $0.lastPathComponent.hasPrefix("data-daily-") && $0.pathExtension == "json"
+}
+let todayFormatter = DateFormatter()
+todayFormatter.locale = Locale(identifier: "en_US_POSIX")
+todayFormatter.dateFormat = "yyyyMMdd"
+let todayDailyName = "data-daily-\(todayFormatter.string(from: Date())).json"
+check("14.7 每日滚动备份最多保留 10 份且不删除升级前快照",
+      dailySnapshots.count <= 10
+      && FileManager.default.fileExists(atPath: preservedPreURL.path)
+      && dailyFiles.contains { $0.lastPathComponent == todayDailyName })
+
+var customFieldData = AppData.seed()
+customFieldData.projects[0].customFields = ["industry": "legal", "tier": "gold"]
+customFieldData.nodes[0].customFields = ["aiReview": "pending"]
+let customFieldsURL = tmp.appendingPathComponent("custom-fields.json")
+let customFieldsStore = JSONFileStore(fileURL: customFieldsURL)
+try! customFieldsStore.save(customFieldData)
+let customFieldsReloaded = try! customFieldsStore.load()!
+check("14.8 Project/Node customFields 保存重载完整保留",
+      customFieldsReloaded.projects[0].customFields?["industry"] == "legal"
+      && customFieldsReloaded.projects[0].customFields?["tier"] == "gold"
+      && customFieldsReloaded.nodes[0].customFields?["aiReview"] == "pending")
+
+// 15. 内置 GitHub Releases 源与定时检查触发逻辑
+check("15.1 默认更新源固定指向 rheatin/Netlas Releases API",
+      UpdateService.defaultFeedURL == "https://api.github.com/repos/rheatin/Netlas/releases/latest")
+let checkNow = Date(timeIntervalSince1970: 1_800_000_000)
+check("15.2 自动检查关闭时不触发",
+      !UpdateService.shouldRunScheduledCheck(enabled: false, intervalHours: 24, lastCheckedAt: nil, now: checkNow))
+check("15.3 首次未检查时立即触发",
+      UpdateService.shouldRunScheduledCheck(enabled: true, intervalHours: 24, lastCheckedAt: nil, now: checkNow))
+check("15.4 间隔未满时不重复触发",
+      !UpdateService.shouldRunScheduledCheck(
+          enabled: true,
+          intervalHours: 24,
+          lastCheckedAt: checkNow.addingTimeInterval(-12 * 3600),
+          now: checkNow
+      ))
+check("15.5 达到间隔后准时触发",
+      UpdateService.shouldRunScheduledCheck(
+          enabled: true,
+          intervalHours: 24,
+          lastCheckedAt: checkNow.addingTimeInterval(-24 * 3600),
+          now: checkNow
+      ))
+
+try? FileManager.default.removeItem(at: docsRoot)
+try? FileManager.default.removeItem(at: tmp)
+print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
+exit(failures == 0 ? 0 : 1)
+}
+
+MainActor.assumeIsolated {
+    runStoreChecks()
+}

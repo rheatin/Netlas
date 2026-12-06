@@ -1,0 +1,96 @@
+import SwiftUI
+import AppKit
+
+/// 确保单主窗口应用关闭最后窗口即退出，且冷启动遇到系统空窗口恢复态时自动拉起主窗口。
+final class NetlasAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let hasMainWindow = NSApp.windows.contains { $0.canBecomeMain && $0.isVisible }
+            if !hasMainWindow,
+               let item = NSApp.windowsMenu?.items.first(where: { $0.title == "Netlas" }),
+               let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+}
+
+/// Netlas 入口：多案件时间轴 / 网络图 / 期限风控（SwiftUI 原生 macOS app）。
+@main
+struct NetlasApp: App {
+    @NSApplicationDelegateAdaptor(NetlasAppDelegate.self) private var appDelegate
+    @StateObject private var store = AppStore(
+        useSeedOnly: ProcessInfo.processInfo.arguments.contains("-useSeed")
+    )
+    @StateObject private var updater = UpdateService()
+
+    var body: some Scene {
+        Window("Netlas", id: "main") {
+            ContentView()
+                .environmentObject(store)
+                .environmentObject(updater)
+        }
+        .defaultSize(width: 1280, height: 800)
+        .commands {
+            CommandGroup(replacing: .undoRedo) {
+                Button("撤销") { store.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!store.canUndo)
+                Button("重做") { store.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!store.canRedo)
+            }
+
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    store.workspaceSettingsTab = 2
+                    store.showWorkspaceSettings = true
+                    updater.checkForUpdates()
+                }
+                Button("偏好设置与行业模板…") {
+                    store.workspaceSettingsTab = 0
+                    store.showWorkspaceSettings = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
+            CommandMenu("项目与节点") {
+                Button("新建节点") { _ = store.addNode() }
+                    .keyboardShortcut("n", modifiers: .command)
+                Button("删除选中节点") {
+                    if let id = store.selectedNodeID { store.pendingDeleteNodeID = id }
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(store.selectedNodeID == nil)
+                Button("快速定位案件与关联…") {
+                    store.showQuickJump = true
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                Divider()
+                Button("导出 JSON 备份…") {
+                    _ = ExportService.exportBackupJSON(store.data)
+                }
+                Button("导入 JSON 备份…") {
+                    if let imported = ExportService.importBackupJSON() {
+                        store.importBackup(imported)
+                    }
+                }
+                Button("导出期限到日历 (.ics)…") {
+                    _ = ExportService.exportDeadlinesICS(
+                        nodes: store.data.nodes,
+                        projects: store.data.projects
+                    )
+                }
+                Divider()
+                Button("载入示范数据…") {
+                    store.pendingDemoReset = true
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,709 @@
+import SwiftUI
+
+/// 网络图（PERT）：混合布局（拓扑分层定列 + 时间主轴，见 NetworkLayout v2）；
+/// 泳道按案件/项目分，支持 4 类语义连线（先决依赖 / 共用证据 / 排期冲突 / 关联参考）
+/// 与父子/条件分支竖向点线；选中节点时自动浮现跨案与备注交点胶囊。
+///
+/// 性能（2026-12-06 二轮优化保留）：
+/// - 布局结果按全字段哈希缓存（LayoutMemo），滚动/hover 不重算；
+/// - 全部静态背景与边线各自合并为单次 Canvas 绘制；
+/// - 滚动偏移存引用盒（OffsetBox），滚动不触发 body 求值；
+/// - 节点卡用 `.regularMaterial` 而非逐卡 `.glassEffect`，滚动零采样。
+struct NetworkGraphView: View {
+    @ObservedObject var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 每天像素数 = 时间刻度。默认 30，范围 12–75（即 0.4–2.5 倍）。
+    @State private var pxPerDay: CGFloat = 30
+    private let minPxPerDay: CGFloat = 12
+    private let maxPxPerDay: CGFloat = 75
+    private let basePxPerDay: CGFloat = 30
+
+    @State private var layoutMemo = LayoutMemo<NetworkLayout.Result>()
+    /// 滚动偏移（引用盒，写入不触发重渲染）；手势锚点数学的读取源。
+    @State private var offsetBox = OffsetBox()
+    /// 待执行的锚点补偿（捏合/按钮缩放时设置，pxPerDay 变化后在 onChange 里用新布局执行）。
+    @State private var pendingAnchor: ZoomAnchor?
+    /// 捏合手势的起始快照（手势期间不许被中间状态污染）。
+    @State private var magnifyStart: MagnifyStart?
+
+    private struct ZoomAnchor {
+        var viewportPoint: CGPoint
+        var contentX: CGFloat
+        var startPxPerDay: CGFloat
+    }
+
+    private struct MagnifyStart {
+        var pxPerDay: CGFloat
+        var anchor: ZoomAnchor
+    }
+
+    var body: some View {
+        let scope = store.networkScope()
+        if scope.nodes.isEmpty {
+            emptyState
+        } else {
+            graphBody(scope: scope)
+        }
+    }
+
+    private var emptyState: some View {
+        let isFocused = store.focusedProjectID != nil
+        let focusedName = store.focusedProjectID.flatMap { store.project(with: $0)?.name }
+        return ContentUnavailableView {
+            Label(
+                isFocused
+                    ? "「\(focusedName ?? "当前案件")」还没有节点"
+                    : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点"),
+                systemImage: "point.3.connected.trianglepath.dotted"
+            )
+        } description: {
+            Text(
+                isFocused
+                    ? "可为该案件新建节点，或切回查看全部案件网络图。"
+                    : (store.data.nodes.isEmpty
+                        ? "新建一个节点，开始规划你的案件时间轴。"
+                        : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。")
+            )
+        } actions: {
+            if isFocused {
+                Button("查看全部案件") { store.focusedProjectID = nil }
+                    .buttonStyle(.bordered)
+            } else if !store.data.nodes.isEmpty && !store.showArchivedProjects {
+                Button("显示已归档案件") { store.showArchivedProjects = true }
+                    .buttonStyle(.bordered)
+            }
+            Button("新建节点") { _ = store.addNode() }
+                .buttonStyle(.borderedProminent)
+        }
+        .background(WarmCanvasBackground())
+    }
+
+    private func graphBody(scope: (projects: [Project], nodes: [Node])) -> some View {
+        ScrollViewReader { scrollProxy in
+            GeometryReader { proxy in
+                let now = Date()
+                let scopedNodes = scope.nodes
+                let scopedProjects = scope.projects
+                let visibleIDs = Set(scopedNodes.map(\.id))
+                let visibleLinks = store.data.links.filter {
+                    visibleIDs.contains($0.sourceNodeID) && visibleIDs.contains($0.targetNodeID)
+                }
+                let nodeByID = Dictionary(uniqueKeysWithValues: scopedNodes.map { ($0.id, $0) })
+                let linkCounts = computeLinkCounts(for: visibleLinks)
+                let related = store.relatedNodeIDs(for: store.selectedNodeID)
+                let layout = layoutMemo.resolve(
+                    key: layoutKey(
+                        nodes: scopedNodes,
+                        projects: scopedProjects,
+                        links: visibleLinks,
+                        scale: pxPerDay,
+                        related: related
+                    )
+                ) {
+                    NetworkLayout.compute(
+                        nodes: scopedNodes,
+                        projects: scopedProjects,
+                        links: visibleLinks,
+                        pxPerDay: pxPerDay,
+                        relatedNodeIDs: related,
+                        today: now
+                    )
+                }
+                let compact = pxPerDay < 16
+
+                ZStack(alignment: .bottomLeading) {
+                    ScrollView([.horizontal, .vertical]) {
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                                .frame(width: layout.size.width, height: layout.size.height)
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.selectedNodeID = nil }
+
+                            backdrop(layout: layout)
+                                .allowsHitTesting(false)
+
+                            // 边线（单次 Canvas 批量绘制：4 类语义连线 + 父子/分支点线）
+                            Canvas { context, _ in
+                                for edge in layout.edges {
+                                    let dimmed = !edge.touchesSelection
+                                    context.opacity = dimmed ? 0.14 : 1
+                                    switch edge.kind {
+                                    case .dependency:
+                                        let style = edgeStrokeStyle(for: edge, nodeByID: nodeByID, now: now)
+                                        context.stroke(edge.line, with: .color(style.color), style: style.stroke)
+                                        context.fill(edge.arrow, with: .color(style.color))
+                                    case .parentChild:
+                                        let color = parentColor(for: edge.fromID)
+                                        context.stroke(
+                                            edge.line,
+                                            with: .color(color),
+                                            style: StrokeStyle(
+                                                lineWidth: 2.6,
+                                                lineCap: .round,
+                                                dash: [0.1, 5.5]
+                                            )
+                                        )
+                                        context.fill(edge.arrow, with: .color(color))
+                                    }
+                                }
+                                context.opacity = 1
+                            }
+                            .frame(width: layout.size.width, height: layout.size.height)
+                            .allowsHitTesting(false)
+
+                            // 今天徽标（单 View，浮在今天线上方）
+                            if let todayX = layout.todayX {
+                                Text("今天")
+                                    .font(.caption2)
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+                                    .offset(x: todayX + 4, y: 4)
+                            }
+
+                            // 泳道头（公文包色标 + 粗体案名 + 跨案关联标 + 案号 + 节点数 + 逾期红标 + 悬停编辑）
+                            ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
+                                if let projectIndex = layout.laneProjectIndices[safe: index],
+                                   let project = scopedProjects[safe: projectIndex] {
+                                    let projectNodes = scopedNodes.filter { $0.projectID == project.id }
+                                    let overdueCount = projectNodes.filter { $0.isOverdue(relativeTo: now) }.count
+                                    let isCrossCasePartner = store.focusedProjectID != nil && project.id != store.focusedProjectID
+                                    LaneHeaderView(
+                                        project: project,
+                                        nodeCount: projectNodes.count,
+                                        overdueCount: overdueCount,
+                                        isCrossCasePartner: isCrossCasePartner,
+                                        onEdit: { store.editingProjectID = project.id }
+                                    )
+                                    .frame(height: NetworkLayout.laneLabelHeight, alignment: .leading)
+                                    .offset(x: rect.minX, y: rect.minY)
+                                }
+                            }
+
+                            // 节点卡（带快捷右键菜单；用 padding 定位使 ScrollViewReader 精准定位卡面区域）
+                            ForEach(layout.placed, id: \.node.id) { placed in
+                                NodeCardView(
+                                    node: placed.node,
+                                    childCount: store.children(of: placed.node.id).count,
+                                    parentTitle: placed.node.parentID.flatMap { store.node(with: $0)?.title },
+                                    linkCount: linkCounts[placed.node.id] ?? 0,
+                                    isSelected: store.selectedNodeID == placed.node.id,
+                                    isDimmed: related.map { !$0.contains(placed.node.id) } ?? false,
+                                    compact: compact,
+                                    now: now,
+                                    vocabulary: store.vocabulary
+                                )
+                                .onTapGesture { store.selectedNodeID = placed.node.id }
+                                .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
+                                .contextMenu { nodeContextMenu(for: placed.node) }
+                                .id(placed.node.id)
+                                .padding(.leading, placed.rect.minX)
+                                .padding(.top, placed.rect.minY)
+                            }
+
+                            // 选中节点时的关联交点浮窗胶囊（跨案/特殊关联或有备注时显现）
+                            if store.selectedNodeID != nil {
+                                ForEach(calloutEdges(from: layout.edges), id: \.id) { item in
+                                    intersectionPill(kind: item.kind, text: item.text)
+                                        .position(x: item.point.x, y: item.point.y)
+                                        .allowsHitTesting(false)
+                                        .zIndex(3)
+                                }
+                            }
+                        }
+                        .frame(
+                            minWidth: max(layout.size.width, proxy.size.width),
+                            minHeight: max(layout.size.height, proxy.size.height),
+                            alignment: .topLeading
+                        )
+                        .id("netlas-network-canvas")
+                    }
+                    .onScrollGeometryChange(for: CGPoint.self) { geometry in
+                        CGPoint(x: max(0, geometry.visibleRect.minX), y: max(0, geometry.visibleRect.minY))
+                    } action: { _, newValue in
+                        offsetBox.offset = newValue
+                    }
+                    .simultaneousGesture(magnifyGesture(viewport: proxy.size))
+
+                    LegendView()
+                        .padding(12)
+                        .padding(.trailing, 176)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let focusedID = store.focusedProjectID {
+                        let accent = store.project(with: focusedID)?.color.color ?? .accentColor
+                        Button {
+                            store.focusedProjectID = nil
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(accent)
+                                    .frame(width: 7, height: 7)
+                                Text("正在聚焦单案 · 查看全部案件")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, NetworkLayout.axisHeight + 10)
+                        .padding(.trailing, 14)
+                        .help("取消单案聚焦，查看全部在办案件网络图")
+                    }
+                }
+                .background(WarmCanvasBackground())
+                .overlay(alignment: .bottomTrailing) {
+                    CanvasZoomBar(
+                        zoomPercent: Int((pxPerDay / basePxPerDay * 100).rounded()),
+                        onZoomOut: { zoomBy(1 / 1.25, viewport: proxy.size) },
+                        onZoomIn: { zoomBy(1.25, viewport: proxy.size) },
+                        onFit: {
+                            fitToWindow(
+                                viewport: proxy.size,
+                                layoutWidth: layout.size.width
+                            )
+                        }
+                    )
+                    .padding(12)
+                }
+                .navigationTitle("网络图")
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        if let selectedID = store.selectedNodeID {
+                            scrollToNode(
+                                selectedID,
+                                viewport: proxy.size,
+                                layout: layout,
+                                scrollProxy: scrollProxy,
+                                animated: false
+                            )
+                        }
+                    }
+                }
+                .onChange(of: store.selectedNodeID) { _, newID in
+                    guard let newID else { return }
+                    scrollToNode(
+                        newID,
+                        viewport: proxy.size,
+                        layout: layout,
+                        scrollProxy: scrollProxy,
+                        animated: true
+                    )
+                }
+                .onChange(of: pxPerDay) { _, newPx in
+                    applyPendingAnchor(
+                        newPx: newPx,
+                        viewport: proxy.size,
+                        layout: layout,
+                        scrollProxy: scrollProxy
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - 语义边样式与交点浮窗
+
+    private func edgeStrokeStyle(
+        for edge: NetworkLayout.Edge,
+        nodeByID: [UUID: Node],
+        now: Date
+    ) -> (color: Color, stroke: StrokeStyle) {
+        let kind = edge.linkKind ?? .dependency
+        switch kind {
+        case .dependency:
+            let sourceAlert = nodeByID[edge.fromID].map {
+                $0.status == .blocked || $0.isOverdue(relativeTo: now)
+            } ?? false
+            let color = sourceAlert ? Color.red.opacity(0.85) : Color.primary.opacity(0.82)
+            return (color, StrokeStyle(lineWidth: 2.0, dash: edge.isCrossProject ? [6, 4] : []))
+        case .sharedEvidence:
+            return (.teal, StrokeStyle(lineWidth: 2.0, dash: [6, 3, 2, 3]))
+        case .conflict:
+            return (.red, StrokeStyle(lineWidth: 2.4, dash: [4, 3]))
+        case .reference:
+            let color: Color = colorScheme == .dark
+                ? Color(red: 0.60, green: 0.62, blue: 1.0)
+                : .indigo.opacity(0.85)
+            return (color, StrokeStyle(lineWidth: 1.8, dash: [3, 4]))
+        }
+    }
+
+    private struct CalloutItem: Identifiable {
+        let id: UUID
+        let kind: LinkKind
+        let text: String
+        let point: CGPoint
+    }
+
+    private func calloutEdges(from edges: [NetworkLayout.Edge]) -> [CalloutItem] {
+        edges.compactMap { edge in
+            guard edge.touchesSelection,
+                  edge.kind == .dependency,
+                  let linkID = edge.linkID,
+                  let linkKind = edge.linkKind,
+                  let anchor = edge.labelPoint else { return nil }
+            guard edge.isCrossProject || linkKind == .conflict || linkKind == .sharedEvidence else {
+                return nil
+            }
+            let noteText = (edge.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return CalloutItem(
+                id: linkID,
+                kind: linkKind,
+                text: noteText.isEmpty ? linkKind.label : noteText,
+                point: anchor
+            )
+        }
+    }
+
+    private func intersectionPill(kind: LinkKind, text: String) -> some View {
+        let accent: Color = (kind == .reference && colorScheme == .dark)
+            ? Color(red: 0.64, green: 0.66, blue: 1.0)
+            : kind.color
+        return HStack(spacing: 4) {
+            Image(systemName: kind.systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .frame(maxWidth: 172)
+        .background(.regularMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(accent.opacity(0.75), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 1.5)
+    }
+
+    private func computeLinkCounts(for links: [NodeLink]) -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for link in links {
+            counts[link.sourceNodeID, default: 0] += 1
+            counts[link.targetNodeID, default: 0] += 1
+        }
+        return counts
+    }
+
+    // MARK: - 右键快捷菜单
+
+    @ViewBuilder
+    private func nodeContextMenu(for node: Node) -> some View {
+        Menu("更改状态") {
+            ForEach(NodeStatus.allCases) { status in
+                Button {
+                    store.setStatus(node.id, status)
+                } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                }
+                .disabled(node.status == status)
+            }
+        }
+        Button {
+            addChildNode(parent: node, kind: .task)
+        } label: {
+            Label("添加子任务", systemImage: NodeKind.task.systemImage)
+        }
+        Button {
+            addChildNode(parent: node, kind: .branch)
+        } label: {
+            Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
+        }
+        Divider()
+        Button(role: .destructive) {
+            store.pendingDeleteNodeID = node.id
+        } label: {
+            Label("删除节点", systemImage: "trash")
+        }
+    }
+
+    private func addChildNode(parent: Node, kind: NodeKind) {
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
+        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        let title = kind == .branch ? "新条件分支" : "新子任务"
+        // 清空当前选中以避免 addNode 误创建无关先决依赖
+        store.selectedNodeID = nil
+        var created = store.addNode(title: title, projectID: parent.projectID)
+        created.kind = kind
+        created.parentID = parent.id
+        created.start = start
+        created.end = end
+        created.includesTime = false
+        store.updateNode(created)
+    }
+
+    // MARK: - 背景（单次 Canvas：轴带 / 泳道 / 网格线 / 刻度字 / 今天线）
+
+    private func backdrop(layout: NetworkLayout.Result) -> some View {
+        Canvas { context, _ in
+            let height = layout.size.height
+            // 时间轴底带
+            context.fill(
+                Path(CGRect(x: 0, y: 0, width: layout.size.width, height: NetworkLayout.axisHeight)),
+                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            )
+            // 泳道交替底色 + 底分隔线
+            for (index, rect) in layout.laneRects.enumerated() {
+                if index % 2 == 0 {
+                    context.fill(Path(rect), with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.4)))
+                }
+                var divider = Path()
+                divider.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+                divider.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                context.stroke(divider, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+            }
+            // 日网格线（刻度密时才画，避免低缩放糊成一片）
+            if pxPerDay >= 16 {
+                for x in layout.dayTicks {
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: NetworkLayout.axisHeight))
+                    line.addLine(to: CGPoint(x: x, y: height))
+                    context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+                }
+            }
+            // 周网格线 + 刻度标签（低缩放时隔周抽稀标签）
+            let skipLabels = pxPerDay < 14
+            for (index, mark) in layout.axisMarks.enumerated() {
+                var line = Path()
+                line.move(to: CGPoint(x: mark.x, y: 0))
+                line.addLine(to: CGPoint(x: mark.x, y: height))
+                context.stroke(line, with: .color(.secondary.opacity(0.13)), lineWidth: 1)
+                let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
+                if (!skipLabels || index % 2 == 0) && !overlapsToday {
+                    context.draw(
+                        Text(mark.label).font(.caption).foregroundStyle(.secondary),
+                        at: CGPoint(x: mark.x + 5, y: 15), anchor: .leading
+                    )
+                }
+            }
+            // 轴带下沿线
+            var axisBottom = Path()
+            axisBottom.move(to: CGPoint(x: 0, y: NetworkLayout.axisHeight))
+            axisBottom.addLine(to: CGPoint(x: layout.size.width, y: NetworkLayout.axisHeight))
+            context.stroke(axisBottom, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+            // 今天线
+            if let todayX = layout.todayX {
+                var line = Path()
+                line.move(to: CGPoint(x: todayX, y: 0))
+                line.addLine(to: CGPoint(x: todayX, y: height))
+                context.stroke(line, with: .color(.red.opacity(0.75)), lineWidth: 1.5)
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height)
+    }
+
+    // MARK: - 缩放（锚点补偿）
+
+    private func magnifyGesture(viewport: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                if magnifyStart == nil {
+                    let anchorPoint = CGPoint(
+                        x: value.startAnchor.x * viewport.width,
+                        y: value.startAnchor.y * viewport.height
+                    )
+                    magnifyStart = MagnifyStart(
+                        pxPerDay: pxPerDay,
+                        anchor: ZoomAnchor(
+                            viewportPoint: anchorPoint,
+                            contentX: offsetBox.offset.x + anchorPoint.x,
+                            startPxPerDay: pxPerDay
+                        )
+                    )
+                }
+                guard let start = magnifyStart else { return }
+                pendingAnchor = start.anchor
+                pxPerDay = min(maxPxPerDay, max(minPxPerDay, start.pxPerDay * value.magnification))
+            }
+            .onEnded { _ in
+                magnifyStart = nil
+                pendingAnchor = nil
+            }
+    }
+
+    private func zoomBy(_ factor: CGFloat, viewport: CGSize) {
+        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        pendingAnchor = ZoomAnchor(
+            viewportPoint: center,
+            contentX: offsetBox.offset.x + center.x,
+            startPxPerDay: pxPerDay
+        )
+        pxPerDay = min(maxPxPerDay, max(minPxPerDay, pxPerDay * factor))
+    }
+
+    private func fitToWindow(viewport: CGSize, layoutWidth: CGFloat) {
+        pendingAnchor = nil
+        guard layoutWidth > 1 else { return }
+        let target = pxPerDay * (viewport.width - 8) / layoutWidth
+        pxPerDay = min(maxPxPerDay, max(minPxPerDay, target))
+    }
+
+    /// 将选中节点滚动到视口居中位置（与缩放锚点同一套 UnitPoint 坐标数学，2D ScrollView 下确定生效）。
+    private func scrollToNode(
+        _ nodeID: UUID,
+        viewport: CGSize,
+        layout: NetworkLayout.Result,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        guard let placed = layout.placed.first(where: { $0.node.id == nodeID }) else { return }
+        let contentWidth = max(layout.size.width, viewport.width)
+        let contentHeight = max(layout.size.height, viewport.height)
+        let maxOffsetX = max(0, contentWidth - viewport.width)
+        let maxOffsetY = max(0, contentHeight - viewport.height)
+        let targetOffsetX = placed.rect.midX - viewport.width / 2
+        let targetOffsetY = placed.rect.midY - viewport.height / 2
+        let fractionX = maxOffsetX > 0 ? min(1, max(0, targetOffsetX / maxOffsetX)) : 0
+        let fractionY = maxOffsetY > 0 ? min(1, max(0, targetOffsetY / maxOffsetY)) : 0
+        let anchor = UnitPoint(x: fractionX, y: fractionY)
+        if animated {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                scrollProxy.scrollTo("netlas-network-canvas", anchor: anchor)
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollProxy.scrollTo("netlas-network-canvas", anchor: anchor)
+            }
+        }
+    }
+
+    private func applyPendingAnchor(
+        newPx: CGFloat,
+        viewport: CGSize,
+        layout: NetworkLayout.Result,
+        scrollProxy: ScrollViewProxy
+    ) {
+        guard let anchor = pendingAnchor else { return }
+        let days = (anchor.contentX - NetworkLayout.contentPadding) / anchor.startPxPerDay
+        let newContentX = NetworkLayout.contentPadding + days * newPx
+        let newOffsetX = newContentX - anchor.viewportPoint.x
+        let maxOffsetX = max(0, layout.size.width - viewport.width)
+        let fractionX = maxOffsetX > 0 ? min(1, max(0, newOffsetX / maxOffsetX)) : 0
+        let maxOffsetY = max(0, layout.size.height - viewport.height)
+        let fractionY = maxOffsetY > 0 ? min(1, max(0, offsetBox.offset.y / maxOffsetY)) : 0
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrollProxy.scrollTo(
+                "netlas-network-canvas",
+                anchor: UnitPoint(x: fractionX, y: fractionY)
+            )
+        }
+    }
+
+    /// 父子边颜色 = 父节点所属项目的颜色（点线与项目色呼应）。
+    private func parentColor(for parentID: UUID) -> Color {
+        guard let parent = store.node(with: parentID),
+              let project = store.project(with: parent.projectID)
+        else { return .secondary }
+        return project.color.color
+    }
+}
+
+/// 泳道头视图：独立承载 hover 状态以显示案件编辑按钮，不触发主画布重算。
+private struct LaneHeaderView: View {
+    let project: Project
+    let nodeCount: Int
+    let overdueCount: Int
+    let isCrossCasePartner: Bool
+    let onEdit: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "briefcase.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(project.color.color)
+                .frame(width: 22, height: 22)
+                .background(
+                    project.color.color.opacity(0.16),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+            Text(project.name)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(project.isArchived ? .secondary : .primary)
+            if isCrossCasePartner {
+                Text("跨案关联")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 0.75)
+                    }
+            }
+            if let caseNumber = project.caseNumber, !caseNumber.isEmpty {
+                Text(caseNumber)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            Text("\(nodeCount) 项")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            if overdueCount > 0 {
+                Text("逾期 \(overdueCount)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.red.opacity(0.9), in: Capsule())
+            }
+            if project.isArchived {
+                Text("已归档")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+            }
+            Button(action: onEdit) {
+                Image(systemName: "pencil")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+                    .background(.quaternary.opacity(0.6), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovering ? 1 : 0)
+            .help("编辑案件信息")
+        }
+        .padding(.horizontal, 12)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+/// 滚动偏移的引用盒：滚动是高频事件，写它不能触发 body 求值，
+/// 但手势数学需要随时读到最新值。
+final class OffsetBox {
+    var offset: CGPoint = .zero
+}

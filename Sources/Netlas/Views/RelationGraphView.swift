@@ -1,0 +1,1612 @@
+import SwiftUI
+
+private enum RelationPerspective: String, CaseIterable, Identifiable, Hashable {
+    case node
+    case project
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .node: return "节点"
+        case .project: return "案件"
+        }
+    }
+}
+
+private enum RelationLayoutMode: String, CaseIterable, Identifiable, Hashable {
+    case flow
+    case radial
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .flow: return "流式"
+        case .radial: return "辐射"
+        }
+    }
+}
+
+private enum RelationLOD {
+    case detail
+    case compact
+    case overview
+
+    static func forZoom(_ zoom: CGFloat) -> RelationLOD {
+        if zoom >= 0.70 { return .detail }
+        if zoom >= 0.42 { return .compact }
+        return .overview
+    }
+}
+
+/// 无时间轴关系图谱：以焦点为中心、可无限穿透的语义关系网。
+struct RelationGraphView: View {
+    @ObservedObject var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var layoutMode: RelationLayoutMode = .flow
+    @State private var includeArchived = true
+    @State private var includeAllCasesInProjectMode = false
+    @State private var allowedLinkKinds = Set(LinkKind.allCases)
+    @State private var zoom: CGFloat = 1
+    @State private var pinchBaseZoom: CGFloat?
+    @State private var pinchAnchorContent: CGPoint?
+    @State private var zoomAnchor: CGPoint?
+    @State private var zoomAnchorViewport: UnitPoint = .center
+    @State private var scrollOffset: CGPoint = .zero
+    @State private var highlightedItemID: UUID?
+    @State private var lastViewportWidth: CGFloat = 0
+
+    private struct FitKey: Hashable {
+        let focus: RelationFocus?
+        let layoutMode: RelationLayoutMode
+        let includeArchived: Bool
+        let allowedLinkKinds: Set<LinkKind>
+        let includeAllCasesInProjectMode: Bool
+    }
+
+    private struct ColumnHeader: Identifiable {
+        let id: String
+        let title: String
+        let x: CGFloat
+        let y: CGFloat
+        let tint: Color
+    }
+
+    var body: some View {
+        ZStack {
+            WarmCanvasBackground()
+
+            VStack(spacing: 0) {
+                controlBar
+
+                if let subgraph, !includeArchived, subgraph.hiddenArchivedCount > 0 {
+                    hiddenArchiveBanner(count: subgraph.hiddenArchivedCount)
+                }
+
+                graphArea
+            }
+        }
+        .navigationTitle("关系图谱")
+    }
+
+    // MARK: - Focus Resolution
+
+    private var effectiveFocus: RelationFocus? {
+        store.relationFocus ?? defaultFocus
+    }
+
+    private var defaultFocus: RelationFocus? {
+        if let selectedNodeID = store.selectedNodeID, store.node(with: selectedNodeID) != nil {
+            return .node(selectedNodeID)
+        }
+        if let focusedProjectID = store.focusedProjectID, store.project(with: focusedProjectID) != nil {
+            return .project(focusedProjectID)
+        }
+
+        let degrees = linkDegreeByNode()
+        if let hub = store.data.nodes.sorted(by: { lhs, rhs in
+            let lhsDegree = degrees[lhs.id] ?? 0
+            let rhsDegree = degrees[rhs.id] ?? 0
+            if lhsDegree != rhsDegree { return lhsDegree > rhsDegree }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }).first {
+            return .node(hub.id)
+        }
+        if let project = store.data.projects.first {
+            return .project(project.id)
+        }
+        return nil
+    }
+
+    private func linkDegreeByNode() -> [UUID: Int] {
+        var degrees: [UUID: Int] = [:]
+        for link in store.data.links {
+            degrees[link.sourceNodeID, default: 0] += 1
+            degrees[link.targetNodeID, default: 0] += 1
+        }
+        return degrees
+    }
+
+    private var isCaseMode: Bool {
+        switch effectiveFocus {
+        case .some(.project):
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var perspective: RelationPerspective {
+        isCaseMode ? .project : .node
+    }
+
+    private var perspectiveBinding: Binding<RelationPerspective> {
+        Binding(
+            get: { perspective },
+            set: { newValue in
+                switch newValue {
+                case .node:
+                    switch effectiveFocus {
+                    case .some(.node):
+                        break
+                    case .some(.project(let projectID)):
+                        if let nodeID = representativeNodeID(in: projectID) {
+                            store.focusInRelationGraph(.node(nodeID))
+                        }
+                    case .none:
+                        if let focus = defaultFocus {
+                            store.relationFocus = focus
+                        }
+                    }
+                case .project:
+                    switch effectiveFocus {
+                    case .some(.node(let nodeID)):
+                        if let node = store.node(with: nodeID) {
+                            store.focusInRelationGraph(.project(node.projectID))
+                        }
+                    case .some(.project):
+                        break
+                    case .none:
+                        if let projectID = store.data.projects.first?.id {
+                            store.relationFocus = .project(projectID)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private func representativeNodeID(in projectID: UUID) -> UUID? {
+        if let selectedNodeID = store.selectedNodeID,
+           store.node(with: selectedNodeID)?.projectID == projectID {
+            return selectedNodeID
+        }
+
+        let degrees = linkDegreeByNode()
+        return store.nodes(in: projectID).sorted { lhs, rhs in
+            let lhsDegree = degrees[lhs.id] ?? 0
+            let rhsDegree = degrees[rhs.id] ?? 0
+            if lhsDegree != rhsDegree { return lhsDegree > rhsDegree }
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }.first?.id
+    }
+
+    // MARK: - Graph Data
+
+    private var subgraph: RelationSubgraph? {
+        guard let focus = effectiveFocus else { return nil }
+        return RelationGraphEngine.extract(
+            query: RelationQuery(
+                focus: focus,
+                maxHops: nil,
+                includeArchived: includeArchived,
+                allowedLinkKinds: allowedLinkKinds,
+                includeAllCasesInProjectMode: isCaseMode && includeAllCasesInProjectMode
+            ),
+            data: store.data
+        )
+    }
+
+    private func layoutResult(for subgraph: RelationSubgraph) -> RelationLayoutResult {
+        switch layoutMode {
+        case .flow:
+            return FlowRelationLayout.compute(subgraph: subgraph)
+        case .radial:
+            return RadialRelationLayout.compute(subgraph: subgraph)
+        }
+    }
+
+    private var fitKey: FitKey {
+        FitKey(
+            focus: effectiveFocus,
+            layoutMode: layoutMode,
+            includeArchived: includeArchived,
+            allowedLinkKinds: allowedLinkKinds,
+            includeAllCasesInProjectMode: includeAllCasesInProjectMode
+        )
+    }
+
+    // MARK: - Control Strip
+
+    private var controlBar: some View {
+        ViewThatFits(in: .horizontal) {
+            controlBarContent(showSummary: true)
+            controlBarContent(showSummary: false)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) {
+            Divider().opacity(0.45)
+        }
+    }
+
+    private func controlBarContent(showSummary: Bool) -> some View {
+        HStack(spacing: 6) {
+            perspectivePicker
+            if isCaseMode {
+                scopePicker
+            }
+            layoutPicker
+            archiveToggle
+            linkKindMenu
+            Spacer(minLength: 8)
+            if showSummary {
+                scopeSummary
+            }
+        }
+    }
+
+    private var perspectivePicker: some View {
+        Picker("视角", selection: perspectiveBinding) {
+            ForEach(RelationPerspective.allCases) { perspective in
+                Text(perspective == .project ? store.vocabulary.projectNoun : perspective.title)
+                    .tag(perspective)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(width: 112)
+        .fixedSize()
+    }
+
+    private var scopePicker: some View {
+        Picker("范围", selection: $includeAllCasesInProjectMode) {
+            Text("仅关联链路").tag(false)
+            Text("全盘\(store.vocabulary.projectNoun)").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(width: 140)
+        .fixedSize()
+    }
+
+    private var layoutPicker: some View {
+        Picker("布局", selection: $layoutMode) {
+            ForEach(RelationLayoutMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(width: 96)
+        .fixedSize()
+    }
+
+    private var archiveToggle: some View {
+        Button {
+            includeArchived.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "archivebox")
+                    .foregroundStyle(includeArchived ? Color.orange : Color.secondary)
+                Text("穿透归档")
+                    .foregroundStyle(includeArchived ? Color.primary : Color.secondary)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                includeArchived ? Color.primary.opacity(0.10) : Color.clear,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    Color.primary.opacity(includeArchived ? 0.10 : 0.12),
+                    lineWidth: 1
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(includeArchived ? "当前会穿透显示历史归档关联项" : "当前隐藏历史归档关联项")
+    }
+
+    private var linkKindMenu: some View {
+        Menu {
+            Button("全部类型") {
+                allowedLinkKinds = Set(LinkKind.allCases)
+            }
+            Divider()
+            ForEach(LinkKind.allCases) { kind in
+                Toggle(isOn: linkKindBinding(for: kind)) {
+                    Label(kind.label, systemImage: kind.systemImage)
+                }
+            }
+        } label: {
+            Label(linkKindMenuTitle, systemImage: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("筛选关系类型")
+    }
+
+    private var linkKindMenuTitle: String {
+        if allowedLinkKinds.count == LinkKind.allCases.count {
+            return "全部类型"
+        }
+        if allowedLinkKinds.count == 1, let only = allowedLinkKinds.first {
+            return only.label
+        }
+        return "\(allowedLinkKinds.count) 类关联"
+    }
+
+    private func linkKindBinding(for kind: LinkKind) -> Binding<Bool> {
+        Binding(
+            get: { allowedLinkKinds.contains(kind) },
+            set: { isOn in
+                if isOn {
+                    allowedLinkKinds.insert(kind)
+                } else {
+                    allowedLinkKinds.remove(kind)
+                }
+            }
+        )
+    }
+
+    private var scopeSummary: some View {
+        Text("共 \(subgraph?.items.count ?? 0) 项 · 双指捏合自由缩放")
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private func hiddenArchiveBanner(count: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "archivebox.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.orange)
+
+            Text("另有 \(count) 个历史归档关联项已隐藏")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary)
+
+            Spacer(minLength: 8)
+
+            Button("立即穿透显示") {
+                includeArchived = true
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.indigo)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            LinearGradient(
+                colors: [Color.orange.opacity(0.16), Color.indigo.opacity(0.10)],
+                startPoint: .leading,
+                endPoint: .trailing
+            ),
+            in: Capsule()
+        )
+        .overlay {
+            Capsule().strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    // MARK: - Graph Area
+
+    private var graphArea: some View {
+        GeometryReader { proxy in
+            ScrollViewReader { scrollProxy in
+                let currentSubgraph = subgraph
+                let currentLayout = currentSubgraph.map(layoutResult(for:))
+
+                ZStack(alignment: .topLeading) {
+                    if let currentSubgraph, let currentLayout {
+                        graphCanvas(
+                            subgraph: currentSubgraph,
+                            layout: currentLayout,
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy
+                        )
+
+                        if currentSubgraph.items.count <= 1 {
+                            isolatedOverlay
+                        }
+                    } else {
+                        emptyGraphState
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if let currentLayout {
+                        CanvasZoomBar(
+                            zoomPercent: Int((zoom * 100).rounded()),
+                            onZoomOut: {
+                                applyZoom(
+                                    zoom / 1.25,
+                                    anchor: viewportCenterContentPoint(
+                                        viewport: proxy.size,
+                                        layout: currentLayout
+                                    ),
+                                    viewportAnchor: .center,
+                                    scrollProxy: scrollProxy,
+                                    animated: true
+                                )
+                            },
+                            onZoomIn: {
+                                applyZoom(
+                                    zoom * 1.25,
+                                    anchor: viewportCenterContentPoint(
+                                        viewport: proxy.size,
+                                        layout: currentLayout
+                                    ),
+                                    viewportAnchor: .center,
+                                    scrollProxy: scrollProxy,
+                                    animated: true
+                                )
+                            },
+                            onFit: {
+                                fitAndCenter(
+                                    viewport: proxy.size,
+                                    scrollProxy: scrollProxy,
+                                    animated: true
+                                )
+                            },
+                            onCenterFocus: {
+                                centerFocus(
+                                    viewport: proxy.size,
+                                    scrollProxy: scrollProxy,
+                                    animated: true
+                                )
+                            }
+                        )
+                        .padding(12)
+                    }
+                }
+                .onAppear {
+                    if store.relationFocus == nil, let focus = defaultFocus {
+                        store.relationFocus = focus
+                    }
+                    lastViewportWidth = proxy.size.width
+                    DispatchQueue.main.async {
+                        focusAtReadableZoom(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: false
+                        )
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        focusAtReadableZoom(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: false
+                        )
+                    }
+                }
+                .onChange(of: fitKey) { _, _ in
+                    DispatchQueue.main.async {
+                        focusAtReadableZoom(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    }
+                }
+                .onChange(of: proxy.size.width) { _, newWidth in
+                    let changedSignificantly = abs(newWidth - lastViewportWidth) > 40
+                    lastViewportWidth = newWidth
+                    guard changedSignificantly else { return }
+                    DispatchQueue.main.async {
+                        focusAtReadableZoom(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func graphCanvas(
+        subgraph: RelationSubgraph,
+        layout: RelationLayoutResult,
+        viewport: CGSize,
+        scrollProxy: ScrollViewProxy
+    ) -> some View {
+        let scaledSize = CGSize(
+            width: layout.size.width * zoom,
+            height: layout.size.height * zoom
+        )
+        let lod = RelationLOD.forZoom(zoom)
+        let primaryKinds = primaryLinkKindByItem(layout: layout)
+
+        return ScrollView([.horizontal, .vertical]) {
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .frame(width: layout.size.width, height: layout.size.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.selectedNodeID = nil }
+
+                canvasBackdrop(layout: layout)
+                edgeCanvas(layout: layout)
+                    .zIndex(0)
+
+                if layoutMode == .flow && lod == .detail {
+                    columnHeaders(layout: layout, subgraph: subgraph)
+                    lateralShelfHeader(layout: layout)
+                }
+
+                if lod == .detail {
+                    edgePills(layout: layout)
+                }
+
+                ForEach(layout.placed) { placed in
+                    RelationCardView(
+                        placed: placed,
+                        isCaseMode: isCaseMode,
+                        isHighlighted: highlightedItemID == placed.item.id,
+                        lod: lod,
+                        projectNoun: store.vocabulary.projectNoun,
+                        primaryLinkKind: primaryKinds[placed.item.id],
+                        onSelect: { select(placed.item) },
+                        onRecenter: { recenter(placed.item) },
+                        onShowNode: { showNode(placed.item) },
+                        onSwitchCase: { switchToCase(placed.item) }
+                    )
+                    .position(x: placed.rect.midX, y: placed.rect.midY)
+                }
+
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .position(x: layout.centerPoint.x, y: layout.centerPoint.y)
+                    .id("relation-focus-anchor")
+                    .allowsHitTesting(false)
+
+                if let zoomAnchor {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .position(x: zoomAnchor.x, y: zoomAnchor.y)
+                        .id("relation-zoom-anchor")
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+            .scaleEffect(zoom, anchor: .topLeading)
+            .frame(
+                width: max(scaledSize.width, viewport.width),
+                height: max(scaledSize.height, viewport.height),
+                alignment: .topLeading
+            )
+            .id("relation-canvas")
+        }
+        .onScrollGeometryChange(for: CGPoint.self) { geometry in
+            CGPoint(x: max(0, geometry.visibleRect.minX), y: max(0, geometry.visibleRect.minY))
+        } action: { _, newValue in
+            scrollOffset = newValue
+        }
+        .simultaneousGesture(
+            magnifyGesture(
+                scrollProxy: scrollProxy,
+                viewport: viewport,
+                layout: layout
+            )
+        )
+    }
+
+    private func magnifyGesture(
+        scrollProxy: ScrollViewProxy,
+        viewport: CGSize,
+        layout: RelationLayoutResult
+    ) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                if pinchBaseZoom == nil {
+                    pinchBaseZoom = zoom
+                    let viewportPoint = CGPoint(
+                        x: value.startAnchor.x * viewport.width,
+                        y: value.startAnchor.y * viewport.height
+                    )
+                    pinchAnchorContent = contentPoint(
+                        for: viewportPoint,
+                        layout: layout
+                    )
+                }
+                guard let base = pinchBaseZoom, let anchor = pinchAnchorContent else { return }
+                applyZoom(
+                    base * value.magnification,
+                    anchor: anchor,
+                    viewportAnchor: value.startAnchor,
+                    scrollProxy: scrollProxy,
+                    animated: false
+                )
+            }
+            .onEnded { _ in
+                pinchBaseZoom = nil
+                pinchAnchorContent = nil
+            }
+    }
+
+    private func clampedZoom(_ value: CGFloat) -> CGFloat {
+        min(2.20, max(0.22, value))
+    }
+
+    private func contentPoint(
+        for viewportPoint: CGPoint,
+        layout: RelationLayoutResult
+    ) -> CGPoint {
+        let point = CGPoint(
+            x: (scrollOffset.x + viewportPoint.x) / max(zoom, 0.0001),
+            y: (scrollOffset.y + viewportPoint.y) / max(zoom, 0.0001)
+        )
+        return CGPoint(
+            x: min(max(point.x, 0), layout.size.width),
+            y: min(max(point.y, 0), layout.size.height)
+        )
+    }
+
+    private func viewportCenterContentPoint(
+        viewport: CGSize,
+        layout: RelationLayoutResult
+    ) -> CGPoint {
+        contentPoint(
+            for: CGPoint(x: viewport.width * 0.5, y: viewport.height * 0.5),
+            layout: layout
+        )
+    }
+
+    private func applyZoom(
+        _ newZoom: CGFloat,
+        anchor: CGPoint,
+        viewportAnchor: UnitPoint,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        let target = clampedZoom(newZoom)
+        guard abs(target - zoom) > 0.0001 else { return }
+        zoomAnchor = anchor
+        zoomAnchorViewport = viewportAnchor
+        if animated {
+            withAnimation(.snappy(duration: 0.18)) {
+                zoom = target
+            }
+        } else {
+            zoom = target
+        }
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.snappy(duration: 0.18)) {
+                    scrollProxy.scrollTo("relation-zoom-anchor", anchor: zoomAnchorViewport)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo("relation-zoom-anchor", anchor: zoomAnchorViewport)
+                }
+            }
+        }
+    }
+
+    private func primaryLinkKindByItem(layout: RelationLayoutResult) -> [UUID: LinkKind] {
+        var result: [UUID: LinkKind] = [:]
+        for routed in layout.edges {
+            let edge = routed.edge
+            for id in [edge.sourceID, edge.targetID] {
+                if let existing = result[id] {
+                    if linkKindPriority(edge.kind) < linkKindPriority(existing) {
+                        result[id] = edge.kind
+                    }
+                } else {
+                    result[id] = edge.kind
+                }
+            }
+        }
+        return result
+    }
+
+    private func linkKindPriority(_ kind: LinkKind) -> Int {
+        switch kind {
+        case .dependency: return 0
+        case .conflict: return 1
+        case .sharedEvidence: return 2
+        case .reference: return 3
+        }
+    }
+
+    /// 初始打开或切换焦点时，以清晰可读比例（默认 0.80–1.0）居中到焦点卡片，
+    /// 让用户一眼看清焦点与直接关联；需要看全貌时可双指捏合缩小或点击「适应窗口」。
+    private func focusAtReadableZoom(
+        viewport: CGSize,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        guard let subgraph else { return }
+        let layout = layoutResult(for: subgraph)
+        let availableWidth = max(1, viewport.width - 56)
+        let availableHeight = max(1, viewport.height - 56)
+        let naturalFit = min(
+            availableWidth / max(1, layout.size.width),
+            availableHeight / max(1, layout.size.height)
+        )
+        let target = min(1.0, max(0.80, naturalFit))
+        zoomAnchor = nil
+        zoom = target
+        scrollToPoint(
+            layout.centerPoint,
+            in: layout,
+            zoom: target,
+            viewport: viewport,
+            scrollProxy: scrollProxy,
+            animated: animated
+        )
+    }
+
+    private func fitAndCenter(
+        viewport: CGSize,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        guard let subgraph else { return }
+        let layout = layoutResult(for: subgraph)
+        let availableWidth = max(1, viewport.width - 56)
+        let availableHeight = max(1, viewport.height - 56)
+        let target = min(
+            1.0,
+            max(
+                0.22,
+                min(
+                    availableWidth / max(1, layout.size.width),
+                    availableHeight / max(1, layout.size.height)
+                )
+            )
+        )
+        zoomAnchor = nil
+        zoom = target
+        scrollToPoint(
+            layout.centerPoint,
+            in: layout,
+            zoom: target,
+            viewport: viewport,
+            scrollProxy: scrollProxy,
+            animated: animated
+        )
+    }
+
+    private func centerFocus(
+        viewport: CGSize,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        guard let subgraph else { return }
+        let layout = layoutResult(for: subgraph)
+        scrollToPoint(
+            layout.centerPoint,
+            in: layout,
+            zoom: zoom,
+            viewport: viewport,
+            scrollProxy: scrollProxy,
+            animated: animated
+        )
+    }
+
+    /// 确定性 2D ScrollView 居中定位：按缩放后的像素坐标换算 UnitPoint 锚点。
+    private func scrollToPoint(
+        _ point: CGPoint,
+        in layout: RelationLayoutResult,
+        zoom targetZoom: CGFloat,
+        viewport: CGSize,
+        scrollProxy: ScrollViewProxy,
+        animated: Bool
+    ) {
+        let contentW = max(layout.size.width * targetZoom, viewport.width)
+        let contentH = max(layout.size.height * targetZoom, viewport.height)
+        let maxX = max(0, contentW - viewport.width)
+        let maxY = max(0, contentH - viewport.height)
+        let targetOffsetX = point.x * targetZoom - viewport.width / 2
+        let targetOffsetY = point.y * targetZoom - viewport.height / 2
+        let fractionX = maxX > 0 ? min(1, max(0, targetOffsetX / maxX)) : 0
+        let fractionY = maxY > 0 ? min(1, max(0, targetOffsetY / maxY)) : 0
+        let unit = UnitPoint(x: fractionX, y: fractionY)
+
+        DispatchQueue.main.async {
+            if animated {
+                withAnimation(.snappy(duration: 0.22)) {
+                    scrollProxy.scrollTo("relation-canvas", anchor: unit)
+                }
+            } else {
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollProxy.scrollTo("relation-canvas", anchor: unit)
+                }
+            }
+        }
+    }
+
+    // MARK: - Canvas Layers
+
+    private func canvasBackdrop(layout: RelationLayoutResult) -> some View {
+        let safeGlowRadius = min(220, min(layout.size.width, layout.size.height) * 0.42)
+        return ZStack {
+            if safeGlowRadius > 40 {
+                RadialGradient(
+                    colors: [
+                        Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.045),
+                        Color.clear,
+                    ],
+                    center: UnitPoint(
+                        x: layout.centerPoint.x / max(1, layout.size.width),
+                        y: layout.centerPoint.y / max(1, layout.size.height)
+                    ),
+                    startRadius: 0,
+                    endRadius: safeGlowRadius
+                )
+            }
+
+            Canvas { context, size in
+                let step: CGFloat = 26
+                let radius: CGFloat = 0.75
+                let opacity = colorScheme == .dark ? 0.14 : 0.09
+                var x = step
+                while x < size.width {
+                    var y = step
+                    while y < size.height {
+                        context.fill(
+                            Path(ellipseIn: CGRect(
+                                x: x - radius,
+                                y: y - radius,
+                                width: radius * 2,
+                                height: radius * 2
+                            )),
+                            with: .color(Color.secondary.opacity(opacity))
+                        )
+                        y += step
+                    }
+                    x += step
+                }
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height)
+        .allowsHitTesting(false)
+    }
+
+    private func edgeCanvas(layout: RelationLayoutResult) -> some View {
+        Canvas { context, _ in
+            for routed in layout.edges {
+                let style = edgeStyle(for: routed.edge)
+                context.stroke(routed.line, with: .color(style.color), style: style.stroke)
+                context.fill(routed.arrow, with: .color(style.color))
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height)
+        .allowsHitTesting(false)
+    }
+
+    private func edgeStyle(for edge: RelationEdge) -> (color: Color, stroke: StrokeStyle) {
+        switch edge.kind {
+        case .dependency:
+            return (
+                Color.primary.opacity(0.82),
+                StrokeStyle(
+                    lineWidth: 2,
+                    lineCap: .round,
+                    dash: edge.isCrossProject ? [7, 5] : []
+                )
+            )
+        case .sharedEvidence:
+            return (.teal, StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 3, 2, 3]))
+        case .conflict:
+            return (.red, StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [4, 3]))
+        case .reference:
+            let color: Color = colorScheme == .dark
+                ? Color(red: 0.60, green: 0.62, blue: 1.0)
+                : .indigo.opacity(0.85)
+            return (color, StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [2, 4]))
+        }
+    }
+
+    private func columnHeaders(
+        layout: RelationLayoutResult,
+        subgraph: RelationSubgraph
+    ) -> some View {
+        ForEach(flowColumnHeaders(layout: layout, subgraph: subgraph)) { header in
+            Text(header.title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(1.2)
+                .foregroundStyle(header.tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Color.primary.opacity(0.045), in: Capsule())
+                .position(x: header.x, y: header.y)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func flowColumnHeaders(
+        layout: RelationLayoutResult,
+        subgraph: RelationSubgraph
+    ) -> [ColumnHeader] {
+        guard let center = layout.placed.first(where: { $0.item.id == subgraph.centerID }) else {
+            return []
+        }
+
+        let topY = max(16, (layout.placed.map(\.rect.minY).min() ?? 48) - 30)
+        var headers: [ColumnHeader] = []
+
+        let upstream = Dictionary(grouping: layout.placed.filter {
+            $0.item.side == .upstream && $0.item.hop > 0
+        }, by: \.item.hop)
+        let nearestUpstreamHop = upstream.keys.min()
+        for hop in upstream.keys.sorted() {
+            guard let group = upstream[hop], !group.isEmpty else { continue }
+            let x = group.map(\.rect.midX).reduce(0, +) / CGFloat(group.count)
+            headers.append(ColumnHeader(
+                id: "upstream-\(hop)",
+                title: hop == nearestUpstreamHop ? "历史上游" : "更早上游",
+                x: x,
+                y: topY,
+                tint: .secondary
+            ))
+        }
+
+        headers.append(ColumnHeader(
+            id: "focus",
+            title: "当前焦点",
+            x: center.rect.midX,
+            y: topY,
+            tint: .accentColor
+        ))
+
+        let downstream = Dictionary(grouping: layout.placed.filter {
+            $0.item.side == .downstream && $0.item.hop > 0
+        }, by: \.item.hop)
+        let nearestDownstreamHop = downstream.keys.min()
+        for hop in downstream.keys.sorted() {
+            guard let group = downstream[hop], !group.isEmpty else { continue }
+            let x = group.map(\.rect.midX).reduce(0, +) / CGFloat(group.count)
+            headers.append(ColumnHeader(
+                id: "downstream-\(hop)",
+                title: hop == nearestDownstreamHop ? "直接后续" : "远期影响",
+                x: x,
+                y: topY,
+                tint: .secondary
+            ))
+        }
+
+        return headers
+    }
+
+    @ViewBuilder
+    private func lateralShelfHeader(layout: RelationLayoutResult) -> some View {
+        let lateral = layout.placed.filter { $0.item.side == .lateral }
+        if !lateral.isEmpty {
+            let topY = (lateral.map(\.rect.minY).min() ?? 0) - 58
+            let x = lateral.map(\.rect.midX).reduce(0, +) / CGFloat(lateral.count)
+            let background: Color = colorScheme == .dark
+                ? Color(red: 0.15, green: 0.145, blue: 0.14)
+                : Color(red: 0.94, green: 0.925, blue: 0.90)
+
+            HStack(spacing: 8) {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.18))
+                    .frame(height: 1)
+                Text("跨\(store.vocabulary.projectNoun)共用证据 · 冲突 · 参考")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(background, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+                    }
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.18))
+                    .frame(height: 1)
+            }
+            .frame(width: 300)
+            .position(x: x, y: topY)
+            .zIndex(3)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func edgePills(layout: RelationLayoutResult) -> some View {
+        let placedByID = Dictionary(uniqueKeysWithValues: layout.placed.map { ($0.id, $0) })
+        return ForEach(layout.edges.filter { shouldShowPill(for: $0.edge) }) { routed in
+            let accent = pillAccent(for: routed.edge)
+            let pillY = edgePillY(for: routed, placedByID: placedByID)
+
+            HStack(spacing: 4) {
+                Image(systemName: routed.edge.kind.systemImage)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text(pillText(for: routed.edge))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .frame(maxWidth: 144, alignment: .leading)
+            .background(edgePillBackground, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(accent.opacity(0.55), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.10), radius: 4, y: 1.5)
+            .position(x: routed.labelPoint.x, y: pillY)
+            .zIndex(4)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func edgePillY(
+        for routed: RoutedRelationEdge,
+        placedByID: [UUID: PlacedRelationItem]
+    ) -> CGFloat {
+        let source = placedByID[routed.edge.sourceID]
+        let target = placedByID[routed.edge.targetID]
+
+        let lateralPlaced: PlacedRelationItem? = {
+            if let source, source.item.side == .lateral { return source }
+            if let target, target.item.side == .lateral { return target }
+            return nil
+        }()
+        if let lateralPlaced {
+            return lateralPlaced.rect.minY - 26
+        }
+
+        if let source, let target,
+           abs(source.rect.midX - target.rect.midX) > abs(source.rect.midY - target.rect.midY) {
+            return routed.labelPoint.y - 15
+        }
+
+        return routed.labelPoint.y - 12
+    }
+
+    private var edgePillBackground: Color {
+        colorScheme == .dark
+            ? Color(red: 0.16, green: 0.155, blue: 0.15)
+            : Color.white.opacity(0.96)
+    }
+
+    private func shouldShowPill(for edge: RelationEdge) -> Bool {
+        !edge.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || edge.linkCount > 1
+    }
+
+    private func pillText(for edge: RelationEdge) -> String {
+        if isCaseMode && edge.linkCount > 1 {
+            return "\(edge.linkCount) 处交集"
+        }
+        let note = edge.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            return note
+        }
+        return "\(edge.linkCount) 处交集"
+    }
+
+    private func pillAccent(for edge: RelationEdge) -> Color {
+        switch edge.kind {
+        case .dependency:
+            return .secondary
+        case .sharedEvidence:
+            return .teal
+        case .conflict:
+            return .red
+        case .reference:
+            return colorScheme == .dark
+                ? Color(red: 0.64, green: 0.66, blue: 1.0)
+                : .indigo
+        }
+    }
+
+    // MARK: - Card Actions
+
+    private func select(_ item: RelationItem) {
+        highlightedItemID = item.id
+        if !isCaseMode {
+            store.selectedNodeID = item.id
+        }
+    }
+
+    private func recenter(_ item: RelationItem) {
+        if isCaseMode {
+            store.focusInRelationGraph(.project(item.id))
+        } else {
+            store.focusInRelationGraph(.node(item.id))
+        }
+    }
+
+    private func showNode(_ item: RelationItem) {
+        guard !isCaseMode else { return }
+        store.selectedNodeID = item.id
+    }
+
+    private func switchToCase(_ item: RelationItem) {
+        if isCaseMode {
+            store.focusInRelationGraph(.project(item.id))
+        } else if let node = store.node(with: item.id) {
+            store.focusInRelationGraph(.project(node.projectID))
+        }
+    }
+
+    // MARK: - Empty & Isolated States
+
+    private var emptyGraphState: some View {
+        ContentUnavailableView {
+            Label("没有可显示的关系", systemImage: "network")
+        } description: {
+            Text("选择一个节点或\(store.vocabulary.projectNoun)，或调整关系类型与归档筛选。")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WarmCanvasBackground())
+    }
+
+    private var isolatedOverlay: some View {
+        VStack(spacing: 5) {
+            Label("当前焦点暂无更多关联", systemImage: "circle.dashed")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text("可尝试打开穿透归档、切换\(store.vocabulary.projectNoun)视角或全盘\(store.vocabulary.projectNoun)范围。")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Relation Card
+
+private struct RelationCardView: View {
+    let placed: PlacedRelationItem
+    let isCaseMode: Bool
+    let isHighlighted: Bool
+    let lod: RelationLOD
+    let projectNoun: String
+    let primaryLinkKind: LinkKind?
+    let onSelect: () -> Void
+    let onRecenter: () -> Void
+    let onShowNode: () -> Void
+    let onSwitchCase: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private var item: RelationItem { placed.item }
+    private var isCenter: Bool { item.hop == 0 }
+    private var accent: Color { item.color.color }
+
+    private var archivedTint: Color {
+        colorScheme == .dark
+            ? Color.orange.opacity(0.95)
+            : Color(red: 0.62, green: 0.40, blue: 0.12)
+    }
+
+    var body: some View {
+        Group {
+            switch lod {
+            case .detail:
+                detailBody
+            case .compact:
+                compactBody
+            case .overview:
+                overviewBody
+            }
+        }
+        .frame(width: placed.rect.width, height: placed.rect.height, alignment: .topLeading)
+        .background(cardSurface)
+        .overlay(cardBorder)
+        .shadow(
+            color: isCenter
+                ? accent.opacity(0.28)
+                : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.10),
+            radius: isCenter ? 16 : 8,
+            y: isCenter ? 4 : 3
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture(count: 2) {
+            onRecenter()
+        }
+        .onTapGesture {
+            onSelect()
+        }
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .contextMenu {
+            Button {
+                onRecenter()
+            } label: {
+                Label("设为图谱中心", systemImage: "scope")
+            }
+
+            if !isCaseMode {
+                Button {
+                    onShowNode()
+                } label: {
+                    Label("查看节点详情", systemImage: "sidebar.right")
+                }
+            }
+
+            Button {
+                onSwitchCase()
+            } label: {
+                Label("切到\(projectNoun)级图谱", systemImage: "briefcase")
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if isHovered && lod == .detail {
+                Button(action: onRecenter) {
+                    Label("设为中心", systemImage: "scope")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.thinMaterial, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 0.75)
+                        }
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+                .help("设为中心")
+            }
+        }
+    }
+
+    private var compactBody: some View {
+        HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(accent)
+                .frame(width: 4)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    if isCenter {
+                        Text("焦点")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(accent, in: Capsule())
+                    }
+
+                    Spacer(minLength: 0)
+
+                    if item.isArchived {
+                        indicator(systemImage: "archivebox.fill", color: archivedTint)
+                    }
+                    if item.isOverdue {
+                        indicator(systemImage: "exclamationmark.circle.fill", color: .red)
+                    }
+                }
+
+                Text(item.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+
+                HStack(spacing: 4) {
+                    if let kind = primaryLinkKind {
+                        compactKindBadge(kind)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private var overviewBody: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                if isCenter {
+                    Text("焦点")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(accent, in: Capsule())
+                }
+
+                Spacer(minLength: 0)
+
+                if item.isArchived {
+                    indicator(systemImage: "archivebox.fill", color: archivedTint)
+                }
+                if item.isOverdue {
+                    indicator(systemImage: "exclamationmark.circle.fill", color: .red)
+                }
+            }
+
+            Text(item.title)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var detailBody: some View {
+        VStack(alignment: .leading, spacing: isCenter ? 5 : 4) {
+            headerRow
+
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(item.title)
+                    .font(.system(size: isCenter ? 13 : 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(isCenter ? 2 : 1)
+                    .truncationMode(.tail)
+
+                if isCenter {
+                    Text("焦点")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(accent, in: Capsule())
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 5) {
+                if isCaseMode {
+                    nodeCountBadge
+                } else if let status = item.status {
+                    statusBadge(status)
+                }
+
+                if item.isArchived {
+                    archivedBadge
+                }
+
+                if item.isOverdue {
+                    overdueBadge
+                }
+
+                if item.attachmentCount > 0 {
+                    documentBadge
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, isCenter ? 12 : 10)
+        .padding(.vertical, isCenter ? 10 : 8)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(accent)
+                .frame(width: 6, height: 6)
+
+            Text(isCaseMode ? (item.caseNumber ?? item.caseName) : item.caseName)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 3)
+
+            if !item.isArchived {
+                Text(item.yearLabel)
+                    .font(.system(size: 9, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private var archivedBadge: some View {
+        Text("已归档 · \(item.yearLabel)")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundStyle(archivedTint)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(archivedTint.opacity(0.14), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(archivedTint.opacity(0.28), lineWidth: 0.75)
+            }
+    }
+
+    private var overdueBadge: some View {
+        Text("逾期")
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(.red)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Color.red.opacity(0.12), in: Capsule())
+    }
+
+    private var documentBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "paperclip")
+                .font(.system(size: 8, weight: .semibold))
+            Text("\(item.attachmentCount)")
+                .font(.system(size: 9, weight: .semibold))
+                .monospacedDigit()
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(Color.secondary.opacity(0.11), in: Capsule())
+    }
+
+    private func indicator(systemImage: String, color: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(color)
+    }
+
+    private func compactKindBadge(_ kind: LinkKind) -> some View {
+        let color = kindAccent(kind)
+        return HStack(spacing: 3) {
+            Image(systemName: kind.systemImage)
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(kind.label)
+                .font(.system(size: 9.5, weight: .medium))
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(color.opacity(0.10), in: Capsule())
+    }
+
+    private func kindAccent(_ kind: LinkKind) -> Color {
+        switch kind {
+        case .dependency:
+            return .secondary
+        case .sharedEvidence:
+            return .teal
+        case .conflict:
+            return .red
+        case .reference:
+            return colorScheme == .dark
+                ? Color(red: 0.64, green: 0.66, blue: 1.0)
+                : .indigo
+        }
+    }
+
+    private var nodeCountBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "square.stack.3d.up.fill")
+                .font(.system(size: 8.5))
+            Text("\(item.nodeCount) 个节点")
+                .font(.system(size: 9.5, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(Color.secondary.opacity(0.10), in: Capsule())
+    }
+
+    private func statusBadge(_ status: NodeStatus) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: status.systemImage)
+                .font(.system(size: 8.5))
+            Text(status.label)
+                .font(.system(size: 9.5, weight: .semibold))
+        }
+        .foregroundStyle(status.color)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(status.color.opacity(0.12), in: Capsule())
+    }
+
+    @ViewBuilder
+    private var cardSurface: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        switch lod {
+        case .overview:
+            shape
+                .fill(.regularMaterial)
+                .overlay {
+                    shape.fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.10))
+                }
+        case .compact:
+            if colorScheme == .dark {
+                shape
+                    .fill(.regularMaterial)
+                    .overlay {
+                        shape.fill(Color.white.opacity(0.04))
+                    }
+            } else {
+                shape.fill(Color.white.opacity(0.92))
+            }
+        case .detail:
+            if colorScheme == .dark {
+                shape
+                    .fill(.regularMaterial)
+                    .overlay {
+                        shape.fill(Color.white.opacity(0.035))
+                    }
+            } else {
+                shape.fill(Color.white.opacity(0.88))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cardBorder: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        switch lod {
+        case .overview:
+            shape.strokeBorder(accent.opacity(0.95), lineWidth: isCenter ? 3 : 2.5)
+        case .compact:
+            if isCenter {
+                shape.strokeBorder(accent.opacity(0.90), lineWidth: 2)
+            } else if item.isArchived {
+                shape.strokeBorder(
+                    archivedTint.opacity(0.55),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
+                )
+            } else if isHighlighted {
+                shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
+            } else {
+                shape.strokeBorder(
+                    Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08),
+                    lineWidth: 1
+                )
+            }
+        case .detail:
+            if isCenter {
+                shape.strokeBorder(accent.opacity(0.95), lineWidth: 2)
+            } else if item.isArchived {
+                shape.strokeBorder(
+                    archivedTint.opacity(0.55),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
+                )
+            } else if isHighlighted {
+                shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
+            } else {
+                shape.strokeBorder(
+                    Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08),
+                    lineWidth: 1
+                )
+            }
+        }
+    }
+}

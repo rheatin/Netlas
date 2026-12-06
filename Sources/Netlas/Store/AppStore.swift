@@ -1,0 +1,1038 @@
+import Foundation
+import SwiftUI
+import AppKit
+
+/// 应用状态中心：持有全部数据，是视图的单一事实源。
+/// 视图只通过这里读写数据；持久化走 DataStore 协议。
+@MainActor
+final class AppStore: ObservableObject {
+    @Published private(set) var data: AppData
+    @Published var selectedNodeID: UUID?
+    @Published var selectedProjectID: UUID?
+    /// 待确认删除的节点 id（由菜单/右键菜单发起，ContentView 弹确认框）。
+    @Published var pendingDeleteNodeID: UUID?
+    /// 待确认载入律师示例数据（由菜单发起，ContentView 弹确认框）。
+    @Published var pendingResetToSeed: Bool = false
+    /// 是否显示已归档案件/项目。
+    @Published var showArchivedProjects: Bool = false
+    /// 正在编辑的案件/项目 id（供项目编辑 sheet 使用）。
+    @Published var editingProjectID: UUID?
+    /// 当前在侧栏聚焦的单个案件 id；nil 表示查看「全部在办案件」。
+    @Published var focusedProjectID: UUID?
+    /// 关系图谱当前聚焦的节点或案件；nil 时由 RelationGraphView 自动解析。
+    @Published var relationFocus: RelationFocus?
+    /// 是否显示全局快速定位浮层（⌘K）。
+    @Published var showQuickJump: Bool = false
+    /// 是否显示行业模板 / 备份 / 更新设置。
+    @Published var showWorkspaceSettings: Bool = false
+    /// 设置面板初始标签：0 行业模板 / 1 备份 / 2 更新。
+    @Published var workspaceSettingsTab: Int = 0
+    /// 待确认载入当前行业示范数据。
+    @Published var pendingDemoReset: Bool = false
+    /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
+    @Published var requestedView: AppView?
+    /// 撤销 / 重做快照（AppData 为纯值类型，最多保留 40 步）。
+    @Published private(set) var undoStack: [AppData] = []
+    @Published private(set) var redoStack: [AppData] = []
+
+    /// 数据文件损坏时回退到种子数据，置位供界面/报告说明。
+    @Published private(set) var didFallbackToSeed = false
+    @Published private(set) var lastError: String?
+    /// 未来版本数据或损坏文件回退时开启只读保护，绝不覆盖磁盘原文件。
+    @Published private(set) var isWriteProtectedForSafety: Bool = false
+    @Published private(set) var safetyBannerMessage: String? = nil
+    @Published private(set) var lastBackupURL: URL? = nil
+
+    private let store: DataStore
+    private let useSeedOnly: Bool
+    private let reminderScheduler = ReminderScheduler()
+    private var lastUndoCoalescingKey: String?
+    private var lastUndoTime: Date = .distantPast
+
+    init(store: DataStore = JSONFileStore(), useSeedOnly: Bool = false) {
+        self.store = store
+        self.useSeedOnly = useSeedOnly
+        if useSeedOnly {
+            self.data = AppData.seed()
+        } else {
+            do {
+                switch try store.loadDetailed() {
+                case .empty:
+                    self.data = AppData.seed()
+                case .loaded(let loaded):
+                    self.data = loaded
+                case .migrated(let loaded, _, let backupURL):
+                    self.data = loaded
+                    self.lastBackupURL = backupURL
+                    do {
+                        try store.save(loaded)
+                        self.lastError = nil
+                    } catch {
+                        self.lastError = "迁移后保存失败：\(error.localizedDescription)"
+                    }
+                case .newerSchema(let loaded, let fileVersion, let backupURL):
+                    self.data = loaded
+                    self.lastBackupURL = backupURL
+                    self.isWriteProtectedForSafety = true
+                    self.safetyBannerMessage = "当前数据由更新版本的 Netlas (v\(fileVersion)) 创建，已自动备份并开启只读保护，请先更新应用后再保存修改。"
+                }
+            } catch {
+                // 数据文件损坏：回退种子数据，不崩溃。
+                self.data = AppData.seed()
+                self.didFallbackToSeed = true
+                self.isWriteProtectedForSafety = true
+                self.lastBackupURL = store.quarantineCorruptFile()
+                self.lastError = "数据文件损坏，已回退到种子数据：\(error.localizedDescription)"
+                self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
+            }
+        }
+        reminderScheduler.requestAuthorizationIfNeeded()
+        reminderScheduler.sync(nodes: data.nodes, projects: data.projects)
+    }
+
+    // MARK: - 基础查询
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var vocabulary: DomainVocabulary { data.workspaceTemplate.vocabulary }
+
+    // MARK: - 撤销 / 重做
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(data)
+        trimUndoStacks()
+        data = previous
+        lastUndoCoalescingKey = nil
+        lastUndoTime = .distantPast
+        validateSelections()
+        save()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(data)
+        trimUndoStacks()
+        data = next
+        lastUndoCoalescingKey = nil
+        lastUndoTime = .distantPast
+        validateSelections()
+        save()
+    }
+
+    private func recordUndoSnapshot(coalescingKey: String? = nil) {
+        let now = Date()
+        if let coalescingKey,
+           coalescingKey == lastUndoCoalescingKey,
+           now.timeIntervalSince(lastUndoTime) < 1.2 {
+            lastUndoTime = now
+            return
+        }
+        undoStack.append(data)
+        trimUndoStacks()
+        redoStack.removeAll()
+        lastUndoCoalescingKey = coalescingKey
+        lastUndoTime = now
+    }
+
+    private func trimUndoStacks() {
+        if undoStack.count > 40 { undoStack.removeFirst(undoStack.count - 40) }
+        if redoStack.count > 40 { redoStack.removeFirst(redoStack.count - 40) }
+    }
+
+    private func validateSelections() {
+        if let selectedNodeID, node(with: selectedNodeID) == nil { self.selectedNodeID = nil }
+        if let selectedProjectID, project(with: selectedProjectID) == nil { self.selectedProjectID = nil }
+        if let focusedProjectID, project(with: focusedProjectID) == nil { self.focusedProjectID = nil }
+        if let editingProjectID, project(with: editingProjectID) == nil { self.editingProjectID = nil }
+        switch relationFocus {
+        case .some(.node(let id)) where node(with: id) == nil:
+            relationFocus = nil
+        case .some(.project(let id)) where project(with: id) == nil:
+            relationFocus = nil
+        default:
+            break
+        }
+    }
+
+    /// 当前可见项目（未归档项目；开启 `showArchivedProjects` 时包含全部项目）。
+    var activeProjects: [Project] {
+        showArchivedProjects ? data.projects : data.projects.filter { !$0.isArchived }
+    }
+
+    /// 属于当前可见项目的节点集合。
+    var visibleNodes: [Node] {
+        let visibleProjectIDs = Set(activeProjects.map(\.id))
+        return data.nodes.filter { visibleProjectIDs.contains($0.projectID) }
+    }
+
+    /// 侧栏聚焦筛选后的案件列表（未聚焦时为全部在办案件）。
+    var scopedProjects: [Project] {
+        if let fid = focusedProjectID, let focused = project(with: fid) {
+            return [focused]
+        }
+        return activeProjects
+    }
+
+    /// 侧栏聚焦筛选后的节点列表（供时间轴、列表与聚焦态提醒总览使用）。
+    var scopedNodes: [Node] {
+        let ids = Set(scopedProjects.map(\.id))
+        return data.nodes.filter { ids.contains($0.projectID) }
+    }
+
+    /// 将关系图谱聚焦到指定节点或案件，并请求切换到关系图谱视图。
+    func focusInRelationGraph(_ focus: RelationFocus) {
+        relationFocus = focus
+        if case .node(let id) = focus {
+            selectedNodeID = id
+        }
+        requestedView = .relation
+    }
+
+    /// 网络图专用作用域：单案聚焦时保留该案件全部节点以及与它有直接跨案连线的对端节点，
+    /// 确保查看单个案件时跨案交集关系依然完整可见。
+    func networkScope() -> (projects: [Project], nodes: [Node]) {
+        guard let fid = focusedProjectID, let focused = project(with: fid) else {
+            return (activeProjects, visibleNodes)
+        }
+        let ownNodes = data.nodes.filter { $0.projectID == fid }
+        let ownIDs = Set(ownNodes.map(\.id))
+        var partnerNodeIDs: Set<UUID> = []
+        for link in data.links {
+            if ownIDs.contains(link.sourceNodeID) && !ownIDs.contains(link.targetNodeID) {
+                partnerNodeIDs.insert(link.targetNodeID)
+            } else if ownIDs.contains(link.targetNodeID) && !ownIDs.contains(link.sourceNodeID) {
+                partnerNodeIDs.insert(link.sourceNodeID)
+            }
+        }
+        let partnerNodes = data.nodes.filter { partnerNodeIDs.contains($0.id) }
+        let allNodes = ownNodes + partnerNodes
+        let partnerProjectIDs = Set(partnerNodes.map(\.projectID))
+        let partnerProjects = data.projects.filter { $0.id != fid && partnerProjectIDs.contains($0.id) }
+        return ([focused] + partnerProjects, allNodes)
+    }
+
+    func project(with id: UUID) -> Project? {
+        data.projects.first { $0.id == id }
+    }
+
+    func node(with id: UUID) -> Node? {
+        data.nodes.first { $0.id == id }
+    }
+
+    func nodes(in projectID: UUID) -> [Node] {
+        data.nodes.filter { $0.projectID == projectID }
+            .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
+    }
+
+    func children(of nodeID: UUID) -> [Node] {
+        data.nodes.filter { $0.parentID == nodeID }
+            .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
+    }
+
+    // MARK: - 关联查询（以 data.links 为单一事实源）
+
+    func links(from nodeID: UUID) -> [NodeLink] {
+        data.links.filter { $0.sourceNodeID == nodeID }
+    }
+
+    func links(to nodeID: UUID) -> [NodeLink] {
+        data.links.filter { $0.targetNodeID == nodeID }
+    }
+
+    func links(involving nodeID: UUID) -> [NodeLink] {
+        data.links.filter { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+    }
+
+    /// 该节点所有先决依赖的上游源节点 id 列表。
+    func dependencySourceIDs(of nodeID: UUID) -> [UUID] {
+        data.links
+            .filter { $0.targetNodeID == nodeID && $0.kind == .dependency }
+            .map(\.sourceNodeID)
+    }
+
+    /// 依赖于该节点的下游节点（反向先决依赖，Inspector「被依赖」区用）。
+    func dependents(of nodeID: UUID) -> [Node] {
+        let targetIDs = Set(
+            data.links
+                .filter { $0.sourceNodeID == nodeID && $0.kind == .dependency }
+                .map(\.targetNodeID)
+        )
+        return data.nodes.filter { targetIDs.contains($0.id) }
+    }
+
+    /// 是否允许建立从 `sourceID` 到 `targetID`、类型为 `kind` 的关联：
+    /// 禁止自连、禁止完全重复 `(source, target, kind)`；仅当 `kind.enforcesAcyclic` 时校验无环。
+    func canLink(from sourceID: UUID, to targetID: UUID, kind: LinkKind) -> Bool {
+        guard sourceID != targetID else { return false }
+        let duplicate = data.links.contains {
+            $0.sourceNodeID == sourceID && $0.targetNodeID == targetID && $0.kind == kind
+        }
+        guard !duplicate else { return false }
+        guard kind.enforcesAcyclic else { return true }
+
+        return !wouldCreateDependencyCycle(from: sourceID, to: targetID, ignoringLinkID: nil)
+    }
+
+    /// 兼容辅助：`nodeID` 是否可先决依赖于 `sourceID`（即建立 `sourceID -> nodeID` 的 `.dependency` 连线）。
+    func canDepend(nodeID: UUID, on sourceID: UUID) -> Bool {
+        canLink(from: sourceID, to: nodeID, kind: .dependency)
+    }
+
+    private func wouldCreateDependencyCycle(from sourceID: UUID, to targetID: UUID, ignoringLinkID: UUID?) -> Bool {
+        // 若从 targetID 沿现有 .dependency 有向边能到达 sourceID，则新增 sourceID -> targetID 会成环。
+        var visited: Set<UUID> = []
+        var stack = [targetID]
+        while let current = stack.popLast() {
+            if current == sourceID { return true }
+            guard visited.insert(current).inserted else { continue }
+            let nextIDs = data.links
+                .filter { $0.id != ignoringLinkID && $0.kind == .dependency && $0.sourceNodeID == current }
+                .map(\.targetNodeID)
+            stack.append(contentsOf: nextIDs)
+        }
+        return false
+    }
+
+    /// 与选中节点相关的节点集合（全部连线传递闭包 + 父子关系），用于选中时变暗无关节点/连线。
+    /// nil 表示无选中。
+    func relatedNodeIDs(for selectedID: UUID?) -> Set<UUID>? {
+        guard let selectedID else { return nil }
+        var related: Set<UUID> = [selectedID]
+        var stack = [selectedID]
+        while let current = stack.popLast() {
+            guard let node = node(with: current) else { continue }
+            var neighbors: [UUID] = []
+            for link in links(involving: current) {
+                neighbors.append(link.sourceNodeID == current ? link.targetNodeID : link.sourceNodeID)
+            }
+            if let parent = node.parentID { neighbors.append(parent) }
+            neighbors += children(of: current).map(\.id)
+            for n in neighbors where related.insert(n).inserted {
+                stack.append(n)
+            }
+        }
+        return related
+    }
+
+    // MARK: - 风险收件箱 / 待办查询（纯计算，可注入 now 便于测试）
+
+    var unresolvedAlerts: [TriggeredAlert] {
+        data.triggeredAlerts
+            .filter { !$0.isResolved }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func overdueNodes(now: Date = Date()) -> [Node] {
+        visibleNodes
+            .filter { $0.isOverdue(relativeTo: now) }
+            .sorted { ($0.end, $0.title) < ($1.end, $1.title) }
+    }
+
+    func upcomingDeadlines(withinDays: Int, fromOffsetDays: Int = 0, now: Date = Date()) -> [Node] {
+        visibleNodes
+            .filter { node in
+                guard !node.status.isTerminal, !node.isOverdue(relativeTo: now) else { return false }
+                let diff = node.daysUntilDeadline(relativeTo: now)
+                return diff >= fromOffsetDays && diff <= withinDays
+            }
+            .sorted { lhs, rhs in
+                if lhs.end != rhs.end { return lhs.end < rhs.end }
+                if lhs.deadlineKind != rhs.deadlineKind { return lhs.deadlineKind == .statutory }
+                return lhs.title < rhs.title
+            }
+    }
+
+    func dueReminders(
+        withinDays: Int,
+        now: Date = Date()
+    ) -> [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)] {
+        let cal = Calendar.current
+        let startToday = cal.startOfDay(for: now)
+        let windowEnd = cal.date(byAdding: .day, value: withinDays + 1, to: startToday) ?? now
+        var results: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)] = []
+
+        for node in visibleNodes where !node.status.isTerminal {
+            let proj = project(with: node.projectID)
+            for rule in node.reminders where !rule.isDismissed {
+                let triggerDate = rule.triggerDate(for: node, calendar: cal)
+                if triggerDate < windowEnd {
+                    results.append((node: node, project: proj, rule: rule, triggerDate: triggerDate))
+                }
+            }
+        }
+        return results.sorted { $0.triggerDate < $1.triggerDate }
+    }
+
+    var waitingNodes: [Node] {
+        visibleNodes
+            .filter { $0.status == .waiting }
+            .sorted { ($0.end, $0.title) < ($1.end, $1.title) }
+    }
+
+    /// 紧急角标数：逾期节点 + 未处理的跨案联动提醒 + 今日及已到期未关闭的节点提醒。
+    func urgentBadgeCount(now: Date = Date()) -> Int {
+        overdueNodes(now: now).count
+            + unresolvedAlerts.count
+            + dueReminders(withinDays: 0, now: now).count
+    }
+
+    // MARK: - 持久化与演示数据重置
+
+    func save() {
+        reminderScheduler.sync(nodes: data.nodes, projects: data.projects)
+        guard !useSeedOnly else { return }
+        guard !isWriteProtectedForSafety else { return }
+        do {
+            try store.save(data)
+            lastError = nil
+        } catch {
+            lastError = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    func unlockSafetyWriteProtection() {
+        isWriteProtectedForSafety = false
+        safetyBannerMessage = nil
+        didFallbackToSeed = false
+    }
+
+    func openBackupsFolder() {
+        guard let url = store.backupDirectoryURL() else { return }
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+    }
+
+    func loadLegalSeed() {
+        recordUndoSnapshot()
+        unlockSafetyWriteProtection()
+        data = AppData.seed()
+        selectedNodeID = nil
+        selectedProjectID = nil
+        focusedProjectID = nil
+        relationFocus = nil
+        editingProjectID = nil
+        pendingDeleteNodeID = nil
+        didFallbackToSeed = false
+        save()
+    }
+
+    func loadSeed() {
+        loadLegalSeed()
+    }
+
+    // MARK: - 行业模板与流程蓝图
+
+    func setWorkspaceTemplate(_ template: WorkspaceTemplate) {
+        guard data.workspaceTemplate != template else { return }
+        recordUndoSnapshot()
+        data.workspaceTemplate = template
+        save()
+    }
+
+    func applyWorkspaceTemplate(_ template: WorkspaceTemplate) {
+        setWorkspaceTemplate(template)
+    }
+
+    @discardableResult
+    func createProjectWithBlueprint(
+        name: String,
+        color: ProjectColor,
+        caseNumber: String? = nil,
+        clientName: String? = nil,
+        court: String? = nil,
+        blueprintID: String? = nil
+    ) -> Project {
+        recordUndoSnapshot()
+        let project = Project(
+            name: name,
+            color: color,
+            caseNumber: caseNumber,
+            clientName: clientName,
+            court: court,
+            isArchived: false
+        )
+        data.projects.append(project)
+
+        if let blueprintID,
+           let blueprint = vocabulary.workflowBlueprints.first(where: { $0.id == blueprintID }) {
+            let built = buildBlueprint(project: project, blueprint: blueprint)
+            data.nodes.append(contentsOf: built.nodes)
+            data.links.append(contentsOf: built.links)
+        }
+
+        selectedProjectID = project.id
+        save()
+        return project
+    }
+
+    func loadDemoDataForCurrentTemplate() {
+        recordUndoSnapshot()
+        unlockSafetyWriteProtection()
+        let template = data.workspaceTemplate
+        if template == .legal {
+            data = AppData.seed()
+        } else {
+            let project = Project(
+                name: "\(template.title)示范项目",
+                color: template == .engineering ? .teal : (template == .consulting ? .orange : .blue),
+                caseNumber: template == .engineering ? "R26.12" : "DEMO-2026-001",
+                clientName: template == .consulting ? "示范甲方单位" : "示范业务方",
+                court: template == .consulting ? "示范监理单位" : "示范协作团队",
+                isArchived: false
+            )
+            var nodes: [Node] = []
+            var links: [NodeLink] = []
+            if let blueprint = template.vocabulary.workflowBlueprints.first {
+                let built = buildBlueprint(project: project, blueprint: blueprint)
+                nodes = built.nodes
+                links = built.links
+            }
+            data = AppData(
+                schemaVersion: AppData.currentSchemaVersion,
+                projects: [project],
+                nodes: nodes,
+                links: links,
+                triggeredAlerts: [],
+                workspaceTemplate: template
+            )
+        }
+        selectedNodeID = nil
+        selectedProjectID = nil
+        focusedProjectID = nil
+        relationFocus = nil
+        editingProjectID = nil
+        pendingDeleteNodeID = nil
+        didFallbackToSeed = false
+        save()
+    }
+
+    func importBackup(_ imported: AppData) {
+        recordUndoSnapshot()
+        unlockSafetyWriteProtection()
+        data = imported
+        selectedNodeID = nil
+        selectedProjectID = nil
+        focusedProjectID = nil
+        relationFocus = nil
+        editingProjectID = nil
+        pendingDeleteNodeID = nil
+        didFallbackToSeed = false
+        save()
+    }
+
+    private func buildBlueprint(
+        project: Project,
+        blueprint: WorkflowBlueprint
+    ) -> (nodes: [Node], links: [NodeLink]) {
+        let calendar = Calendar.current
+        let base = calendar.startOfDay(for: Date())
+        var idsByKey: [String: UUID] = [:]
+
+        let nodes: [Node] = blueprint.nodes.map { blueprintNode in
+            let day = calendar.date(
+                byAdding: .day,
+                value: blueprintNode.startOffsetDays,
+                to: base
+            ) ?? base
+            let start = calendar.date(
+                bySettingHour: blueprintNode.startHour,
+                minute: blueprintNode.startMinute,
+                second: 0,
+                of: day
+            ) ?? day
+            let end = blueprintNode.durationDays > 0
+                ? (calendar.date(byAdding: .day, value: blueprintNode.durationDays, to: start) ?? start)
+                : start
+            let node = Node(
+                title: blueprintNode.title,
+                projectID: project.id,
+                kind: blueprintNode.kind,
+                status: blueprintNode.status,
+                start: start,
+                end: end,
+                includesTime: blueprintNode.includesTime,
+                deadlineKind: blueprintNode.deadlineKind,
+                parentID: blueprintNode.parentKey.flatMap { idsByKey[$0] },
+                scopeSummary: blueprintNode.scopeSummary,
+                reminders: blueprintNode.reminders.map {
+                    ReminderRule(
+                        daysBefore: $0.daysBefore,
+                        hour: $0.hour,
+                        minute: $0.minute,
+                        message: $0.message
+                    )
+                }
+            )
+            idsByKey[blueprintNode.key] = node.id
+            return node
+        }
+
+        let links: [NodeLink] = blueprint.links.compactMap { blueprintLink in
+            guard let sourceID = idsByKey[blueprintLink.sourceKey],
+                  let targetID = idsByKey[blueprintLink.targetKey] else { return nil }
+            return NodeLink(
+                sourceNodeID: sourceID,
+                targetNodeID: targetID,
+                kind: blueprintLink.kind,
+                note: blueprintLink.note,
+                notifyOnSourceDone: blueprintLink.notifyOnSourceDone
+            )
+        }
+        return (nodes, links)
+    }
+
+    // MARK: - 节点变更
+
+    func updateNode(_ node: Node) {
+        guard let index = data.nodes.firstIndex(where: { $0.id == node.id }) else { return }
+        recordUndoSnapshot(coalescingKey: "node-\(node.id.uuidString)")
+        let oldNode = data.nodes[index]
+        var fixed = node
+        if fixed.end < fixed.start { fixed.end = fixed.start }
+        data.nodes[index] = fixed
+
+        // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
+        if oldNode.status != .done && fixed.status == .done {
+            let triggerLinks = data.links.filter {
+                $0.sourceNodeID == fixed.id && $0.notifyOnSourceDone
+            }
+            for link in triggerLinks {
+                guard let target = self.node(with: link.targetNodeID),
+                      !target.status.isTerminal else { continue }
+                let alreadyExists = data.triggeredAlerts.contains {
+                    $0.linkID == link.id && !$0.isResolved
+                }
+                guard !alreadyExists else { continue }
+
+                let sourcePrefix = project(with: fixed.projectID).map { "\($0.name) · " } ?? ""
+                let notePart = link.note.isEmpty ? "" : "（\(link.note)）"
+                let message = "「\(sourcePrefix)\(fixed.title)」已完成，请推进「\(target.title)」\(notePart)"
+                data.triggeredAlerts.append(
+                    TriggeredAlert(
+                        linkID: link.id,
+                        sourceNodeID: fixed.id,
+                        targetNodeID: target.id,
+                        message: message,
+                        createdAt: Date(),
+                        isResolved: false
+                    )
+                )
+            }
+        }
+
+        save()
+    }
+
+    func setStatus(_ nodeID: UUID, _ status: NodeStatus) {
+        guard var node = node(with: nodeID) else { return }
+        node.status = status
+        updateNode(node)
+    }
+
+    /// 新建节点。若当前有选中节点，默认将其设为新节点的先决依赖（写入 data.links）。
+    @discardableResult
+    func addNode(title: String = "新节点", projectID: UUID? = nil) -> Node {
+        recordUndoSnapshot()
+        let pid = projectID
+            ?? focusedProjectID
+            ?? selectedProjectID
+            ?? activeProjects.first?.id
+            ?? data.projects.first?.id
+            ?? AppData.huashengProjectID
+        let today = Calendar.current.startOfDay(for: Date())
+        let node = Node(
+            title: title,
+            projectID: pid,
+            kind: .task,
+            status: .notStarted,
+            start: today,
+            end: today
+        )
+        data.nodes.append(node)
+        if let selected = selectedNodeID, self.node(with: selected) != nil {
+            data.links.append(
+                NodeLink(
+                    sourceNodeID: selected,
+                    targetNodeID: node.id,
+                    kind: .dependency,
+                    note: "",
+                    notifyOnSourceDone: false
+                )
+            )
+        }
+        selectedNodeID = node.id
+        save()
+        return node
+    }
+
+    func deleteNode(_ nodeID: UUID) {
+        recordUndoSnapshot()
+        data.nodes.removeAll { $0.id == nodeID }
+        for i in data.nodes.indices where data.nodes[i].parentID == nodeID {
+            data.nodes[i].parentID = nil
+        }
+        data.links.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+        data.triggeredAlerts.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+        if selectedNodeID == nodeID { selectedNodeID = nil }
+        if case .node(let focusedNodeID) = relationFocus, focusedNodeID == nodeID {
+            relationFocus = nil
+        }
+        save()
+    }
+
+    // MARK: - 文档与卷宗
+
+    /// 为节点添加原地引用文档。默认不移动原件；开启 moveIntoCaseFolder 且案件已绑定卷宗时移入
+    /// `<卷宗>/<节点标题>/`，再为移动后的文件创建 Bookmark。按解析后的真实路径去重。
+    func addAttachments(
+        to nodeID: UUID,
+        urls: [URL],
+        category: DocumentCategory = .other,
+        moveIntoCaseFolder: Bool = false
+    ) {
+        guard !urls.isEmpty else { return }
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        let project = project(with: data.nodes[nodeIndex].projectID)
+        let boundFolder = moveIntoCaseFolder
+            ? DocumentStoreService.resolveFolder(
+                path: project?.folderPath,
+                bookmarkData: project?.folderBookmarkData
+            )
+            : nil
+
+        var seenPaths = Set(data.nodes[nodeIndex].attachments.map { canonicalDocumentPath(for: $0) })
+        var didChange = false
+        var didRecordUndo = false
+
+        for sourceURL in urls {
+            var finalURL = sourceURL
+            if let boundFolder {
+                if let moved = try? DocumentStoreService.copyOrMoveIntoCaseFolder(
+                    sourceURL: sourceURL,
+                    caseFolderURL: boundFolder,
+                    nodeTitle: data.nodes[nodeIndex].title,
+                    move: true
+                ) {
+                    finalURL = moved
+                }
+            }
+
+            let attachment = DocumentStoreService.makeAttachment(from: finalURL, category: category)
+            let path = canonicalDocumentPath(for: attachment)
+            guard seenPaths.insert(path).inserted else { continue }
+            if !didRecordUndo {
+                recordUndoSnapshot()
+                didRecordUndo = true
+            }
+            data.nodes[nodeIndex].attachments.append(attachment)
+            didChange = true
+        }
+
+        if didChange { save() }
+    }
+
+    func updateAttachment(nodeID: UUID, attachment: DocumentAttachment) {
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
+              let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachment.id })
+        else { return }
+        recordUndoSnapshot(coalescingKey: "attachment-\(attachment.id.uuidString)")
+        data.nodes[nodeIndex].attachments[attachmentIndex] = attachment
+        save()
+    }
+
+    func deleteAttachment(nodeID: UUID, attachmentID: UUID) {
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        guard data.nodes[nodeIndex].attachments.contains(where: { $0.id == attachmentID }) else { return }
+        recordUndoSnapshot()
+        data.nodes[nodeIndex].attachments.removeAll { $0.id == attachmentID }
+        save()
+    }
+
+    func relocateAttachment(nodeID: UUID, attachmentID: UUID, newURL: URL) {
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
+              let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachmentID })
+        else { return }
+        recordUndoSnapshot()
+        let old = data.nodes[nodeIndex].attachments[attachmentIndex]
+        var replacement = DocumentStoreService.makeAttachment(
+            from: newURL,
+            category: old.category,
+            note: old.note
+        )
+        replacement.id = old.id
+        replacement.displayName = old.displayName
+        replacement.addedAt = old.addedAt
+        data.nodes[nodeIndex].attachments[attachmentIndex] = replacement
+        save()
+    }
+
+    /// 解析文档；若 Bookmark 过期则自动持久化刷新后的书签与最新路径。
+    @discardableResult
+    func refreshStaleBookmarkIfNeeded(nodeID: UUID, attachmentID: UUID) -> URL? {
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
+              let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachmentID })
+        else { return nil }
+
+        let attachment = data.nodes[nodeIndex].attachments[attachmentIndex]
+        switch DocumentStoreService.resolve(attachment) {
+        case .available(let url):
+            return url
+        case .stale(let url, let refreshedBookmark):
+            recordUndoSnapshot()
+            data.nodes[nodeIndex].attachments[attachmentIndex].lastKnownPath = url.path
+            if let refreshedBookmark {
+                data.nodes[nodeIndex].attachments[attachmentIndex].bookmarkData = refreshedBookmark
+            }
+            save()
+            return url
+        case .missing:
+            return nil
+        }
+    }
+
+    // MARK: - 案件/项目变更
+
+    @discardableResult
+    func addProject(
+        name: String,
+        color: ProjectColor,
+        caseNumber: String? = nil,
+        clientName: String? = nil,
+        court: String? = nil
+    ) -> Project {
+        recordUndoSnapshot()
+        let project = Project(
+            id: UUID(),
+            name: name,
+            color: color,
+            caseNumber: caseNumber,
+            clientName: clientName,
+            court: court,
+            isArchived: false
+        )
+        data.projects.append(project)
+        selectedProjectID = project.id
+        save()
+        return project
+    }
+
+    func updateProject(_ project: Project) {
+        guard let index = data.projects.firstIndex(where: { $0.id == project.id }) else { return }
+        recordUndoSnapshot(coalescingKey: "project-\(project.id.uuidString)")
+        data.projects[index] = project
+        save()
+    }
+
+    func setProjectFolder(projectID: UUID, folderURL: URL?) {
+        guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        recordUndoSnapshot()
+        if let folderURL {
+            let bookmark = DocumentStoreService.makeFolderBookmark(for: folderURL)
+            data.projects[index].folderPath = bookmark.path
+            data.projects[index].folderBookmarkData = bookmark.bookmarkData
+        } else {
+            data.projects[index].folderPath = nil
+            data.projects[index].folderBookmarkData = nil
+        }
+        save()
+    }
+
+    func toggleArchiveProject(_ projectID: UUID) {
+        guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        recordUndoSnapshot()
+        data.projects[index].isArchived.toggle()
+        save()
+    }
+
+    func deleteProject(_ projectID: UUID) {
+        recordUndoSnapshot()
+        let removedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
+        data.nodes.removeAll { $0.projectID == projectID }
+        for i in data.nodes.indices {
+            if let parentID = data.nodes[i].parentID, removedNodeIDs.contains(parentID) {
+                data.nodes[i].parentID = nil
+            }
+        }
+        data.links.removeAll {
+            removedNodeIDs.contains($0.sourceNodeID) || removedNodeIDs.contains($0.targetNodeID)
+        }
+        let remainingLinkIDs = Set(data.links.map(\.id))
+        data.triggeredAlerts.removeAll {
+            removedNodeIDs.contains($0.sourceNodeID)
+                || removedNodeIDs.contains($0.targetNodeID)
+                || !remainingLinkIDs.contains($0.linkID)
+        }
+        data.projects.removeAll { $0.id == projectID }
+        if selectedProjectID == projectID { selectedProjectID = nil }
+        if focusedProjectID == projectID { focusedProjectID = nil }
+        if let selectedNodeID, removedNodeIDs.contains(selectedNodeID) {
+            self.selectedNodeID = nil
+        }
+        switch relationFocus {
+        case .some(.node(let nodeID)) where removedNodeIDs.contains(nodeID):
+            relationFocus = nil
+        case .some(.project(let focusedProjectID)) where focusedProjectID == projectID:
+            relationFocus = nil
+        default:
+            break
+        }
+        if editingProjectID == projectID { editingProjectID = nil }
+        save()
+    }
+
+    // MARK: - 关联连线与联动提醒变更
+
+    @discardableResult
+    func addLink(
+        sourceID: UUID,
+        targetID: UUID,
+        kind: LinkKind,
+        note: String = "",
+        notifyOnSourceDone: Bool = false
+    ) -> NodeLink? {
+        guard canLink(from: sourceID, to: targetID, kind: kind) else { return nil }
+        recordUndoSnapshot()
+        let link = NodeLink(
+            sourceNodeID: sourceID,
+            targetNodeID: targetID,
+            kind: kind,
+            note: note,
+            notifyOnSourceDone: notifyOnSourceDone
+        )
+        data.links.append(link)
+        save()
+        return link
+    }
+
+    func updateLink(_ link: NodeLink) {
+        guard let index = data.links.firstIndex(where: { $0.id == link.id }) else { return }
+        guard link.sourceNodeID != link.targetNodeID else { return }
+        let duplicate = data.links.contains {
+            $0.id != link.id
+                && $0.sourceNodeID == link.sourceNodeID
+                && $0.targetNodeID == link.targetNodeID
+                && $0.kind == link.kind
+        }
+        guard !duplicate else { return }
+        if link.kind.enforcesAcyclic,
+           wouldCreateDependencyCycle(from: link.sourceNodeID, to: link.targetNodeID, ignoringLinkID: link.id) {
+            return
+        }
+        recordUndoSnapshot(coalescingKey: "link-\(link.id.uuidString)")
+        data.links[index] = link
+        save()
+    }
+
+    func deleteLink(_ linkID: UUID) {
+        recordUndoSnapshot()
+        data.links.removeAll { $0.id == linkID }
+        data.triggeredAlerts.removeAll { $0.linkID == linkID }
+        save()
+    }
+
+    /// 快捷切换先决依赖（`nodeID` 依赖 `targetID`，对应边 `targetID -> nodeID`）。
+    func toggleDependency(nodeID: UUID, targetID: UUID) {
+        if let existing = data.links.first(where: {
+            $0.sourceNodeID == targetID && $0.targetNodeID == nodeID && $0.kind == .dependency
+        }) {
+            deleteLink(existing.id)
+        } else {
+            _ = addLink(sourceID: targetID, targetID: nodeID, kind: .dependency)
+        }
+    }
+
+    func resolveAlert(_ alertID: UUID) {
+        guard let index = data.triggeredAlerts.firstIndex(where: { $0.id == alertID }) else { return }
+        recordUndoSnapshot()
+        data.triggeredAlerts[index].isResolved = true
+        save()
+    }
+
+    // MARK: - 清单与提醒操作
+
+    func toggleChecklistItem(nodeID: UUID, itemID: UUID) {
+        guard var node = node(with: nodeID),
+              let itemIndex = node.checklist.firstIndex(where: { $0.id == itemID }) else { return }
+        node.checklist[itemIndex].isDone.toggle()
+        updateNode(node)
+    }
+
+    func addChecklistItem(nodeID: UUID, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var node = node(with: nodeID) else { return }
+        node.checklist.append(ChecklistItem(title: trimmed, isDone: false))
+        updateNode(node)
+    }
+
+    func deleteChecklistItem(nodeID: UUID, itemID: UUID) {
+        guard var node = node(with: nodeID) else { return }
+        node.checklist.removeAll { $0.id == itemID }
+        updateNode(node)
+    }
+
+    func applyReminderPreset(nodeID: UUID, preset: ReminderPreset) {
+        guard var node = node(with: nodeID) else { return }
+        let newRules = preset.makeRules()
+        for rule in newRules {
+            let exists = node.reminders.contains {
+                $0.daysBefore == rule.daysBefore
+                    && $0.hour == rule.hour
+                    && $0.minute == rule.minute
+                    && $0.message == rule.message
+            }
+            if !exists {
+                node.reminders.append(rule)
+            }
+        }
+        updateNode(node)
+    }
+
+    func applyReminderTemplate(nodeID: UUID, preset: TemplateReminderPreset) {
+        guard var node = node(with: nodeID) else { return }
+        for rule in preset.makeRules() {
+            let exists = node.reminders.contains {
+                $0.daysBefore == rule.daysBefore
+                    && $0.hour == rule.hour
+                    && $0.minute == rule.minute
+                    && $0.message == rule.message
+            }
+            if !exists {
+                node.reminders.append(rule)
+            }
+        }
+        updateNode(node)
+    }
+
+    func addReminder(nodeID: UUID, rule: ReminderRule) {
+        guard var node = node(with: nodeID) else { return }
+        node.reminders.append(rule)
+        updateNode(node)
+    }
+
+    func dismissReminder(nodeID: UUID, ruleID: UUID) {
+        guard var node = node(with: nodeID),
+              let ruleIndex = node.reminders.firstIndex(where: { $0.id == ruleID }) else { return }
+        node.reminders[ruleIndex].isDismissed = true
+        updateNode(node)
+    }
+
+    func deleteReminder(nodeID: UUID, ruleID: UUID) {
+        guard var node = node(with: nodeID) else { return }
+        node.reminders.removeAll { $0.id == ruleID }
+        updateNode(node)
+    }
+
+    // MARK: - Private helpers
+
+    private func canonicalDocumentPath(for attachment: DocumentAttachment) -> String {
+        let path: String
+        switch DocumentStoreService.resolve(attachment) {
+        case .available(let url), .stale(let url, _):
+            path = url.path
+        case .missing(let lastKnownPath):
+            path = lastKnownPath
+        }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+}

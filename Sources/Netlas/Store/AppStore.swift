@@ -55,41 +55,51 @@ final class AppStore: ObservableObject {
     private var acknowledgedAlarmKeys: Set<String> = []
     private var alarmTickerTask: Task<Void, Never>?
 
-    init(store: DataStore = JSONFileStore(), useSeedOnly: Bool = false) {
+    init(
+        store: DataStore = JSONFileStore(),
+        useSeedOnly: Bool = false,
+        initialDataOverride: AppData? = nil
+    ) {
         self.store = store
-        self.useSeedOnly = useSeedOnly
-        if useSeedOnly {
-            self.data = AppData.seed()
+        if let override = initialDataOverride {
+            // 内存态数据集（截图 / 压力测试）：永不写回磁盘 data.json。
+            self.useSeedOnly = true
+            self.data = override
         } else {
-            do {
-                switch try store.loadDetailed() {
-                case .empty:
-                    self.data = AppData.empty()
-                case .loaded(let loaded):
-                    self.data = loaded
-                case .migrated(let loaded, _, let backupURL):
-                    self.data = loaded
-                    self.lastBackupURL = backupURL
-                    do {
-                        try store.save(loaded)
-                        self.lastError = nil
-                    } catch {
-                        self.lastError = "迁移后保存失败：\(error.localizedDescription)"
-                    }
-                case .newerSchema(let loaded, let fileVersion, let backupURL):
-                    self.data = loaded
-                    self.lastBackupURL = backupURL
-                    self.isWriteProtectedForSafety = true
-                    self.safetyBannerMessage = "当前数据由更新版本的 Netlas (v\(fileVersion)) 创建，已自动备份并开启只读保护，请先更新应用后再保存修改。"
-                }
-            } catch {
-                // 数据文件损坏：回退种子数据，不崩溃。
+            self.useSeedOnly = useSeedOnly
+            if useSeedOnly {
                 self.data = AppData.seed()
-                self.didFallbackToSeed = true
-                self.isWriteProtectedForSafety = true
-                self.lastBackupURL = store.quarantineCorruptFile()
-                self.lastError = "数据文件损坏，已回退到种子数据：\(error.localizedDescription)"
-                self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
+            } else {
+                do {
+                    switch try store.loadDetailed() {
+                    case .empty:
+                        self.data = AppData.empty()
+                    case .loaded(let loaded):
+                        self.data = loaded
+                    case .migrated(let loaded, _, let backupURL):
+                        self.data = loaded
+                        self.lastBackupURL = backupURL
+                        do {
+                            try store.save(loaded)
+                            self.lastError = nil
+                        } catch {
+                            self.lastError = "迁移后保存失败：\(error.localizedDescription)"
+                        }
+                    case .newerSchema(let loaded, let fileVersion, let backupURL):
+                        self.data = loaded
+                        self.lastBackupURL = backupURL
+                        self.isWriteProtectedForSafety = true
+                        self.safetyBannerMessage = "当前数据由更新版本的 Netlas (v\(fileVersion)) 创建，已自动备份并开启只读保护，请先更新应用后再保存修改。"
+                    }
+                } catch {
+                    // 数据文件损坏：回退种子数据，不崩溃。
+                    self.data = AppData.seed()
+                    self.didFallbackToSeed = true
+                    self.isWriteProtectedForSafety = true
+                    self.lastBackupURL = store.quarantineCorruptFile()
+                    self.lastError = "数据文件损坏，已回退到种子数据：\(error.localizedDescription)"
+                    self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
+                }
             }
         }
         configureReminderScheduler()
@@ -415,6 +425,76 @@ final class AppStore: ObservableObject {
             + dueReminders(withinDays: 0, now: now).count
     }
 
+    /// 自动排期冲突检测：按截止日分桶后逐日两两比较，200+ 节点仍保持线性级开销。
+    func scheduleConflicts(calendar: Calendar = .current) -> [ScheduleConflict] {
+        let activeNodes = visibleNodes.filter { !$0.status.isTerminal }
+        var buckets: [Date: [Node]] = [:]
+        for node in activeNodes {
+            buckets[calendar.startOfDay(for: node.end), default: []].append(node)
+        }
+
+        var conflicts: [ScheduleConflict] = []
+        for (dayStart, nodesInDay) in buckets {
+            let ordered = nodesInDay.sorted { lhs, rhs in
+                if lhs.end != rhs.end { return lhs.end < rhs.end }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            guard ordered.count > 1 else { continue }
+
+            for firstIndex in 0..<(ordered.count - 1) {
+                for secondIndex in (firstIndex + 1)..<ordered.count {
+                    let first = ordered[firstIndex]
+                    let second = ordered[secondIndex]
+                    let gap = abs(second.end.timeIntervalSince(first.end))
+
+                    let severity: ConflictSeverity
+                    let reason: String
+                    if first.includesTime && second.includesTime && gap <= 7_200 {
+                        severity = .critical
+                        let gapMinutes = Int(round(gap / 60))
+                        reason = gapMinutes == 0
+                            ? "同一时刻两场定时日程冲突"
+                            : "同一天两场定时日程仅相隔 \(gapMinutes) 分钟"
+                    } else if first.projectID != second.projectID,
+                              (first.deadlineKind == .statutory || first.includesTime),
+                              (second.deadlineKind == .statutory || second.includesTime) {
+                        severity = .warning
+                        reason = (first.deadlineKind == .statutory && second.deadlineKind == .statutory)
+                            ? "跨项目同日两项硬死线撞期"
+                            : "跨项目同日重要日程与死线重叠"
+                    } else {
+                        continue
+                    }
+
+                    let firstID = min(first.id.uuidString, second.id.uuidString)
+                    let secondID = max(first.id.uuidString, second.id.uuidString)
+                    let hasExistingConflictLink = data.links.contains { link in
+                        guard link.kind == .conflict else { return false }
+                        return (link.sourceNodeID == first.id && link.targetNodeID == second.id)
+                            || (link.sourceNodeID == second.id && link.targetNodeID == first.id)
+                    }
+                    conflicts.append(
+                        ScheduleConflict(
+                            id: "\(firstID)-\(secondID)",
+                            nodeAID: first.id,
+                            nodeBID: second.id,
+                            severity: severity,
+                            conflictDate: first.includesTime ? first.end : dayStart,
+                            reason: reason,
+                            hasExistingConflictLink: hasExistingConflictLink
+                        )
+                    )
+                }
+            }
+        }
+
+        return conflicts.sorted { lhs, rhs in
+            if lhs.severity != rhs.severity { return lhs.severity < rhs.severity }
+            if lhs.conflictDate != rhs.conflictDate { return lhs.conflictDate < rhs.conflictDate }
+            return lhs.id < rhs.id
+        }
+    }
+
     // MARK: - 持久化与演示数据重置
 
     func save() {
@@ -627,6 +707,12 @@ final class AppStore: ObservableObject {
         let oldNode = data.nodes[index]
         var fixed = node
         if fixed.end < fixed.start { fixed.end = fixed.start }
+        if reminderScheduler.autoStatutorySafetyNet,
+           oldNode.deadlineKind != .statutory,
+           fixed.deadlineKind == .statutory,
+           fixed.reminders.isEmpty {
+            fixed.reminders = ReminderRule.statutorySafetyLadder()
+        }
         data.nodes[index] = fixed
 
         // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
@@ -1121,7 +1207,15 @@ final class AppStore: ObservableObject {
 
         for node in data.nodes where !node.status.isTerminal {
             guard let project = project(with: node.projectID) else { continue }
-            for rule in node.reminders where !rule.isDismissed && rule.urgency == .alarm {
+            for rule in node.reminders where !rule.isDismissed {
+                let effective = rule.effectiveUrgency(
+                    for: node,
+                    siblingRules: node.reminders,
+                    now: now,
+                    morningHour: morningHour,
+                    morningMinute: morningMinute
+                )
+                guard effective == .alarm else { continue }
                 let triggerDate = rule.triggerDate(
                     for: node,
                     morningHour: morningHour,
@@ -1130,6 +1224,13 @@ final class AppStore: ObservableObject {
                 guard triggerDate <= now, triggerDate >= windowStart else { continue }
                 let key = alarmKey(ruleID: rule.id, triggerDate: triggerDate)
                 guard !acknowledgedAlarmKeys.contains(key) else { continue }
+                let escalation = rule.escalationState(
+                    for: node,
+                    siblingRules: node.reminders,
+                    now: now,
+                    morningHour: morningHour,
+                    morningMinute: morningMinute
+                )
                 due.append(
                     ActiveAlarmItem(
                         nodeID: node.id,
@@ -1139,7 +1240,8 @@ final class AppStore: ObservableObject {
                         nodeTitle: node.title,
                         message: rule.message.isEmpty ? rule.shortOffsetLabel : rule.message,
                         triggerDate: triggerDate,
-                        isStatutory: node.deadlineKind == .statutory
+                        isStatutory: node.deadlineKind == .statutory,
+                        escalationReason: escalation.reason
                     )
                 )
             }

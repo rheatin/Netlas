@@ -210,6 +210,187 @@ struct AppData: Codable {
         static let initialAlertID                = UUID(uuidString: "D1000000-0000-0000-0000-000000000001")!
     }
 
+    /// 200 节点压力测试数据集：20 个案件（16 在办 / 4 归档），每案 10 个节点。
+    /// 固定 UUID 与 2026-12-07 锚定日期，便于截图、性能对比与回归可复现。
+    static func stressTest(caseCount: Int = 20, nodesPerCase: Int = 10) -> AppData {
+        let calendar = Calendar.current
+        let base = calendar.date(
+            from: DateComponents(year: 2026, month: 12, day: 7, hour: 0, minute: 0)
+        ) ?? Date()
+        let colors: [ProjectColor] = [.blue, .purple, .green, .orange, .pink, .teal]
+        let kinds: [NodeKind] = [.phase, .task, .task, .milestone, .milestone, .branch, .task, .task, .phase, .task]
+
+        func projectUUID(_ index: Int) -> UUID {
+            UUID(uuidString: String(format: "20000000-0000-0000-0000-%012X", index + 1))!
+        }
+        func nodeUUID(_ globalIndex: Int) -> UUID {
+            UUID(uuidString: String(format: "30000000-0000-0000-0000-%012X", globalIndex + 1))!
+        }
+        func nodeUUID(project: Int, offset: Int) -> UUID {
+            nodeUUID(project * nodesPerCase + offset)
+        }
+
+        let archivedStart = max(0, caseCount - 4)
+        let projects: [Project] = (0..<caseCount).map { index in
+            Project(
+                id: projectUUID(index),
+                name: String(format: "压力测试案件 %02d", index + 1),
+                color: colors[index % colors.count],
+                caseNumber: String(format: "(2026)京0105民初%05d号", 10_000 + index),
+                clientName: "示范当事人 \(index + 1)",
+                court: "北京市朝阳区人民法院",
+                isArchived: index >= archivedStart
+            )
+        }
+
+        var nodes: [Node] = []
+        nodes.reserveCapacity(caseCount * nodesPerCase)
+
+        for projectIndex in 0..<caseCount {
+            for offset in 0..<nodesPerCase {
+                let globalIndex = projectIndex * nodesPerCase + offset
+                let kind = kinds[offset % kinds.count]
+                let isArchived = projectIndex >= archivedStart
+                let isStatutory = offset == 4
+                let isTimed = offset == 2 || (offset == 5 && projectIndex % 2 == 0)
+                let status: NodeStatus = isArchived
+                    ? .done
+                    : (offset == 8 ? .inProgress : .notStarted)
+
+                let dayOffset = projectIndex * 4 + offset
+                let day = calendar.date(byAdding: .day, value: dayOffset, to: base) ?? base
+                let start = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+                var end = calendar.date(
+                    byAdding: .day,
+                    value: kind == .milestone ? 0 : 2,
+                    to: start
+                ) ?? start
+                if isTimed {
+                    let hour = offset == 2 ? 9 : 14
+                    let minute = offset == 2 ? 30 : 0
+                    end = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: end) ?? end
+                }
+                // 前 3 个在办案件的定时节点固定撞在同一天 09:30，制造 3 组显式冲突。
+                if projectIndex < min(3, caseCount), offset == 2 {
+                    let conflictDay = calendar.date(byAdding: .day, value: 10, to: base) ?? base
+                    end = calendar.date(bySettingHour: 9, minute: 30, second: 0, of: conflictDay) ?? conflictDay
+                }
+
+                let parentID: UUID? = (offset == 7 || offset == 8) && nodesPerCase > 5
+                    ? nodeUUID(project: projectIndex, offset: 5)
+                    : nil
+
+                nodes.append(
+                    Node(
+                        id: nodeUUID(globalIndex),
+                        title: String(format: "案件 %02d · 节点 %02d", projectIndex + 1, offset + 1),
+                        projectID: projectUUID(projectIndex),
+                        kind: kind,
+                        status: status,
+                        start: start,
+                        end: end,
+                        includesTime: isTimed,
+                        deadlineKind: isStatutory ? .statutory : .planned,
+                        parentID: parentID,
+                        scopeSummary: "压力测试节点：\(kind.label)，用于验证 200 节点下的排期、关联与提醒性能。",
+                        reminders: isStatutory ? ReminderRule.statutorySafetyLadder() : []
+                    )
+                )
+            }
+        }
+
+        var links: [NodeLink] = []
+        links.reserveCapacity(caseCount * max(0, nodesPerCase - 1) + 40)
+
+        // 案内顺序推进依赖链
+        if nodesPerCase > 1 {
+            for projectIndex in 0..<caseCount {
+                for offset in 0..<(nodesPerCase - 1) {
+                    links.append(
+                        NodeLink(
+                            sourceNodeID: nodeUUID(project: projectIndex, offset: offset),
+                            targetNodeID: nodeUUID(project: projectIndex, offset: offset + 1),
+                            kind: .dependency,
+                            note: "案内顺序推进",
+                            notifyOnSourceDone: offset == 3
+                        )
+                    )
+                }
+            }
+        }
+
+        // 跨案关联：共用证据、关联参考、跨案依赖与显式冲突连线。
+        if nodesPerCase > 6 {
+            for projectIndex in 0..<max(0, min(caseCount - 1, 8)) {
+                links.append(
+                    NodeLink(
+                        sourceNodeID: nodeUUID(project: projectIndex, offset: 3),
+                        targetNodeID: nodeUUID(project: projectIndex + 1, offset: 3),
+                        kind: .sharedEvidence,
+                        note: "相邻案件共用同类证据",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+            for projectIndex in 0..<max(0, min(caseCount - 3, 10)) {
+                links.append(
+                    NodeLink(
+                        sourceNodeID: nodeUUID(project: projectIndex, offset: 6),
+                        targetNodeID: nodeUUID(project: projectIndex + 3, offset: 6),
+                        kind: .reference,
+                        note: "跨案参考同阶段材料",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+            for projectIndex in 0..<max(0, min(caseCount - 5, 10)) {
+                links.append(
+                    NodeLink(
+                        sourceNodeID: nodeUUID(project: projectIndex, offset: 8),
+                        targetNodeID: nodeUUID(project: projectIndex + 5, offset: 8),
+                        kind: .dependency,
+                        note: "跨案先决条件",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+            for projectIndex in 0..<max(0, min(caseCount - 7, 4)) {
+                links.append(
+                    NodeLink(
+                        sourceNodeID: nodeUUID(project: projectIndex, offset: 4),
+                        targetNodeID: nodeUUID(project: projectIndex + 7, offset: 4),
+                        kind: .reference,
+                        note: "跨案同类死线复盘参考",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+        }
+
+        if caseCount >= 3, nodesPerCase > 2 {
+            for (first, second) in [(0, 1), (1, 2)] {
+                links.append(
+                    NodeLink(
+                        sourceNodeID: nodeUUID(project: first, offset: 2),
+                        targetNodeID: nodeUUID(project: second, offset: 2),
+                        kind: .conflict,
+                        note: "同日 09:30 定时日程撞车",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+        }
+
+        return AppData(
+            schemaVersion: currentSchemaVersion,
+            projects: projects,
+            nodes: nodes,
+            links: links,
+            triggeredAlerts: [],
+            workspaceTemplate: .legal
+        )
+    }
+
     static func seed() -> AppData {
         func date(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12, minute: Int = 0) -> Date {
             var c = DateComponents()

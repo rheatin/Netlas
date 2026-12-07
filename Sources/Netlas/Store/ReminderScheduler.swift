@@ -47,6 +47,14 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
         }
     }
 
+    @Published var autoStatutorySafetyNet: Bool {
+        didSet {
+            guard autoStatutorySafetyNet != oldValue else { return }
+            UserDefaults.standard.set(autoStatutorySafetyNet, forKey: Keys.autoStatutorySafetyNet)
+            onSettingsChanged?()
+        }
+    }
+
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     @Published private(set) var lastTestFeedback: String?
 
@@ -62,6 +70,7 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
         static let dailyBriefingHour = "netlas.notifications.dailyBriefingHour"
         static let dailyBriefingMinute = "netlas.notifications.dailyBriefingMinute"
         static let alarmSoundEnabled = "netlas.notifications.alarmSoundEnabled"
+        static let autoStatutorySafetyNet = "netlas.notifications.autoStatutorySafetyNet"
     }
 
     private struct ScheduledItem {
@@ -88,6 +97,11 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
             alarmSoundEnabled = true
         } else {
             alarmSoundEnabled = defaults.bool(forKey: Keys.alarmSoundEnabled)
+        }
+        if defaults.object(forKey: Keys.autoStatutorySafetyNet) == nil {
+            autoStatutorySafetyNet = true
+        } else {
+            autoStatutorySafetyNet = defaults.bool(forKey: Keys.autoStatutorySafetyNet)
         }
         super.init()
     }
@@ -175,8 +189,24 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
             guard !node.status.isTerminal,
                   let project = activeProjectsByID[node.projectID] else { continue }
             for rule in node.reminders where !rule.isDismissed {
+                let effective = rule.effectiveUrgency(
+                    for: node,
+                    siblingRules: node.reminders,
+                    now: now,
+                    morningHour: briefingHour,
+                    morningMinute: briefingMinute,
+                    calendar: calendar
+                )
+                let escalation = rule.escalationState(
+                    for: node,
+                    siblingRules: node.reminders,
+                    now: now,
+                    morningHour: briefingHour,
+                    morningMinute: briefingMinute,
+                    calendar: calendar
+                )
                 if case .allDayMorning = rule.schedule,
-                   rule.urgency == .standard,
+                   effective == .standard,
                    rule.snoozedUntil == nil,
                    dailyBriefingEnabled {
                     continue
@@ -189,9 +219,11 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
                 )
                 guard triggerDate > now else { continue }
 
-                let isAlarm = rule.urgency == .alarm
+                let isAlarm = effective == .alarm
                 let subtitle: String
-                if isAlarm {
+                if escalation.isEscalated {
+                    subtitle = "未确认自动升级 · \(project.name)"
+                } else if isAlarm {
                     subtitle = "闹钟强提醒 · \(project.name)"
                 } else {
                     subtitle = node.deadlineKind == .statutory ? "法定死线提醒" : "节点提醒"

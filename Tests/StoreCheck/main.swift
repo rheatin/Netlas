@@ -986,6 +986,9 @@ let alarmStore = AppStore(
     useSeedOnly: true
 )
 let alarmNodeID = AppData.SeedIDs.huashengEvidence
+var alarmNodeFixture = alarmStore.node(with: alarmNodeID)!
+alarmNodeFixture.reminders = []
+alarmStore.updateNode(alarmNodeFixture)
 let alarmNode = alarmStore.node(with: alarmNodeID)!
 let dueAlarmRule = ReminderRule(
     schedule: .daysBefore(days: 3, hour: 9, minute: 0),
@@ -1040,6 +1043,222 @@ check("16.5 达到间隔后准时触发",
           lastCheckedAt: checkNow.addingTimeInterval(-24 * 3600),
           now: checkNow
       ))
+
+// 17. v0.2.1 期限安全网与 200 节点压力测试
+let conflictStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("safety-conflicts.json")),
+    useSeedOnly: true
+)
+let hearingPair = Set([AppData.SeedIDs.huashengHearing, AppData.SeedIDs.xingheHearing])
+let seedConflicts = conflictStore.scheduleConflicts()
+let hearingConflict = seedConflicts.contains { conflict in
+    Set([conflict.nodeAID, conflict.nodeBID]) == hearingPair
+        && conflict.severity == .critical
+}
+conflictStore.setStatus(AppData.SeedIDs.huashengHearing, .done)
+let conflictsAfterDone = conflictStore.scheduleConflicts()
+check("17.1 同日下午两场定时开庭自动判为时段撞车，完成后立即消失",
+      hearingConflict
+      && !conflictsAfterDone.contains { Set([$0.nodeAID, $0.nodeBID]) == hearingPair })
+
+let conflictCalendar = Calendar.current
+let sameDay = makeDate(2026, 12, 15, hour: 9, minute: 0, calendar: conflictCalendar)
+let warningProjectA = Project(name: "同日晚间 A", color: .blue)
+let warningProjectB = Project(name: "同日晚间 B", color: .green)
+let quietProjectC = Project(name: "普通计划 C", color: .purple)
+let quietProjectD = Project(name: "普通计划 D", color: .orange)
+let statutoryA = Node(
+    title: "A 项法定死线",
+    projectID: warningProjectA.id,
+    kind: .milestone,
+    status: .notStarted,
+    start: sameDay,
+    end: sameDay,
+    deadlineKind: .statutory
+)
+let statutoryB = Node(
+    title: "B 项法定死线",
+    projectID: warningProjectB.id,
+    kind: .milestone,
+    status: .notStarted,
+    start: sameDay,
+    end: sameDay,
+    deadlineKind: .statutory
+)
+let plannedC = Node(
+    title: "C 项普通计划",
+    projectID: quietProjectC.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: sameDay
+)
+let plannedD = Node(
+    title: "D 项普通计划",
+    projectID: quietProjectD.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: sameDay
+)
+let warningData = AppData(
+    projects: [warningProjectA, warningProjectB, quietProjectC, quietProjectD],
+    nodes: [statutoryA, statutoryB, plannedC, plannedD],
+    workspaceTemplate: .legal
+)
+let warningStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("safety-warning.json")),
+    initialDataOverride: warningData
+)
+let warningConflicts = warningStore.scheduleConflicts()
+let statutoryPair = Set([statutoryA.id, statutoryB.id])
+check("17.2 跨项目同日硬死线判为同日撞期，普通非定时计划不误报",
+      warningConflicts.contains { Set([$0.nodeAID, $0.nodeBID]) == statutoryPair && $0.severity == .warning }
+      && !warningConflicts.contains { Set([$0.nodeAID, $0.nodeBID]) == Set([plannedC.id, plannedD.id]) }
+      && warningConflicts.count == 1)
+
+let ladderProject = Project(name: "安全网测试项目", color: .teal)
+let autoLadderNode = Node(
+    title: "待切换硬死线",
+    projectID: ladderProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: makeDate(2026, 12, 20, hour: 9, minute: 0, calendar: conflictCalendar)
+)
+let customReminder = ReminderRule(
+    schedule: .daysBefore(days: 5, hour: 10, minute: 0),
+    message: "用户自有提醒"
+)
+let customLadderNode = Node(
+    title: "已有自定义提醒",
+    projectID: ladderProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: makeDate(2026, 12, 20, hour: 9, minute: 0, calendar: conflictCalendar),
+    reminders: [customReminder]
+)
+let ladderData = AppData(
+    projects: [ladderProject],
+    nodes: [autoLadderNode, customLadderNode],
+    workspaceTemplate: .legal
+)
+let ladderStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("safety-ladder.json")),
+    initialDataOverride: ladderData
+)
+ladderStore.reminderScheduler.autoStatutorySafetyNet = true
+var autoNode = ladderStore.node(with: autoLadderNode.id)!
+autoNode.deadlineKind = .statutory
+ladderStore.updateNode(autoNode)
+let upgradedNode = ladderStore.node(with: autoLadderNode.id)!
+var customNode = ladderStore.node(with: customLadderNode.id)!
+customNode.deadlineKind = .statutory
+ladderStore.updateNode(customNode)
+let preservedCustomNode = ladderStore.node(with: customLadderNode.id)!
+check("17.3 切换硬死线且无提醒时自动挂载 30/7/1 三级防线，已有自定义提醒保持不变",
+      upgradedNode.reminders.count == 3
+      && upgradedNode.reminders.contains {
+          $0.daysBefore == 30 && $0.urgency == .standard
+      }
+      && upgradedNode.reminders.contains {
+          $0.daysBefore == 7 && $0.urgency == .standard
+      }
+      && upgradedNode.reminders.contains {
+          $0.daysBefore == 1 && $0.urgency == .alarm
+      }
+      && preservedCustomNode.reminders.count == 1
+      && preservedCustomNode.reminders.first?.message == customReminder.message)
+
+let escalationProject = Project(name: "升级测试项目", color: .pink)
+let escalationNodeID = UUID(uuidString: "E1000000-0000-0000-0000-000000000001")!
+let sevenDayRuleID = UUID(uuidString: "E1000000-0000-0000-0000-000000000002")!
+let oneDayRuleID = UUID(uuidString: "E1000000-0000-0000-0000-000000000003")!
+let escalationEnd = makeDate(2026, 12, 16, hour: 9, minute: 0, calendar: conflictCalendar)
+let escalationNow = makeDate(2026, 12, 15, hour: 10, minute: 0, calendar: conflictCalendar)
+let sevenDayRule = ReminderRule(
+    id: sevenDayRuleID,
+    schedule: .daysBefore(days: 7, hour: 9, minute: 0),
+    message: "前序 7 天复核"
+)
+let oneDayRule = ReminderRule(
+    id: oneDayRuleID,
+    schedule: .daysBefore(days: 1, hour: 9, minute: 0),
+    message: "最终提交"
+)
+let escalationNode = Node(
+    id: escalationNodeID,
+    title: "硬死线升级节点",
+    projectID: escalationProject.id,
+    kind: .milestone,
+    status: .notStarted,
+    start: makeDate(2026, 12, 7, hour: 9, minute: 0, calendar: conflictCalendar),
+    end: escalationEnd,
+    deadlineKind: .statutory,
+    reminders: [sevenDayRule, oneDayRule]
+)
+let escalationData = AppData(
+    projects: [escalationProject],
+    nodes: [escalationNode],
+    workspaceTemplate: .legal
+)
+let escalationStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("safety-escalation.json")),
+    initialDataOverride: escalationData
+)
+let escalationSiblings = escalationStore.node(with: escalationNodeID)!.reminders
+let escalatedUrgency = oneDayRule.effectiveUrgency(
+    for: escalationNode,
+    siblingRules: escalationSiblings,
+    now: escalationNow
+)
+escalationStore.evaluateDueAlarms(now: escalationNow, playSound: false)
+let escalatedAlarm = escalationStore.activeAlarms.first { $0.ruleID == oneDayRuleID }
+escalationStore.dismissReminder(nodeID: escalationNodeID, ruleID: sevenDayRuleID)
+let siblingsAfterDismiss = escalationStore.node(with: escalationNodeID)!.reminders
+let urgencyAfterDismiss = oneDayRule.effectiveUrgency(
+    for: escalationNode,
+    siblingRules: siblingsAfterDismiss,
+    now: escalationNow
+)
+escalationStore.evaluateDueAlarms(now: escalationNow.addingTimeInterval(30), playSound: false)
+check("17.4 前序提醒逾期未确认时 1 天提醒自动升格为闹钟，确认前序后回退普通提醒",
+      escalatedUrgency == .alarm
+      && escalatedAlarm?.escalationReason != nil
+      && urgencyAfterDismiss == .standard
+      && !escalationStore.activeAlarms.contains { $0.ruleID == oneDayRuleID })
+
+let stressData = AppData.stressTest()
+let activeStressProjects = stressData.projects.filter { !$0.isArchived }.count
+let archivedStressProjects = stressData.projects.filter(\.isArchived).count
+let stressNodeIDs = Set(stressData.nodes.map(\.id))
+let stressProjectByNode = Dictionary(uniqueKeysWithValues: stressData.nodes.map { ($0.id, $0.projectID) })
+let crossCaseLinks = stressData.links.filter { link in
+    guard let sourceProject = stressProjectByNode[link.sourceNodeID],
+          let targetProject = stressProjectByNode[link.targetNodeID] else { return false }
+    return sourceProject != targetProject
+}
+let stressStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("stress-200.json")),
+    initialDataOverride: stressData
+)
+let stressStart = Date()
+let stressConflicts = stressStore.scheduleConflicts()
+let stressElapsed = Date().timeIntervalSince(stressStart)
+check("17.5 压力测试生成 20 案例 / 200 节点 / 有效跨案连线，检测至少 3 组冲突且耗时 < 20ms",
+      stressData.projects.count == 20
+      && activeStressProjects == 16
+      && archivedStressProjects == 4
+      && stressData.nodes.count == 200
+      && stressData.links.allSatisfy {
+          stressNodeIDs.contains($0.sourceNodeID) && stressNodeIDs.contains($0.targetNodeID)
+      }
+      && crossCaseLinks.count >= 30
+      && Set([LinkKind.sharedEvidence, .conflict, .reference, .dependency])
+          .isSubset(of: Set(crossCaseLinks.map(\.kind)))
+      && stressConflicts.count >= 3
+      && stressElapsed < 0.02)
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

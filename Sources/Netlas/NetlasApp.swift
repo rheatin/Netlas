@@ -25,7 +25,10 @@ final class NetlasAppDelegate: NSObject, NSApplicationDelegate {
 struct NetlasApp: App {
     @NSApplicationDelegateAdaptor(NetlasAppDelegate.self) private var appDelegate
     @StateObject private var store = AppStore(
-        useSeedOnly: ProcessInfo.processInfo.arguments.contains("-useSeed")
+        useSeedOnly: ProcessInfo.processInfo.arguments.contains("-useSeed"),
+        initialDataOverride: ProcessInfo.processInfo.arguments.contains("-stressTest200")
+            ? AppData.stressTest()
+            : nil
     )
     @StateObject private var updater = UpdateService()
 

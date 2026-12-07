@@ -171,6 +171,20 @@ struct InspectorView: View {
                     selection: binding.end,
                     displayedComponents: node.includesTime ? [.date, .hourAndMinute] : .date
                 )
+
+                if node.deadlineKind == .statutory && node.reminders.isEmpty {
+                    Button {
+                        var updated = node
+                        updated.reminders = ReminderRule.statutorySafetyLadder()
+                        store.updateNode(updated)
+                    } label: {
+                        Label("一键补齐 30/7/1 天防线", systemImage: "shield.lefthalf.filled")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("自动添加硬死线前 30 天、7 天与 1 天的三级提醒")
+                }
             }
 
             // MARK: Section 3 — 子动作清单
@@ -542,7 +556,23 @@ struct InspectorView: View {
             morningHour: store.reminderScheduler.dailyBriefingHour,
             morningMinute: store.reminderScheduler.dailyBriefingMinute
         )
-        let isAlarm = rule.urgency == .alarm
+        let now = Date()
+        let morningHour = store.reminderScheduler.dailyBriefingHour
+        let morningMinute = store.reminderScheduler.dailyBriefingMinute
+        let escalation = rule.escalationState(
+            for: node,
+            siblingRules: node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        )
+        let isAlarm = rule.effectiveUrgency(
+            for: node,
+            siblingRules: node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        ) == .alarm
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -558,6 +588,21 @@ struct InspectorView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background((rule.isDismissed ? Color.secondary : Color.red).opacity(0.13), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if escalation.isEscalated {
+                    HStack(spacing: 3) {
+                        Image(systemName: "alarm.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("未确认升级")
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false)
                 }
 

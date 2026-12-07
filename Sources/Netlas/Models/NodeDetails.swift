@@ -293,6 +293,90 @@ struct ReminderRule: Identifiable, Codable, Hashable, Sendable {
             return "定点提醒"
         }
     }
+
+    // MARK: - 硬死线安全网
+
+    /// 切换为法定死线且尚无提醒时，自动挂载的 30 / 7 / 1 天三级防线。
+    static func statutorySafetyLadder() -> [ReminderRule] {
+        [
+            ReminderRule(
+                daysBefore: 30, hour: 9, minute: 0,
+                urgency: .standard,
+                message: "硬死线前 30 天准备与核查"
+            ),
+            ReminderRule(
+                daysBefore: 7, hour: 9, minute: 0,
+                urgency: .standard,
+                message: "硬死线前 7 天复核关键材料"
+            ),
+            ReminderRule(
+                daysBefore: 1, hour: 9, minute: 0,
+                urgency: .alarm,
+                message: "硬死线前 1 天最终确认与提交"
+            ),
+        ]
+    }
+
+    /// 前序提醒逾期未确认时，临近硬死线的后续提醒自动升格为闹钟。
+    /// 纯计算，不修改存储中的 `urgency`。
+    func escalationState(
+        for node: Node,
+        siblingRules: [ReminderRule],
+        now: Date,
+        morningHour: Int = 9,
+        morningMinute: Int = 0,
+        calendar: Calendar = .current
+    ) -> ReminderEscalationState {
+        guard !isDismissed,
+              !node.status.isTerminal,
+              node.deadlineKind == .statutory,
+              urgency != .alarm else {
+            return .normal
+        }
+
+        let selfTrigger = triggerDate(
+            for: node,
+            morningHour: morningHour,
+            morningMinute: morningMinute,
+            calendar: calendar
+        )
+        let hasEarlierUnacknowledged = siblingRules.contains { other in
+            guard other.id != self.id, !other.isDismissed else { return false }
+            let otherTrigger = other.triggerDate(
+                for: node,
+                morningHour: morningHour,
+                morningMinute: morningMinute,
+                calendar: calendar
+            )
+            return otherTrigger < selfTrigger && otherTrigger <= now
+        }
+        guard hasEarlierUnacknowledged else { return .normal }
+
+        let isDueOrNearDeadline = selfTrigger <= now
+            || node.end.timeIntervalSince(selfTrigger) <= 86_400 * 2
+        guard isDueOrNearDeadline else { return .normal }
+        return .escalated(reason: "前序提醒未确认，已自动升格为闹钟强提醒")
+    }
+
+    /// 实际生效的提醒强度：显式闹钟或动态升级都返回 `.alarm`。
+    func effectiveUrgency(
+        for node: Node,
+        siblingRules: [ReminderRule],
+        now: Date,
+        morningHour: Int = 9,
+        morningMinute: Int = 0,
+        calendar: Calendar = .current
+    ) -> ReminderUrgency {
+        if urgency == .alarm { return .alarm }
+        return escalationState(
+            for: node,
+            siblingRules: siblingRules,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute,
+            calendar: calendar
+        ).isEscalated ? .alarm : .standard
+    }
 }
 
 /// 应用内常驻闹钟横幅的数据项。
@@ -306,6 +390,74 @@ struct ActiveAlarmItem: Identifiable, Equatable {
     let message: String
     let triggerDate: Date
     let isStatutory: Bool
+    /// 非 nil 表示该闹钟由「前序提醒未确认」自动升格而来。
+    let escalationReason: String?
+
+    init(
+        nodeID: UUID,
+        ruleID: UUID,
+        projectName: String,
+        projectColor: ProjectColor,
+        nodeTitle: String,
+        message: String,
+        triggerDate: Date,
+        isStatutory: Bool,
+        escalationReason: String? = nil
+    ) {
+        self.nodeID = nodeID
+        self.ruleID = ruleID
+        self.projectName = projectName
+        self.projectColor = projectColor
+        self.nodeTitle = nodeTitle
+        self.message = message
+        self.triggerDate = triggerDate
+        self.isStatutory = isStatutory
+        self.escalationReason = escalationReason
+    }
+}
+
+/// 自动排期冲突等级。
+enum ConflictSeverity: Int, Comparable, Hashable, Sendable {
+    case critical = 0
+    case warning = 1
+
+    static func < (lhs: ConflictSeverity, rhs: ConflictSeverity) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    var label: String {
+        switch self {
+        case .critical: return "时段撞车"
+        case .warning: return "同日撞期"
+        }
+    }
+}
+
+/// 自动检测到的排期冲突。
+struct ScheduleConflict: Identifiable, Hashable, Sendable {
+    let id: String
+    let nodeAID: UUID
+    let nodeBID: UUID
+    let severity: ConflictSeverity
+    let conflictDate: Date
+    let reason: String
+    let hasExistingConflictLink: Bool
+}
+
+/// 法定死线提醒的动态升级状态（不写回存储）。
+enum ReminderEscalationState: Equatable, Sendable {
+    case normal
+    case escalated(reason: String)
+
+    var isEscalated: Bool {
+        if case .escalated = self { return true }
+        return false
+    }
+
+    var reason: String? {
+        if case .escalated(let text) = self { return text }
+        return nil
+    }
 }
 
 /// 常见诉讼/仲裁场景的多级提醒预设模板。

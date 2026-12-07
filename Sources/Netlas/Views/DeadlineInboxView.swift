@@ -7,6 +7,7 @@ struct DeadlineInboxView: View {
         case all
         case overdue
         case alerts
+        case conflicts
         case upcoming7
         case waiting
 
@@ -17,6 +18,7 @@ struct DeadlineInboxView: View {
             case .all: return "全部"
             case .overdue: return "已逾期"
             case .alerts: return "跨案联动"
+            case .conflicts: return "排期撞车"
             case .upcoming7: return "7日内死线"
             case .waiting: return "等待外部"
             }
@@ -51,6 +53,11 @@ struct DeadlineInboxView: View {
         let upcoming7 = store.upcomingDeadlines(withinDays: 7, now: now).filter { focusedID == nil || $0.projectID == focusedID }
         let upcoming30 = store.upcomingDeadlines(withinDays: 30, fromOffsetDays: 8, now: now).filter { focusedID == nil || $0.projectID == focusedID }
         let waiting = store.waitingNodes.filter { focusedID == nil || $0.projectID == focusedID }
+        let conflicts = store.scheduleConflicts().filter { conflict in
+            guard let focusedID else { return true }
+            return store.node(with: conflict.nodeAID)?.projectID == focusedID
+                || store.node(with: conflict.nodeBID)?.projectID == focusedID
+        }
 
         let urgentCount: Int = {
             guard let focusedID else { return store.urgentBadgeCount(now: now) }
@@ -59,6 +66,7 @@ struct DeadlineInboxView: View {
         }()
 
         let allEmpty = alerts.isEmpty
+            && conflicts.isEmpty
             && overdue.isEmpty
             && reminders7.isEmpty
             && upcoming7.isEmpty
@@ -87,7 +95,8 @@ struct DeadlineInboxView: View {
                         overdueCount: overdue.count,
                         alertsCount: alerts.count,
                         upcoming7Count: upcoming7.count,
-                        waitingCount: waiting.count
+                        waitingCount: waiting.count,
+                        conflictsCount: conflicts.count
                     )
 
                     if activeFilter != .all {
@@ -107,17 +116,22 @@ struct DeadlineInboxView: View {
                         .padding(.vertical, 56)
                     } else {
                         let showAlerts = !alerts.isEmpty && (activeFilter == .all || activeFilter == .alerts)
+                        let showConflicts = !conflicts.isEmpty
+                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
                         let showOverdue = !overdue.isEmpty && (activeFilter == .all || activeFilter == .overdue)
                         let showReminders = !reminders7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming7 = !upcoming7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming30 = !upcoming30.isEmpty && activeFilter == .all
                         let showWaiting = !waiting.isEmpty && (activeFilter == .all || activeFilter == .waiting)
 
-                        if !showAlerts && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
+                        if !showAlerts && !showConflicts && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
                             filteredEmptyCard
                         } else {
                             if showAlerts {
                                 alertsSection(alerts)
+                            }
+                            if showConflicts {
+                                conflictsSection(conflicts)
                             }
                             if showOverdue {
                                 overdueSection(overdue, now: now)
@@ -244,7 +258,8 @@ struct DeadlineInboxView: View {
         overdueCount: Int,
         alertsCount: Int,
         upcoming7Count: Int,
-        waitingCount: Int
+        waitingCount: Int,
+        conflictsCount: Int
     ) -> some View {
         HStack(spacing: 12) {
             kpiCard(
@@ -267,6 +282,13 @@ struct DeadlineInboxView: View {
                 count: upcoming7Count,
                 systemImage: "exclamationmark.shield.fill",
                 accent: upcoming7Count > 0 ? .orange : .secondary
+            )
+            kpiCard(
+                filter: .conflicts,
+                title: "排期撞车",
+                count: conflictsCount,
+                systemImage: "calendar.badge.exclamationmark",
+                accent: conflictsCount > 0 ? .red : .secondary
             )
             kpiCard(
                 filter: .waiting,
@@ -500,6 +522,148 @@ struct DeadlineInboxView: View {
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
     }
 
+    // MARK: - Section 1.5: 自动排期撞车预警
+
+    private func conflictsSection(_ conflicts: [ScheduleConflict]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                "自动排期撞车预警",
+                count: conflicts.count,
+                systemImage: "calendar.badge.exclamationmark",
+                tint: .red
+            )
+
+            VStack(spacing: 10) {
+                ForEach(conflicts) { conflict in
+                    conflictCard(conflict)
+                }
+            }
+        }
+    }
+
+    private func conflictCard(_ conflict: ScheduleConflict) -> some View {
+        let tint: Color = conflict.severity == .critical ? .red : .orange
+        let nodeA = store.node(with: conflict.nodeAID)
+        let nodeB = store.node(with: conflict.nodeBID)
+        let projectA = nodeA.flatMap { store.project(with: $0.projectID) }
+        let projectB = nodeB.flatMap { store.project(with: $0.projectID) }
+        let showsTime = (nodeA?.includesTime ?? false) || (nodeB?.includesTime ?? false)
+        let dateText = showsTime
+            ? DateFormats.shortWithTime.string(from: conflict.conflictDate)
+            : DateFormats.short.string(from: conflict.conflictDate)
+
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+
+                Text(conflict.severity.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(tint.opacity(0.14), in: Capsule())
+
+                Text(dateText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                if conflict.hasExistingConflictLink {
+                    Button("关系图谱") {
+                        store.focusInRelationGraph(.node(conflict.nodeAID))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else {
+                    Button("标记冲突连线") {
+                        _ = store.addLink(
+                            sourceID: conflict.nodeAID,
+                            targetID: conflict.nodeBID,
+                            kind: .conflict,
+                            note: conflict.reason,
+                            notifyOnSourceDone: false
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(tint)
+                    .controlSize(.small)
+                }
+            }
+
+            Text(conflict.reason)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                conflictNodePill(nodeA, project: projectA)
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                conflictNodePill(nodeB, project: projectB)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardSurfaceColor)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(tint)
+                .frame(width: 4)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+        }
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
+    }
+
+    @ViewBuilder
+    private func conflictNodePill(_ node: Node?, project: Project?) -> some View {
+        if let node {
+            Button {
+                store.selectedNodeID = node.id
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(project?.color.color ?? .gray)
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(project?.name ?? "未知\(store.vocabulary.projectNoun)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text(node.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Text(DateFormats.nodeRange(node))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("在 Inspector 中查看「\(node.title)」")
+        }
+    }
+
     // MARK: - Section 2: 已逾期事项
 
     private func overdueSection(_ nodes: [Node], now: Date) -> some View {
@@ -622,7 +786,22 @@ struct DeadlineInboxView: View {
         let isPast = item.triggerDate < now && !cal.isDate(item.triggerDate, inSameDayAs: now)
         let bellColor: Color = isPast ? .red : (isTodayOrPast ? .orange : .blue)
         let isSelected = store.selectedNodeID == item.node.id
-        let isAlarm = item.rule.urgency == .alarm
+        let morningHour = store.reminderScheduler.dailyBriefingHour
+        let morningMinute = store.reminderScheduler.dailyBriefingMinute
+        let escalation = item.rule.escalationState(
+            for: item.node,
+            siblingRules: item.node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        )
+        let isAlarm = item.rule.effectiveUrgency(
+            for: item.node,
+            siblingRules: item.node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        ) == .alarm
 
         return HStack(spacing: 12) {
             ZStack {
@@ -643,6 +822,17 @@ struct DeadlineInboxView: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
                             .background(Color.red.opacity(0.13), in: Capsule())
+                    }
+
+                    if escalation.isEscalated {
+                        Text("未确认升级")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
 
                     Text(item.rule.message)

@@ -26,6 +26,17 @@ struct AlarmOverlayBanner: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Color.red)
 
+                if alarm.escalationReason != nil {
+                    Text("未确认自动升级")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                }
+
                 Text(DateFormats.shortWithTime.string(from: alarm.triggerDate))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)

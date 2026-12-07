@@ -55,7 +55,7 @@ struct WorkspaceSettingsSheet: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 11)
         }
-        .frame(width: 560, height: 640)
+        .frame(width: 560, height: 660)
         .background(WarmCanvasBackground())
         .confirmationDialog(
             "载入当前行业示范数据？",
@@ -280,6 +280,14 @@ struct WorkspaceSettingsSheet: View {
                 settingsCard(title: "闹钟强提醒", systemImage: "alarm.fill") {
                     Toggle("应用内闹钟播放提示音", isOn: $scheduler.alarmSoundEnabled)
                         .font(.system(size: 11.5))
+
+                    Toggle("硬死线自动挂载 30/7/1 天防线与未确认升级", isOn: $scheduler.autoStatutorySafetyNet)
+                        .font(.system(size: 11.5))
+
+                    Text("切换为硬死线且尚无提醒时自动添加三级提醒，前序未确认则临期自动升格为闹钟。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Text("标记为「闹钟强提醒」的规则会以 macOS 时效性通知（Time Sensitive）推送，且应用运行时会在顶部停留提示，需手动确认或推迟。")
                         .font(.system(size: 10.5))

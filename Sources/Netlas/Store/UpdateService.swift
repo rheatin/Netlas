@@ -304,21 +304,45 @@ final class UpdateService: ObservableObject {
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let script = """
-        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        rm -rf "\(currentAppURL.path).old"
-        mv "\(currentAppURL.path)" "\(currentAppURL.path).old"
-        /usr/bin/ditto "\(stagedAppURL.path)" "\(currentAppURL.path)"
-        rm -rf "\(currentAppURL.path).old"
-        /usr/bin/open "\(currentAppURL.path)"
+        PID="$1"
+        CURRENT_APP="$2"
+        STAGED_APP="$3"
+        BACKUP_APP="${CURRENT_APP}.old"
+
+        for _ in $(seq 1 100); do
+          if ! kill -0 "$PID" 2>/dev/null; then break; fi
+          sleep 0.1
+        done
+
+        rm -rf "$BACKUP_APP"
+        if mv "$CURRENT_APP" "$BACKUP_APP"; then
+          if /usr/bin/ditto "$STAGED_APP" "$CURRENT_APP"; then
+            rm -rf "$BACKUP_APP"
+          else
+            mv "$BACKUP_APP" "$CURRENT_APP"
+          fi
+        fi
+        /usr/bin/open -n "$CURRENT_APP"
         """
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
-        helper.arguments = ["-c", script]
+        helper.arguments = ["-c", script, "netlas-updater", "\(pid)", currentAppURL.path, stagedAppURL.path]
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice
         do {
             try helper.run()
+            UserDefaults.standard.synchronize()
+            // 关键：当设置弹窗（modal sheet）处于打开态时，macOS 的 NSApp.terminate(nil) 会被弹窗拦截；
+            // 先关闭所有附着 sheet 再退出，并在 0.35s 兜底直接 exit(0)，确保更新助手立刻替换并重启新版。
+            for window in NSApp.windows {
+                if let sheet = window.attachedSheet {
+                    window.endSheet(sheet)
+                }
+            }
             NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                exit(0)
+            }
         } catch {
             state = .error("无法启动更新助手：\(error.localizedDescription)")
         }

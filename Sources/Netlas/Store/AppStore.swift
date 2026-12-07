@@ -31,6 +31,8 @@ final class AppStore: ObservableObject {
     @Published var showNewProjectSheet: Bool = false
     /// 待确认载入当前行业示范数据。
     @Published var pendingDemoReset: Bool = false
+    /// 待确认清空当前工作区回到空白欢迎页。
+    @Published var pendingClearWorkspace: Bool = false
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     @Published var requestedView: AppView?
     /// 撤销 / 重做快照（AppData 为纯值类型，最多保留 40 步）。
@@ -551,6 +553,21 @@ final class AppStore: ObservableObject {
 
     func loadSeed() {
         loadLegalSeed()
+    }
+
+    /// 清空当前工作区回到全新空白欢迎页（保留所选行业模板，且支持 ⌘Z 撤销）。
+    func resetToEmptyWorkspace() {
+        recordUndoSnapshot()
+        unlockSafetyWriteProtection()
+        data = AppData.empty(template: data.workspaceTemplate)
+        selectedNodeID = nil
+        selectedProjectID = nil
+        focusedProjectID = nil
+        relationFocus = nil
+        editingProjectID = nil
+        pendingDeleteNodeID = nil
+        didFallbackToSeed = false
+        save()
     }
 
     // MARK: - 行业模板与流程蓝图

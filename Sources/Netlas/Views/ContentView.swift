@@ -229,6 +229,18 @@ struct ContentView: View {
         } message: {
             Text("当前数据将被「\(store.data.workspaceTemplate.title)」示范数据替换，可使用 ⌘Z 撤销。")
         }
+        .confirmationDialog(
+            "清空为空白工作区？",
+            isPresented: $store.pendingClearWorkspace,
+            titleVisibility: .visible
+        ) {
+            Button("清空并回到空白页", role: .destructive) {
+                store.resetToEmptyWorkspace()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将清空当前所有\(store.vocabulary.projectNoun)、节点与关联，保留「\(store.data.workspaceTemplate.title)」行业模板与每日自动备份。可使用 ⌘Z 撤销。")
+        }
         .alert("数据文件损坏", isPresented: $showSeedAlert) {
             Button("好", role: .cancel) {}
         } message: {

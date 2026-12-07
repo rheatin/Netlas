@@ -1260,6 +1260,23 @@ check("17.5 压力测试生成 20 案例 / 200 节点 / 有效跨案连线，检
       && stressConflicts.count >= 3
       && stressElapsed < 0.02)
 
+let clearStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("clear-workspace.json")),
+    useSeedOnly: true
+)
+clearStore.setWorkspaceTemplate(.engineering)
+clearStore.loadDemoDataForCurrentTemplate()
+let beforeClearProjectCount = clearStore.data.projects.count
+clearStore.resetToEmptyWorkspace()
+let clearedEmpty = clearStore.data.projects.isEmpty
+    && clearStore.data.nodes.isEmpty
+    && clearStore.data.workspaceTemplate == .engineering
+clearStore.undo()
+check("17.6 resetToEmptyWorkspace 清空项目节点并保留当前行业模板，且支持 ⌘Z 撤销恢复",
+      beforeClearProjectCount > 0
+      && clearedEmpty
+      && clearStore.data.projects.count == beforeClearProjectCount)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

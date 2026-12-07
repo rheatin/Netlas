@@ -47,6 +47,7 @@ struct InspectorSlideHost: NSViewRepresentable {
         private var isOpen = false
         private var isResizing = false
         private var didApplyInitialSelection = false
+        private var closeAnimationToken: UInt64 = 0
 
         init(store: AppStore, width: CGFloat, onWidthCommit: @escaping (Double) -> Void) {
             self.store = store
@@ -58,6 +59,8 @@ struct InspectorSlideHost: NSViewRepresentable {
         func makeContainerView() -> NSView {
             let container = PassthroughContainerView(frame: .zero)
             container.wantsLayer = true
+            container.clipsToBounds = true
+            container.layer?.masksToBounds = true
             container.layer?.backgroundColor = NSColor.clear.cgColor
             container.setAccessibilityHidden(true)
 
@@ -65,6 +68,7 @@ struct InspectorSlideHost: NSViewRepresentable {
             drawer.wantsLayer = true
             drawer.layer?.backgroundColor = NSColor.clear.cgColor
             drawer.layer?.masksToBounds = false
+            drawer.isHidden = true
 
             let hosting = NSHostingView(
                 rootView: InspectorDrawerContent(store: store, panelModel: panelModel)
@@ -101,7 +105,6 @@ struct InspectorSlideHost: NSViewRepresentable {
             hostingView = hosting
 
             layoutDrawer()
-            setOpen(false, animated: false)
             return container
         }
 
@@ -140,6 +143,13 @@ struct InspectorSlideHost: NSViewRepresentable {
             guard bounds.width > 0, bounds.height > 0 else { return }
 
             let drawerWidth = currentWidth + Self.shadowWidth
+            let hiddenOffset = drawerWidth + 24
+
+            // AppKit 约束：修改 NSView.frame 前必须先归零 layer.transform，否则会叠加旧平移导致偏移错位。
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            drawerView.layer?.removeAnimation(forKey: "slideX")
+            drawerView.layer?.transform = CATransform3DIdentity
             drawerView.frame = NSRect(
                 x: bounds.maxX - drawerWidth,
                 y: bounds.minY,
@@ -148,10 +158,14 @@ struct InspectorSlideHost: NSViewRepresentable {
             )
             drawerView.needsLayout = true
             drawerView.layoutSubtreeIfNeeded()
-
-            if !isOpen {
-                setDrawerTranslation(currentWidth + 20)
+            if isOpen {
+                drawerView.isHidden = false
+                drawerView.layer?.transform = CATransform3DIdentity
+            } else {
+                drawerView.layer?.transform = CATransform3DMakeTranslation(hiddenOffset, 0, 0)
+                drawerView.isHidden = true
             }
+            CATransaction.commit()
         }
 
         private func resizeDrawer(to proposedWidth: CGFloat) {
@@ -164,22 +178,44 @@ struct InspectorSlideHost: NSViewRepresentable {
         private func setOpen(_ open: Bool, animated: Bool) {
             guard isOpen != open else { return }
             isOpen = open
+            closeAnimationToken &+= 1
+            let token = closeAnimationToken
+
             containerView?.isDrawerOpen = open
             containerView?.setAccessibilityHidden(!open)
 
-            let target = open ? 0 : (currentWidth + 20)
-            guard let layer = drawerView?.layer else { return }
+            let hiddenOffset = currentWidth + Self.shadowWidth + 24
+            let target: CGFloat = open ? 0 : hiddenOffset
+            guard let drawerView, let layer = drawerView.layer else { return }
+
             let presented = layer.presentation()?.transform.m41
-            let from = presented ?? (open ? currentWidth + 20 : 0)
+            let from: CGFloat = {
+                if drawerView.isHidden { return hiddenOffset }
+                return presented ?? (open ? hiddenOffset : 0)
+            }()
+
+            if open {
+                drawerView.isHidden = false
+            }
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: "slideX")
             layer.transform = CATransform3DMakeTranslation(target, 0, 0)
             CATransaction.commit()
 
-            layer.removeAnimation(forKey: "slideX")
-            guard animated else { return }
+            guard animated else {
+                drawerView.isHidden = !open
+                return
+            }
 
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.closeAnimationToken == token, !self.isOpen else { return }
+                    self.drawerView?.isHidden = true
+                }
+            }
             let animation = CASpringAnimation(keyPath: "transform.translation.x")
             animation.fromValue = from
             animation.toValue = target
@@ -189,13 +225,6 @@ struct InspectorSlideHost: NSViewRepresentable {
             animation.initialVelocity = 0
             animation.duration = animation.settlingDuration
             layer.add(animation, forKey: "slideX")
-        }
-
-        private func setDrawerTranslation(_ translation: CGFloat) {
-            guard let layer = drawerView?.layer else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.transform = CATransform3DMakeTranslation(translation, 0, 0)
             CATransaction.commit()
         }
 

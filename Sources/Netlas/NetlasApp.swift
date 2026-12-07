@@ -93,6 +93,10 @@ struct NetlasApp: App {
                 Button("载入示范数据…") {
                     store.pendingDemoReset = true
                 }
+                Button("清空为空白工作区…") {
+                    store.pendingClearWorkspace = true
+                }
+                .disabled(store.data.projects.isEmpty)
             }
         }
     }

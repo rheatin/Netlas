@@ -10,6 +10,7 @@ struct WorkspaceSettingsSheet: View {
 
     @State private var selectedTab = 0
     @State private var showDemoConfirm = false
+    @State private var showClearConfirm = false
     @State private var backupStatus: String?
 
     init(store: AppStore, initialTab: Int = 0) {
@@ -70,6 +71,19 @@ struct WorkspaceSettingsSheet: View {
         } message: {
             Text("当前所有\(store.vocabulary.projectNoun)、节点、关联与提醒将被示范数据替换。可使用 ⌘Z 撤销。")
         }
+        .confirmationDialog(
+            "清空为空白工作区？",
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("清空并回到空白页", role: .destructive) {
+                store.resetToEmptyWorkspace()
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将清空当前所有\(store.vocabulary.projectNoun)、节点与关联，保留「\(store.data.workspaceTemplate.title)」行业模板与每日自动备份。可使用 ⌘Z 撤销。")
+        }
     }
 
     private var header: some View {
@@ -124,6 +138,11 @@ struct WorkspaceSettingsSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button("清空为空白工作区…") {
+                        showClearConfirm = true
+                    }
+                    .controlSize(.small)
+                    .disabled(store.data.projects.isEmpty)
                     Button("载入当前行业示范数据…") {
                         showDemoConfirm = true
                     }

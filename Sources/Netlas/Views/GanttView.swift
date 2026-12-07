@@ -74,7 +74,7 @@ struct GanttView: View {
     private var ganttBody: some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
-                let now = Date()
+                let now = minuteQuantizedNow()
                 let scopedNodes = store.scopedNodes
                 let scopedProjects = store.scopedProjects
                 let scopedIDs = Set(scopedNodes.map(\.id))
@@ -90,7 +90,8 @@ struct GanttView: View {
                         projects: scopedProjects,
                         links: visibleLinks,
                         scale: pxPerDay,
-                        related: related
+                        // 选中态不再参与布局哈希：点击节点时时间轴几何 100% 复用。
+                        related: nil
                     )
                 ) {
                     GanttLayout.compute(
@@ -98,7 +99,7 @@ struct GanttView: View {
                         projects: scopedProjects,
                         links: visibleLinks,
                         pxPerDay: pxPerDay,
-                        relatedNodeIDs: related,
+                        relatedNodeIDs: nil,
                         today: now
                     )
                 }
@@ -184,7 +185,7 @@ struct GanttView: View {
                             // 线条层（单次 Canvas：4 类语义关联边 + 父级汇总括号 + 父子树形连接线）
                             Canvas { context, _ in
                                 for edge in layout.edges {
-                                    let dimmed = !edge.touchesSelection
+                                    let dimmed = !touchesSelection(edge: edge, related: related)
                                     let style = edgeStrokeStyle(for: edge, nodeByID: nodeByID, now: now)
                                     context.opacity = dimmed ? 0.2 : 1
                                     context.stroke(edge.line, with: .color(style.color), style: style.stroke)
@@ -285,7 +286,7 @@ struct GanttView: View {
 
                     LegendView()
                         .padding(12)
-                        .padding(.trailing, 176)
+                        .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     if let focusedID = store.focusedProjectID {
@@ -329,6 +330,7 @@ struct GanttView: View {
                         }
                     )
                     .padding(12)
+                    .offset(x: store.selectedNodeID != nil ? -348 : 0)
                 }
                 .navigationTitle("时间轴")
                 .onAppear {
@@ -351,6 +353,16 @@ struct GanttView: View {
     }
 
     // MARK: - 语义边样式（与 NetworkGraphView 一致）
+
+    private func touchesSelection(edge: NetworkLayout.Edge, related: Set<UUID>?) -> Bool {
+        guard let related else { return true }
+        return related.contains(edge.fromID) && related.contains(edge.toID)
+    }
+
+    /// 每分钟量化一次：卡片等值比较不会被毫秒级 Date 击穿。
+    private func minuteQuantizedNow() -> Date {
+        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
+    }
 
     private func edgeStrokeStyle(
         for edge: NetworkLayout.Edge,

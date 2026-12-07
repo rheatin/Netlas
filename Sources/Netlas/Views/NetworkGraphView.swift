@@ -88,7 +88,7 @@ struct NetworkGraphView: View {
     private func graphBody(scope: (projects: [Project], nodes: [Node])) -> some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
-                let now = Date()
+                let now = minuteQuantizedNow()
                 let scopedNodes = scope.nodes
                 let scopedProjects = scope.projects
                 let visibleIDs = Set(scopedNodes.map(\.id))
@@ -98,13 +98,15 @@ struct NetworkGraphView: View {
                 let nodeByID = Dictionary(uniqueKeysWithValues: scopedNodes.map { ($0.id, $0) })
                 let linkCounts = computeLinkCounts(for: visibleLinks)
                 let related = store.relatedNodeIDs(for: store.selectedNodeID)
+                let childCounts = computeChildCounts(for: scopedNodes)
                 let layout = layoutMemo.resolve(
                     key: layoutKey(
                         nodes: scopedNodes,
                         projects: scopedProjects,
                         links: visibleLinks,
                         scale: pxPerDay,
-                        related: related
+                        // 点击节点不再让布局失效：布局几何与选中态完全解耦，变暗在 Canvas 层处理。
+                        related: nil
                     )
                 ) {
                     NetworkLayout.compute(
@@ -112,7 +114,7 @@ struct NetworkGraphView: View {
                         projects: scopedProjects,
                         links: visibleLinks,
                         pxPerDay: pxPerDay,
-                        relatedNodeIDs: related,
+                        relatedNodeIDs: nil,
                         today: now
                     )
                 }
@@ -132,7 +134,7 @@ struct NetworkGraphView: View {
                             // 边线（单次 Canvas 批量绘制：4 类语义连线 + 父子/分支点线）
                             Canvas { context, _ in
                                 for edge in layout.edges {
-                                    let dimmed = !edge.touchesSelection
+                                    let dimmed = !(touchesSelection(edge: edge, related: related))
                                     context.opacity = dimmed ? 0.14 : 1
                                     switch edge.kind {
                                     case .dependency:
@@ -191,17 +193,22 @@ struct NetworkGraphView: View {
 
                             // 节点卡（带快捷右键菜单；用 padding 定位使 ScrollViewReader 精准定位卡面区域）
                             ForEach(layout.placed, id: \.node.id) { placed in
+                                let cardNode = placed.node
+                                let cardSelected = store.selectedNodeID == cardNode.id
+                                let cardDimmed = related.map { !$0.contains(cardNode.id) } ?? false
                                 NodeCardView(
-                                    node: placed.node,
-                                    childCount: store.children(of: placed.node.id).count,
-                                    parentTitle: placed.node.parentID.flatMap { store.node(with: $0)?.title },
-                                    linkCount: linkCounts[placed.node.id] ?? 0,
-                                    isSelected: store.selectedNodeID == placed.node.id,
-                                    isDimmed: related.map { !$0.contains(placed.node.id) } ?? false,
+                                    colorScheme: colorScheme,
+                                    node: cardNode,
+                                    childCount: childCounts[cardNode.id] ?? 0,
+                                    parentTitle: cardNode.parentID.flatMap { nodeByID[$0]?.title },
+                                    linkCount: linkCounts[cardNode.id] ?? 0,
+                                    isSelected: cardSelected,
+                                    isDimmed: cardDimmed,
                                     compact: compact,
                                     now: now,
                                     vocabulary: store.vocabulary
                                 )
+                                .equatable()
                                 .onTapGesture { store.selectedNodeID = placed.node.id }
                                 .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
                                 .contextMenu { nodeContextMenu(for: placed.node) }
@@ -212,7 +219,7 @@ struct NetworkGraphView: View {
 
                             // 选中节点时的关联交点浮窗胶囊（跨案/特殊关联或有备注时显现）
                             if store.selectedNodeID != nil {
-                                ForEach(calloutEdges(from: layout.edges), id: \.id) { item in
+                                ForEach(calloutEdges(from: layout.edges, related: related), id: \.id) { item in
                                     intersectionPill(kind: item.kind, text: item.text)
                                         .position(x: item.point.x, y: item.point.y)
                                         .allowsHitTesting(false)
@@ -236,7 +243,7 @@ struct NetworkGraphView: View {
 
                     LegendView()
                         .padding(12)
-                        .padding(.trailing, 176)
+                        .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     if let focusedID = store.focusedProjectID {
@@ -280,6 +287,7 @@ struct NetworkGraphView: View {
                         }
                     )
                     .padding(12)
+                    .offset(x: store.selectedNodeID != nil ? -348 : 0)
                 }
                 .navigationTitle("网络图")
                 .onAppear {
@@ -358,9 +366,19 @@ struct NetworkGraphView: View {
         let point: CGPoint
     }
 
-    private func calloutEdges(from edges: [NetworkLayout.Edge]) -> [CalloutItem] {
+    private func touchesSelection(edge: NetworkLayout.Edge, related: Set<UUID>?) -> Bool {
+        guard let related else { return true }
+        return related.contains(edge.fromID) && related.contains(edge.toID)
+    }
+
+    /// 每分钟量化一次当前时间：卡片等值比较不会因为毫秒级 Date 变化而整画布重渲染。
+    private func minuteQuantizedNow() -> Date {
+        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
+    }
+
+    private func calloutEdges(from edges: [NetworkLayout.Edge], related: Set<UUID>?) -> [CalloutItem] {
         edges.compactMap { edge in
-            guard edge.touchesSelection,
+            guard touchesSelection(edge: edge, related: related),
                   edge.kind == .dependency,
                   let linkID = edge.linkID,
                   let linkKind = edge.linkKind,
@@ -408,6 +426,15 @@ struct NetworkGraphView: View {
         for link in links {
             counts[link.sourceNodeID, default: 0] += 1
             counts[link.targetNodeID, default: 0] += 1
+        }
+        return counts
+    }
+
+    private func computeChildCounts(for nodes: [Node]) -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for node in nodes {
+            guard let parentID = node.parentID else { continue }
+            counts[parentID, default: 0] += 1
         }
         return counts
     }

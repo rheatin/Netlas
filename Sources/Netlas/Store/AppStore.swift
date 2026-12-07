@@ -39,6 +39,9 @@ final class AppStore: ObservableObject {
 
     /// 数据文件损坏时回退到种子数据，置位供界面/报告说明。
     @Published private(set) var didFallbackToSeed = false
+    /// 数据内容版本号：任何写回数据的路径都会自增，供画布/总览缓存失效；
+    /// 选中节点等纯 UI 状态绝不自增（v0.2.2 点击性能）。
+    @Published private(set) var dataRevision: UInt64 = 0
     @Published private(set) var lastError: String?
     /// 未来版本数据或损坏文件回退时开启只读保护，绝不覆盖磁盘原文件。
     @Published private(set) var isWriteProtectedForSafety: Bool = false
@@ -339,18 +342,27 @@ final class AppStore: ObservableObject {
     /// nil 表示无选中。
     func relatedNodeIDs(for selectedID: UUID?) -> Set<UUID>? {
         guard let selectedID else { return nil }
+        // 单次线性建邻接表（O(V + E)）：旧实现每访问一个节点都要全表扫 links/children，
+        // 200 节点压力下点击会退化为 O(V * E)（v0.2.2 性能）。
+        var adjacency: [UUID: [UUID]] = [:]
+        adjacency.reserveCapacity(data.nodes.count)
+        for node in data.nodes {
+            if let parentID = node.parentID {
+                adjacency[node.id, default: []].append(parentID)
+                adjacency[parentID, default: []].append(node.id)
+            }
+        }
+        for link in data.links {
+            adjacency[link.sourceNodeID, default: []].append(link.targetNodeID)
+            adjacency[link.targetNodeID, default: []].append(link.sourceNodeID)
+        }
+
         var related: Set<UUID> = [selectedID]
         var stack = [selectedID]
         while let current = stack.popLast() {
-            guard let node = node(with: current) else { continue }
-            var neighbors: [UUID] = []
-            for link in links(involving: current) {
-                neighbors.append(link.sourceNodeID == current ? link.targetNodeID : link.sourceNodeID)
-            }
-            if let parent = node.parentID { neighbors.append(parent) }
-            neighbors += children(of: current).map(\.id)
-            for n in neighbors where related.insert(n).inserted {
-                stack.append(n)
+            guard let neighbors = adjacency[current] else { continue }
+            for neighbor in neighbors where related.insert(neighbor).inserted {
+                stack.append(neighbor)
             }
         }
         return related
@@ -498,6 +510,8 @@ final class AppStore: ObservableObject {
     // MARK: - 持久化与演示数据重置
 
     func save() {
+        // 任何 save 路径都代表数据可能已改变；先自增再走种子/只读早退，保证内存态缓存也失效。
+        dataRevision &+= 1
         syncRemindersAndBadge()
         guard !useSeedOnly else { return }
         guard !isWriteProtectedForSafety else { return }

@@ -8,7 +8,7 @@ import SwiftUI
 /// - 未触发分支（`.skipped`）：柔和透明度 + 虚线描边，保留复盘可读性而不与在办任务争抢注意力；
 /// - 四行舒展排布（224×100）：标题行 → 从属/分支行（可选）→ 日期/时分与状态行 → 元数据胶囊行（可选）。
 struct NodeCardView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    let colorScheme: ColorScheme
 
     let node: Node
     let childCount: Int
@@ -327,6 +327,23 @@ struct NodeCardView: View {
             lines.append(scope)
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// 点击节点时只重渲染 `isSelected` / `isDimmed` 真正变化的卡面；
+/// 颜色模式显式作为输入参与比较，切换明暗外观仍会刷新。
+extension NodeCardView: Equatable {
+    static func == (lhs: NodeCardView, rhs: NodeCardView) -> Bool {
+        lhs.node == rhs.node
+            && lhs.childCount == rhs.childCount
+            && lhs.parentTitle == rhs.parentTitle
+            && lhs.linkCount == rhs.linkCount
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isDimmed == rhs.isDimmed
+            && lhs.compact == rhs.compact
+            && lhs.now == rhs.now
+            && lhs.colorScheme == rhs.colorScheme
+            && lhs.vocabulary.projectNoun == rhs.vocabulary.projectNoun
     }
 }
 

@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var lastInspectorNodeID: UUID?
     @State private var safetyBannerDismissed = false
     @State private var dismissedUpdateVersion: String?
+    @AppStorage("netlas.inspectorWidth") private var inspectorWidth: Double = 344
     /// 窗口尺寸保存的防抖任务（拖动改尺寸时只在停稳后写一次，见 saveWindowSize）。
     @State private var windowSizeSaveTask: Task<Void, Never>?
     @AppStorage("netlas.windowWidth") private var storedWidth: Double = 1280
@@ -62,26 +63,36 @@ struct ContentView: View {
             SidebarView(store: store, currentView: $currentView)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 264, max: 310)
         } detail: {
-            detailView
-                .frame(minWidth: 560, minHeight: 500)
-                .overlay(alignment: .top) {
-                    VStack(spacing: 6) {
-                        AlarmOverlayBanner(store: store)
-                        if let message = store.safetyBannerMessage, !safetyBannerDismissed {
-                            safetyBanner(message)
+            ZStack(alignment: .trailing) {
+                detailView
+                    .frame(minWidth: 560, minHeight: 500)
+                    .overlay(alignment: .top) {
+                        VStack(spacing: 6) {
+                            AlarmOverlayBanner(store: store)
+                            if let message = store.safetyBannerMessage, !safetyBannerDismissed {
+                                safetyBanner(message)
+                            }
+                            if case .available(let info) = updater.state,
+                               dismissedUpdateVersion != info.version {
+                                updateAvailableBanner(info)
+                            }
                         }
-                        if case .available(let info) = updater.state,
-                           dismissedUpdateVersion != info.version {
-                            updateAvailableBanner(info)
-                        }
+                        .padding(.top, 8)
+                        .padding(.horizontal, 12)
                     }
-                    .padding(.top, 8)
-                    .padding(.horizontal, 12)
-                }
-        }
-        .inspector(isPresented: inspectorBinding) {
-            InspectorView(store: store)
-                .inspectorColumnWidth(min: 280, ideal: 330, max: 390)
+
+                // 始终保持挂载在屏幕右侧外，开启/关闭仅走 Core Animation 层平移。
+                InspectorSlideHost(
+                    store: store,
+                    selectedNodeID: store.selectedNodeID,
+                    width: displayedDrawerWidth,
+                    onWidthCommit: { finalWidth in
+                        inspectorWidth = finalWidth
+                    }
+                )
+                .zIndex(6)
+            }
+            .clipped()
         }
         .frame(minWidth: 1100, minHeight: 700)
         .onExitCommand {
@@ -150,6 +161,7 @@ struct ContentView: View {
             restoreWindowSize()
             updater.startAutoCheckTimer()
             store.startAlarmTicker()
+            PerfProbe.runIfRequested(store: store)
             if let requestedView = store.requestedView {
                 currentView = requestedView
                 store.requestedView = nil
@@ -174,7 +186,8 @@ struct ContentView: View {
                 .environmentObject(updater)
         }
         .onChange(of: store.selectedNodeID) { _, newValue in
-            if let newValue { lastInspectorNodeID = newValue }
+            guard let newValue else { return }
+            lastInspectorNodeID = newValue
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
@@ -332,11 +345,8 @@ struct ContentView: View {
             set: { if $0 == nil { store.editingProjectID = nil } })
     }
 
-    /// 选中节点才展开 Inspector（Craft 式渐进披露）。
-    private var inspectorBinding: Binding<Bool> {
-        Binding(
-            get: { store.selectedNodeID != nil },
-            set: { if !$0 { store.selectedNodeID = nil } })
+    private var displayedDrawerWidth: CGFloat {
+        min(max(CGFloat(inspectorWidth), 300), 420)
     }
 
     private var deleteDialogBinding: Binding<Bool> {

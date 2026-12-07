@@ -29,6 +29,21 @@ struct DeadlineInboxView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeFilter: SectionFilter = .all
+    /// 风险快照缓存：按数据版本 + 聚焦案件 + 归档开关 + 当前分钟失效。
+    /// 点击任意节点只改变选中态，不再重跑逾期/提醒/冲突全表扫描。
+    @State private var snapshotMemo = LayoutMemo<InboxSnapshot>()
+
+    private struct InboxSnapshot {
+        let alerts: [TriggeredAlert]
+        let conflicts: [ScheduleConflict]
+        let overdue: [Node]
+        let reminders7: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)]
+        let upcoming7: [Node]
+        let upcoming30: [Node]
+        let waiting: [Node]
+        let urgentCount: Int
+        let activeCaseCount: Int
+    }
 
     var body: some View {
         if store.data.projects.isEmpty {
@@ -39,31 +54,23 @@ struct DeadlineInboxView: View {
     }
 
     private var populatedBody: some View {
-        let now = Date()
+        let now = minuteQuantizedNow()
         let focusedProject = store.focusedProjectID.flatMap { store.project(with: $0) }
         let focusedID = focusedProject?.id
 
-        let alerts = store.unresolvedAlerts.filter { alert in
-            guard let focusedID else { return true }
-            return store.node(with: alert.sourceNodeID)?.projectID == focusedID
-                || store.node(with: alert.targetNodeID)?.projectID == focusedID
+        let snapshot = snapshotMemo.resolve(
+            key: inboxSnapshotKey(focusedID: focusedID, now: now)
+        ) {
+            makeSnapshot(focusedID: focusedID, now: now)
         }
-        let overdue = store.overdueNodes(now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let reminders7 = store.dueReminders(withinDays: 7, now: now).filter { focusedID == nil || $0.node.projectID == focusedID }
-        let upcoming7 = store.upcomingDeadlines(withinDays: 7, now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let upcoming30 = store.upcomingDeadlines(withinDays: 30, fromOffsetDays: 8, now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let waiting = store.waitingNodes.filter { focusedID == nil || $0.projectID == focusedID }
-        let conflicts = store.scheduleConflicts().filter { conflict in
-            guard let focusedID else { return true }
-            return store.node(with: conflict.nodeAID)?.projectID == focusedID
-                || store.node(with: conflict.nodeBID)?.projectID == focusedID
-        }
-
-        let urgentCount: Int = {
-            guard let focusedID else { return store.urgentBadgeCount(now: now) }
-            let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter { $0.node.projectID == focusedID }.count
-            return overdue.count + alerts.count + dueTodayCount
-        }()
+        let alerts = snapshot.alerts
+        let conflicts = snapshot.conflicts
+        let overdue = snapshot.overdue
+        let reminders7 = snapshot.reminders7
+        let upcoming7 = snapshot.upcoming7
+        let upcoming30 = snapshot.upcoming30
+        let waiting = snapshot.waiting
+        let urgentCount = snapshot.urgentCount
 
         let allEmpty = alerts.isEmpty
             && conflicts.isEmpty
@@ -73,7 +80,7 @@ struct DeadlineInboxView: View {
             && upcoming30.isEmpty
             && waiting.isEmpty
 
-        let activeCaseCount = store.data.projects.filter { !$0.isArchived }.count
+        let activeCaseCount = snapshot.activeCaseCount
 
         return ZStack {
             WarmCanvasBackground()
@@ -82,7 +89,7 @@ struct DeadlineInboxView: View {
                 .onTapGesture { store.selectedNodeID = nil }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 12) {
                         headerSection(now: now, activeCaseCount: activeCaseCount, urgentCount: urgentCount)
 
@@ -167,9 +174,58 @@ struct DeadlineInboxView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity)
+                .padding(.trailing, store.selectedNodeID != nil ? 344 : 0)
             }
         }
         .navigationTitle("提醒总览")
+    }
+
+    private func minuteQuantizedNow() -> Date {
+        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
+    }
+
+    private func inboxSnapshotKey(focusedID: UUID?, now: Date) -> Int {
+        var hasher = Hasher()
+        hasher.combine(store.dataRevision)
+        hasher.combine(focusedID)
+        hasher.combine(store.showArchivedProjects)
+        hasher.combine(Int(floor(now.timeIntervalSinceReferenceDate / 60)))
+        return hasher.finalize()
+    }
+
+    private func makeSnapshot(focusedID: UUID?, now: Date) -> InboxSnapshot {
+        let alerts = store.unresolvedAlerts.filter { alert in
+            guard let focusedID else { return true }
+            return store.node(with: alert.sourceNodeID)?.projectID == focusedID
+                || store.node(with: alert.targetNodeID)?.projectID == focusedID
+        }
+        let overdue = store.overdueNodes(now: now).filter { focusedID == nil || $0.projectID == focusedID }
+        let reminders7 = store.dueReminders(withinDays: 7, now: now).filter { focusedID == nil || $0.node.projectID == focusedID }
+        let upcoming7 = store.upcomingDeadlines(withinDays: 7, now: now).filter { focusedID == nil || $0.projectID == focusedID }
+        let upcoming30 = store.upcomingDeadlines(withinDays: 30, fromOffsetDays: 8, now: now).filter { focusedID == nil || $0.projectID == focusedID }
+        let waiting = store.waitingNodes.filter { focusedID == nil || $0.projectID == focusedID }
+        let conflicts = store.scheduleConflicts().filter { conflict in
+            guard let focusedID else { return true }
+            return store.node(with: conflict.nodeAID)?.projectID == focusedID
+                || store.node(with: conflict.nodeBID)?.projectID == focusedID
+        }
+        let urgentCount: Int = {
+            guard let focusedID else { return store.urgentBadgeCount(now: now) }
+            let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter { $0.node.projectID == focusedID }.count
+            return overdue.count + alerts.count + dueTodayCount
+        }()
+        let activeCaseCount = store.data.projects.filter { !$0.isArchived }.count
+        return InboxSnapshot(
+            alerts: alerts,
+            conflicts: conflicts,
+            overdue: overdue,
+            reminders7: reminders7,
+            upcoming7: upcoming7,
+            upcoming30: upcoming30,
+            waiting: waiting,
+            urgentCount: urgentCount,
+            activeCaseCount: activeCaseCount
+        )
     }
 
     // MARK: - Header
@@ -769,7 +825,7 @@ struct DeadlineInboxView: View {
         return VStack(alignment: .leading, spacing: 10) {
             sectionHeader(title, count: items.count, systemImage: "bell.badge.fill", tint: .orange)
 
-            VStack(spacing: 8) {
+            LazyVStack(spacing: 8) {
                 ForEach(items, id: \.rule.id) { item in
                     reminderCard(item, now: now)
                 }

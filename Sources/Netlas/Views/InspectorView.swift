@@ -19,486 +19,178 @@ private enum ReminderComposerMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// Inspector（右侧栏）：选中节点的完整编辑器。
-/// 按 Apple HIG macOS 26 Inspector 组织：状态横幅 → 基本信息 → 时间与期限 → 子动作清单 → 阶梯提醒 → 所属案件与层级 → 关联与交集 → 危险区。
+private enum InspectorDateField: Hashable {
+    case start
+    case end
+}
+
+private struct InspectorDocumentTaskKey: Equatable {
+    let nodeID: UUID
+    let attachments: [DocumentAttachment]
+}
+
+/// Inspector（右侧抽屉）：选中节点的完整编辑器。
+/// 各卡片均为独立 View 类型，避免一个巨型泛型 TupleView 在打开或切换节点时触发昂贵类型解析。
 struct InspectorView: View {
     @ObservedObject var store: AppStore
+    let nodeID: UUID?
 
-    @State private var showDeleteConfirm = false
-    @State private var newChecklistTitle = ""
-    @State private var showAddReminder = false
-    @State private var newScheduleMode: ReminderComposerMode = .daysBefore
-    @State private var newDaysBefore = 3
-    @State private var newReminderHour = 9
-    @State private var newReminderMinute = 0
-    @State private var newMinutesBefore = 30
-    @State private var newExactDate = Date().addingTimeInterval(3600)
-    @State private var newUrgency: ReminderUrgency = .standard
-    @State private var newReminderMessage = ""
-    @State private var showNewLinkSheet = false
-    @State private var editingLink: NodeLink?
-    @State private var showDocumentManager = false
-    @State private var documentDropTargeted = false
+    @State private var titleDraft = ""
+    @State private var scopeDraft = ""
+    @State private var notesDraft = ""
+    @State private var isSyncingDrafts = false
+    @State private var openDateField: InspectorDateField?
+
+    @MainActor
+    init(store: AppStore, nodeID: UUID?) {
+        self.store = store
+        self.nodeID = nodeID
+        let node = nodeID.flatMap { store.node(with: $0) }
+        _titleDraft = State(initialValue: node?.title ?? "")
+        _scopeDraft = State(initialValue: node?.scopeSummary ?? "")
+        _notesDraft = State(initialValue: node?.notes ?? "")
+    }
 
     var body: some View {
         Group {
-            if let nodeID = store.selectedNodeID, store.node(with: nodeID) != nil {
-                editor(for: nodeID)
+            if let nodeID, let node = store.node(with: nodeID) {
+                editor(node: node, nodeID: nodeID)
             } else {
-                ContentUnavailableView {
-                    Label("未选中节点", systemImage: "sidebar.right")
-                } description: {
-                    Text("在提醒总览、网络图、时间轴或侧栏中点选一个节点，即可在此编辑详情。")
-                }
-                .background(WarmCanvasBackground())
+                unavailableState
             }
-        }
-        .onChange(of: store.selectedNodeID) { _, _ in
-            resetTransientDrafts()
         }
     }
 
-    private func editor(for nodeID: UUID) -> some View {
-        let binding = Binding<Node>(
-            get: {
-                store.node(with: nodeID) ?? Node(
-                    title: "",
-                    projectID: store.data.projects.first?.id ?? AppData.huashengProjectID,
-                    kind: .task,
-                    status: .notStarted,
-                    start: Date(),
-                    end: Date()
-                )
-            },
-            set: { store.updateNode($0) }
-        )
-        let node = binding.wrappedValue
+    private var unavailableState: some View {
+        ContentUnavailableView {
+            Label("未选中节点", systemImage: "sidebar.right")
+        } description: {
+            Text("在提醒总览、网络图、时间轴或侧栏中点选一个节点，即可在此编辑详情。")
+        }
+        .background(WarmCanvasBackground())
+    }
+
+    private func editor(node: Node, nodeID: UUID) -> some View {
         let now = Date()
         let isOverdue = node.isOverdue(relativeTo: now)
         let isStatutoryActive = node.deadlineKind == .statutory && !node.status.isTerminal
-        let progress = node.checklistProgress
-        let morningHour = store.reminderScheduler.dailyBriefingHour
-        let morningMinute = store.reminderScheduler.dailyBriefingMinute
-        let sortedReminders = node.reminders.sorted { lhs, rhs in
-            let lhsDate = lhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
-            let rhsDate = rhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
-            if lhsDate != rhsDate { return lhsDate < rhsDate }
-            return lhs.message < rhs.message
-        }
-        let sameCaseParents = sameCaseParentCandidates(for: node)
         let relatedLinks = store.links(involving: nodeID)
-        let currentProjectColor = store.project(with: node.projectID)?.color.color ?? .secondary
+        let currentProject = store.project(with: node.projectID)
 
-        return Form {
-            if isOverdue || isStatutoryActive {
-                Section {
-                    deadlineBanner(node: node, isOverdue: isOverdue, now: now)
-                }
+        return VStack(spacing: 0) {
+            InspectorHeaderBar(project: currentProject) {
+                store.selectedNodeID = nil
             }
+            Divider().opacity(0.45)
 
-            // MARK: Section 1 — 基本信息
-            Section("基本信息") {
-                TextField("标题", text: binding.title)
-
-                Picker("类型", selection: binding.kind) {
-                    ForEach(NodeKind.allCases) { kind in
-                        Label(kind.label, systemImage: kind.systemImage).tag(kind)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if isOverdue || isStatutoryActive {
+                        InspectorDeadlineBanner(store: store, node: node, isOverdue: isOverdue, now: now)
                     }
-                }
-
-                Picker("状态", selection: binding.status) {
-                    ForEach(NodeStatus.allCases) { status in
-                        Label(status.label, systemImage: status.systemImage).tag(status)
-                    }
-                }
-
-                Picker("期限性质", selection: binding.deadlineKind) {
-                    ForEach(DeadlineKind.allCases) { kind in
-                        Text(store.vocabulary.deadlineLabel(for: kind)).tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("事项范围与边界")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        "",
-                        text: scopeSummaryBinding(binding),
-                        prompt: Text("例：含一审举证质证，不含司法鉴定"),
-                        axis: .vertical
+                    InspectorBasicInfoCard(
+                        store: store,
+                        node: node,
+                        nodeID: nodeID,
+                        titleDraft: $titleDraft,
+                        scopeDraft: $scopeDraft,
+                        notesDraft: $notesDraft
                     )
-                    .labelsHidden()
-                    .lineLimit(2...4)
-                    .textFieldStyle(.plain)
-                    .padding(6)
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("备注")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        "",
-                        text: notesBinding(binding),
-                        prompt: Text("记录案情要点、经办法官联系记录或复盘备注"),
-                        axis: .vertical
+                    InspectorTimingCard(
+                        store: store,
+                        node: node,
+                        nodeID: nodeID,
+                        openDateField: $openDateField
                     )
-                    .labelsHidden()
-                    .lineLimit(2...5)
-                    .textFieldStyle(.plain)
-                    .padding(6)
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
+                    InspectorChecklistCard(store: store, node: node, nodeID: nodeID)
+                    InspectorRemindersCard(store: store, node: node, nodeID: nodeID)
+                    InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
+                    InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
+                    InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
+                    InspectorDangerCard(store: store, node: node, nodeID: nodeID)
                 }
-            }
-
-            // MARK: Section 2 — 时间与期限
-            Section("时间与期限") {
-                Toggle("精确到时分", isOn: binding.includesTime)
-
-                DatePicker(
-                    "开始",
-                    selection: binding.start,
-                    displayedComponents: node.includesTime ? [.date, .hourAndMinute] : .date
-                )
-
-                DatePicker(
-                    "截止",
-                    selection: binding.end,
-                    displayedComponents: node.includesTime ? [.date, .hourAndMinute] : .date
-                )
-
-                if node.deadlineKind == .statutory && node.reminders.isEmpty {
-                    Button {
-                        var updated = node
-                        updated.reminders = ReminderRule.statutorySafetyLadder()
-                        store.updateNode(updated)
-                    } label: {
-                        Label("一键补齐 30/7/1 天防线", systemImage: "shield.lefthalf.filled")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("自动添加硬死线前 30 天、7 天与 1 天的三级提醒")
-                }
-            }
-
-            // MARK: Section 3 — 子动作清单
-            Section {
-                ForEach(node.checklist) { item in
-                    HStack(spacing: 8) {
-                        Button {
-                            store.toggleChecklistItem(nodeID: nodeID, itemID: item.id)
-                        } label: {
-                            Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 15))
-                                .foregroundStyle(item.isDone ? Color.green : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-
-                        Text(item.title)
-                            .font(.system(size: 13))
-                            .strikethrough(item.isDone)
-                            .foregroundStyle(item.isDone ? .secondary : .primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button {
-                            store.deleteChecklistItem(nodeID: nodeID, itemID: item.id)
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("删除此子动作")
-                    }
-                    .padding(.vertical, 1)
-                }
-
-                HStack(spacing: 6) {
-                    TextField("", text: $newChecklistTitle, prompt: Text("添加子动作，回车确认…"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit {
-                            submitChecklistItem(nodeID: nodeID)
-                        }
-
-                    Button {
-                        submitChecklistItem(nodeID: nodeID)
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(trimmedChecklistTitle.isEmpty ? Color.secondary.opacity(0.45) : Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(trimmedChecklistTitle.isEmpty)
-                    .help("添加子动作")
-                }
-            } header: {
-                HStack {
-                    Text("子动作清单")
-                    Spacer()
-                    if progress.total > 0 {
-                        let allDone = progress.done == progress.total
-                        Text("\(progress.done)/\(progress.total)")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(allDone ? Color.green : Color.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background((allDone ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
-                    }
-                }
-            }
-
-            // MARK: Section 4 — 阶梯提醒
-            Section {
-                if sortedReminders.isEmpty && !showAddReminder {
-                    Text("尚未配置提醒，可点击右上角套用诉讼模板或自定义添加。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(sortedReminders) { rule in
-                    reminderRow(rule: rule, node: node, nodeID: nodeID)
-                }
-
-                DisclosureGroup("添加自定义提醒", isExpanded: $showAddReminder) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker("提醒方式", selection: $newScheduleMode) {
-                            ForEach(ReminderComposerMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-
-                        scheduleComposerFields
-
-                        Picker("提醒强度", selection: $newUrgency) {
-                            ForEach(ReminderUrgency.allCases) { urgency in
-                                Label(urgency.label, systemImage: urgency.systemImage).tag(urgency)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        TextField("提醒事项", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
-
-                        HStack {
-                            Spacer()
-                            Button("添加") {
-                                submitCustomReminder(nodeID: nodeID)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(trimmedReminderMessage.isEmpty)
-                        }
-                    }
-                    .padding(.top, 6)
-                }
-            } header: {
-                HStack {
-                    Text("阶梯提醒")
-                    Spacer()
-                    Menu {
-                        ForEach(store.vocabulary.reminderTemplates) { preset in
-                            Button(preset.label) {
-                                store.applyReminderTemplate(nodeID: nodeID, preset: preset)
-                            }
-                        }
-                    } label: {
-                        Label("套用模板", systemImage: "wand.and.stars")
-                            .font(.caption)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
-            }
-
-            // MARK: Section 5 — 关联文档与卷宗
-            Section {
-                if node.attachments.isEmpty {
-                    Text("尚未关联文档。可直接把文件或文件夹拖到此区域。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(node.attachments.prefix(5))) { attachment in
-                        documentRow(attachment, nodeID: nodeID)
-                    }
-                    if node.attachments.count > 5 {
-                        Text("另有 \(node.attachments.count - 5) 份文档，可在卷宗管理中查看。")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        addDocuments(to: nodeID)
-                    } label: {
-                        Label("添加文件或文件夹", systemImage: "plus")
-                            .font(.caption)
-                    }
-
-                    if !node.attachments.isEmpty {
-                        Button {
-                            showDocumentManager = true
-                        } label: {
-                            Label("管理卷宗（\(node.attachments.count)）…", systemImage: "folder")
-                                .font(.caption)
-                        }
-                    }
-                }
-
-                Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            } header: {
-                HStack {
-                    Text("关联文档与卷宗")
-                    Spacer()
-                    if !node.attachments.isEmpty {
-                        Text("\(node.attachments.count)")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.secondary.opacity(0.14), in: Capsule())
-                    }
-                }
-            }
-            .onDrop(of: [.fileURL], isTargeted: $documentDropTargeted) { providers in
-                handleDocumentDrop(providers, nodeID: nodeID)
-            }
-            .overlay {
-                if documentDropTargeted {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(
-                            Color.accentColor.opacity(0.7),
-                            style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
-                        )
-                }
-            }
-
-            // MARK: Section 6 — 所属案件与层级
-            Section("所属\(store.vocabulary.projectNoun)与层级") {
-                Picker(selection: projectBinding(binding)) {
-                    ForEach(store.data.projects) { project in
-                        let title = project.isArchived ? "\(project.name)（已归档）" : project.name
-                        Text("\(Text("●").foregroundStyle(project.color.color)) \(title)")
-                            .tag(project.id)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(currentProjectColor)
-                            .frame(width: 8, height: 8)
-                        Text("所属\(store.vocabulary.projectNoun)")
-                    }
-                }
-
-                Picker("上级节点", selection: binding.parentID) {
-                    Text("无（顶层节点）").tag(nil as UUID?)
-                    ForEach(sameCaseParents) { candidate in
-                        Text(candidate.title).tag(Optional(candidate.id))
-                    }
-                }
-                .disabled(sameCaseParents.isEmpty)
-            }
-
-            // MARK: Section 7 — 关联与交集
-            Section {
-                if relatedLinks.isEmpty {
-                    Text("暂无关联节点，可添加先决依赖、共用证据、排期冲突或关联参考。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(relatedLinks) { link in
-                        linkCard(link: link, currentNodeID: nodeID)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        showNewLinkSheet = true
-                    } label: {
-                        Label("添加关联 / 交集", systemImage: "plus")
-                    }
-
-                    Button {
-                        store.focusInRelationGraph(.node(nodeID))
-                    } label: {
-                        Label("在关系图谱中聚焦", systemImage: "network")
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("关联与交集")
-                    Spacer()
-                    if !relatedLinks.isEmpty {
-                        Text("\(relatedLinks.count)")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            // MARK: Section 8 — 危险区
-            Section("危险区") {
-                Button("删除节点", role: .destructive) {
-                    showDeleteConfirm = true
-                }
-                .confirmationDialog(
-                    "删除「\(node.title)」？",
-                    isPresented: $showDeleteConfirm,
-                    titleVisibility: .visible
-                ) {
-                    Button("删除", role: .destructive) {
-                        store.deleteNode(nodeID)
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。此操作无法撤销。")
-                }
+                .padding(14)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .background(WarmCanvasBackground())
-        .safeAreaInset(edge: .top, spacing: 0) {
-            inspectorHeader
+        .onChange(of: nodeID, initial: true) { _, newID in
+            syncDrafts(for: newID)
+            openDateField = nil
         }
-        .navigationTitle("节点详情")
-        .sheet(isPresented: $showNewLinkSheet) {
-            LinkEditorSheet(store: store, currentNode: node)
+        .onChange(of: titleDraft) { _, newValue in
+            guard !isSyncingDrafts, let current = store.node(with: nodeID), current.title != newValue else { return }
+            inspectorUpdateNode(store, nodeID: nodeID) { $0.title = newValue }
         }
-        .sheet(item: $editingLink) { link in
-            LinkEditorSheet(store: store, currentNode: node, existingLink: link)
+        .onChange(of: scopeDraft) { _, newValue in
+            guard !isSyncingDrafts else { return }
+            let normalized: String? = newValue.isEmpty ? nil : newValue
+            guard let current = store.node(with: nodeID), current.scopeSummary != normalized else { return }
+            inspectorUpdateNode(store, nodeID: nodeID) { $0.scopeSummary = normalized }
         }
-        .sheet(isPresented: $showDocumentManager) {
-            DocumentManagerSheet(store: store, nodeID: nodeID)
+        .onChange(of: notesDraft) { _, newValue in
+            guard !isSyncingDrafts else { return }
+            let normalized: String? = newValue.isEmpty ? nil : newValue
+            guard let current = store.node(with: nodeID), current.notes != normalized else { return }
+            inspectorUpdateNode(store, nodeID: nodeID) { $0.notes = normalized }
+        }
+        .onChange(of: node.title) { _, newValue in
+            if titleDraft != newValue { titleDraft = newValue }
+        }
+        .onChange(of: node.scopeSummary) { _, newValue in
+            let normalized = newValue ?? ""
+            if scopeDraft != normalized { scopeDraft = normalized }
+        }
+        .onChange(of: node.notes) { _, newValue in
+            let normalized = newValue ?? ""
+            if notesDraft != normalized { notesDraft = normalized }
         }
     }
 
-    // MARK: - Subviews
+    private func syncDrafts(for newID: UUID?) {
+        isSyncingDrafts = true
+        defer { isSyncingDrafts = false }
+        guard let newID, let node = store.node(with: newID) else {
+            titleDraft = ""
+            scopeDraft = ""
+            notesDraft = ""
+            return
+        }
+        titleDraft = node.title
+        scopeDraft = node.scopeSummary ?? ""
+        notesDraft = node.notes ?? ""
+    }
+}
 
-    private var inspectorHeader: some View {
+private struct InspectorHeaderBar: View {
+    let project: Project?
+    let onClose: () -> Void
+
+    var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "sidebar.right")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("节点详情")
-                .font(.system(size: 12, weight: .semibold))
-            Spacer()
-            Button {
-                store.selectedNodeID = nil
-            } label: {
+            if let project {
+                Circle()
+                    .fill(project.color.color)
+                    .frame(width: 8, height: 8)
+                Text(project.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text("节点详情")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            } else {
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("节点详情")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+
+            Spacer(minLength: 6)
+
+            Button(action: onClose) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
@@ -507,21 +199,25 @@ struct InspectorView: View {
             .help("收起节点详情")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.bar)
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.5)
-        }
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.035))
     }
+}
 
-    private func deadlineBanner(node: Node, isOverdue: Bool, now: Date) -> some View {
+private struct InspectorDeadlineBanner: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let isOverdue: Bool
+    let now: Date
+
+    var body: some View {
         let tint: Color = isOverdue ? .red : .orange
         let icon = isOverdue ? "exclamationmark.octagon.fill" : DeadlineKind.statutory.systemImage
         let prefix = isOverdue ? "已逾期" : store.vocabulary.hardDeadlineLabel
 
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tint)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -535,7 +231,7 @@ struct InspectorView: View {
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             if isOverdue && node.deadlineKind == .statutory {
                 Text(store.vocabulary.hardDeadlineLabel)
@@ -546,365 +242,763 @@ struct InspectorView: View {
                     .background(Color.red.opacity(0.14), in: Capsule())
             }
         }
-        .padding(.vertical, 4)
-        .listRowBackground(tint.opacity(0.10))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            tint.opacity(0.10),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+        }
+    }
+}
+
+private struct InspectorCard<Content: View>: View {
+    let title: String
+    let trailing: AnyView?
+    let content: Content
+
+    init(_ title: String, trailing: AnyView? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.trailing = trailing
+        self.content = content()
     }
 
-    private func reminderRow(rule: ReminderRule, node: Node, nodeID: UUID) -> some View {
-        let triggerDate = rule.triggerDate(
-            for: node,
-            morningHour: store.reminderScheduler.dailyBriefingHour,
-            morningMinute: store.reminderScheduler.dailyBriefingMinute
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if let trailing {
+                    trailing
+                }
+            }
+            content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        let now = Date()
-        let morningHour = store.reminderScheduler.dailyBriefingHour
-        let morningMinute = store.reminderScheduler.dailyBriefingMinute
-        let escalation = rule.escalationState(
-            for: node,
-            siblingRules: node.reminders,
-            now: now,
-            morningHour: morningHour,
-            morningMinute: morningMinute
-        )
-        let isAlarm = rule.effectiveUrgency(
-            for: node,
-            siblingRules: node.reminders,
-            now: now,
-            morningHour: morningHour,
-            morningMinute: morningMinute
-        ) == .alarm
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+        }
+    }
+}
 
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                if isAlarm {
-                    HStack(spacing: 3) {
-                        Image(systemName: "alarm.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("闹钟")
-                            .font(.system(size: 10, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(rule.isDismissed ? Color.secondary : Color.red)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background((rule.isDismissed ? Color.secondary : Color.red).opacity(0.13), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
+private struct InspectorCountBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.14), in: Capsule())
+    }
+}
+
+private struct InspectorFieldLabel: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct InspectorFieldSurface<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(7)
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(0.55),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.20), lineWidth: 1)
+            }
+    }
+}
+
+private struct InspectorSelectPill: View {
+    let systemImage: String
+    let text: String
+    var tint: Color = .primary
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(tint.opacity(0.08), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(tint.opacity(0.18), lineWidth: 1)
+        }
+        .contentShape(Capsule())
+    }
+}
+
+private struct InspectorBadge: View {
+    let icon: String?
+    let text: String
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.13), in: Capsule())
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct InspectorProgressBadge: View {
+    let done: Int
+    let total: Int
+
+    var body: some View {
+        let allDone = done == total
+        Text("\(done)/\(total)")
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(allDone ? Color.green : Color.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background((allDone ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+    }
+}
+
+private struct InspectorBasicInfoCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+    @Binding var titleDraft: String
+    @Binding var scopeDraft: String
+    @Binding var notesDraft: String
+
+    @State private var showKindPopover = false
+    @State private var showStatusPopover = false
+
+    var body: some View {
+        InspectorCard("基本信息") {
+            InspectorFieldSurface {
+                TextField("", text: $titleDraft, prompt: Text("节点标题"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .onSubmit { commitTitle() }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    showKindPopover = true
+                } label: {
+                    InspectorSelectPill(systemImage: node.kind.systemImage, text: node.kind.label)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .popover(isPresented: $showKindPopover, arrowEdge: .bottom) {
+                    kindPicker
                 }
 
-                if escalation.isEscalated {
-                    HStack(spacing: 3) {
-                        Image(systemName: "alarm.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("未确认升级")
-                            .font(.system(size: 10, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.14), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
+                Button {
+                    showStatusPopover = true
+                } label: {
+                    InspectorSelectPill(
+                        systemImage: node.status.systemImage,
+                        text: node.status.label,
+                        tint: node.status.color
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .popover(isPresented: $showStatusPopover, arrowEdge: .bottom) {
+                    statusPicker
                 }
 
-                Text(rule.shortOffsetLabel)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .foregroundStyle(rule.isDismissed ? Color.secondary : Color.orange)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background((rule.isDismissed ? Color.secondary : Color.orange).opacity(0.14), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+            }
 
-                Spacer(minLength: 6)
-
-                if rule.isDismissed {
-                    Text("已处理")
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                } else {
-                    Menu {
-                        ForEach(SnoozeOption.allCases) { option in
-                            Button(option.label) {
-                                store.snoozeReminder(
-                                    nodeID: nodeID,
-                                    ruleID: rule.id,
-                                    option: option
+            VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "期限性质")
+                HStack(spacing: 2) {
+                    ForEach(DeadlineKind.allCases) { kind in
+                        let isActive = node.deadlineKind == kind
+                        Button {
+                            inspectorUpdateNode(store, nodeID: nodeID) { $0.deadlineKind = kind }
+                        } label: {
+                            Text(store.vocabulary.deadlineLabel(for: kind))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isActive ? Color.accentColor.opacity(0.18) : Color.clear,
+                                    in: Capsule()
                                 )
-                            }
+                                .foregroundStyle(isActive ? .primary : .secondary)
                         }
-                    } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("推迟此提醒")
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+                .fixedSize()
+            }
 
+            VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "事项范围与边界")
+                InspectorFieldSurface {
+                    TextField(
+                        "",
+                        text: $scopeDraft,
+                        prompt: Text("例：含一审举证质证，不含司法鉴定"),
+                        axis: .vertical
+                    )
+                    .labelsHidden()
+                    .lineLimit(2...4)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "备注")
+                InspectorFieldSurface {
+                    TextField(
+                        "",
+                        text: $notesDraft,
+                        prompt: Text("记录案情要点、经办法官联系记录或复盘备注"),
+                        axis: .vertical
+                    )
+                    .labelsHidden()
+                    .lineLimit(2...5)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                }
+            }
+        }
+    }
+
+    private var kindPicker: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(NodeKind.allCases) { kind in
+                pickerRow(
+                    systemImage: kind.systemImage,
+                    label: kind.label,
+                    isSelected: node.kind == kind,
+                    tint: .primary
+                ) {
+                    inspectorUpdateNode(store, nodeID: nodeID) { $0.kind = kind }
+                    showKindPopover = false
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 180)
+    }
+
+    private var statusPicker: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(NodeStatus.allCases) { status in
+                pickerRow(
+                    systemImage: status.systemImage,
+                    label: status.label,
+                    isSelected: node.status == status,
+                    tint: status.color
+                ) {
+                    inspectorUpdateNode(store, nodeID: nodeID) { $0.status = status }
+                    showStatusPopover = false
+                }
+            }
+        }
+        .padding(6)
+        .frame(width: 180)
+    }
+
+    private func pickerRow(
+        systemImage: String,
+        label: String,
+        isSelected: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 16)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 12)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.10) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func commitTitle() {
+        guard let current = store.node(with: nodeID), current.title != titleDraft else { return }
+        inspectorUpdateNode(store, nodeID: nodeID) { $0.title = titleDraft }
+    }
+}
+
+private struct InspectorTimingCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+    @Binding var openDateField: InspectorDateField?
+
+    var body: some View {
+        InspectorCard("时间与期限") {
+            Toggle(
+                "精确到时分",
+                isOn: Binding(
+                    get: { store.node(with: nodeID)?.includesTime ?? node.includesTime },
+                    set: { newValue in
+                        inspectorUpdateNode(store, nodeID: nodeID) { $0.includesTime = newValue }
+                    }
+                )
+            )
+            .font(.system(size: 12))
+
+            VStack(spacing: 8) {
+                InspectorDateRow(
+                    store: store,
+                    node: node,
+                    nodeID: nodeID,
+                    field: .start,
+                    title: "开始",
+                    openDateField: $openDateField
+                )
+                InspectorDateRow(
+                    store: store,
+                    node: node,
+                    nodeID: nodeID,
+                    field: .end,
+                    title: "截止",
+                    openDateField: $openDateField
+                )
+            }
+
+            if node.deadlineKind == .statutory && node.reminders.isEmpty {
+                Button {
+                    inspectorUpdateNode(store, nodeID: nodeID) {
+                        $0.reminders = ReminderRule.statutorySafetyLadder()
+                    }
+                } label: {
+                    Label("一键补齐 30/7/1 天防线", systemImage: "shield.lefthalf.filled")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("自动添加硬死线前 30 天、7 天与 1 天的三级提醒")
+            }
+        }
+    }
+}
+
+private struct InspectorDateRow: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+    let field: InspectorDateField
+    let title: String
+    @Binding var openDateField: InspectorDateField?
+
+    var body: some View {
+        let date = field == .start ? node.start : node.end
+        let text = node.includesTime
+            ? DateFormats.shortWithTime.string(from: date)
+            : DateFormats.short.string(from: date)
+
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .leading)
+
+            Button {
+                openDateField = field
+            } label: {
+                HStack(spacing: 5) {
+                    Text(text)
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Image(systemName: "calendar")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+                }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: dateEditorBinding, arrowEdge: .trailing) {
+                dateEditorPopover
+            }
+
+            Spacer(minLength: 0)
+
+            stepDateButton("-1天", days: -1)
+            stepDateButton("+1天", days: 1)
+        }
+    }
+
+    private var dateEditorBinding: Binding<Bool> {
+        Binding(
+            get: { openDateField == field },
+            set: { isOpen in
+                if isOpen {
+                    openDateField = field
+                } else if openDateField == field {
+                    openDateField = nil
+                }
+            }
+        )
+    }
+
+    private var dateEditorPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("\(title)日期")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button("完成") {
+                    openDateField = nil
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
+            DatePicker(
+                "",
+                selection: dateBinding,
+                displayedComponents: [.date]
+            )
+            .datePickerStyle(.graphical)
+            .labelsHidden()
+
+            if node.includesTime {
+                DatePicker(
+                    "时间",
+                    selection: dateBinding,
+                    displayedComponents: [.hourAndMinute]
+                )
+                .datePickerStyle(.field)
+            }
+        }
+        .padding(12)
+        .frame(width: 290)
+    }
+
+    private var dateBinding: Binding<Date> {
+        Binding(
+            get: {
+                guard let node = store.node(with: nodeID) else { return Date() }
+                return field == .start ? node.start : node.end
+            },
+            set: { newValue in
+                inspectorUpdateNode(store, nodeID: nodeID) { node in
+                    if field == .start {
+                        node.start = newValue
+                    } else {
+                        node.end = newValue
+                    }
+                }
+            }
+        )
+    }
+
+    private func stepDateButton(_ label: String, days: Int) -> some View {
+        Button(label) {
+            inspectorUpdateNode(store, nodeID: nodeID) { node in
+                let calendar = Calendar.current
+                if field == .start {
+                    node.start = calendar.date(byAdding: .day, value: days, to: node.start) ?? node.start
+                } else {
+                    node.end = calendar.date(byAdding: .day, value: days, to: node.end) ?? node.end
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.055), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+        }
+    }
+}
+
+private struct InspectorChecklistCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+
+    @State private var newChecklistTitle = ""
+
+    var body: some View {
+        let progress = node.checklistProgress
+        InspectorCard(
+            "子动作清单",
+            trailing: progress.total > 0
+                ? AnyView(InspectorProgressBadge(done: progress.done, total: progress.total))
+                : nil
+        ) {
+            ForEach(node.checklist) { item in
+                HStack(spacing: 8) {
                     Button {
-                        store.dismissReminder(nodeID: nodeID, ruleID: rule.id)
+                        store.toggleChecklistItem(nodeID: nodeID, itemID: item.id)
                     } label: {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.green)
+                        Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(item.isDone ? Color.green : Color.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("标记提醒已处理")
-                }
 
-                Button {
-                    store.deleteReminder(nodeID: nodeID, ruleID: rule.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("删除此提醒")
-            }
+                    Text(item.title)
+                        .font(.system(size: 12.5))
+                        .strikethrough(item.isDone)
+                        .foregroundStyle(item.isDone ? .secondary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(rule.message)
-                .font(.system(size: 12.5))
-                .foregroundStyle(rule.isDismissed ? .secondary : .primary)
-                .strikethrough(rule.isDismissed)
-
-            HStack(spacing: 6) {
-                Image(systemName: "clock")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                Text(DateFormats.shortWithTime.string(from: triggerDate))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if rule.snoozedUntil != nil {
-                    Text("已推迟")
-                        .font(.system(size: 10, weight: .semibold))
-                        .lineLimit(1)
-                        .foregroundStyle(.blue)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.blue.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func linkCard(link: NodeLink, currentNodeID: UUID) -> some View {
-        let isIncoming = link.targetNodeID == currentNodeID
-        let otherNodeID = isIncoming ? link.sourceNodeID : link.targetNodeID
-        let otherNode = store.node(with: otherNodeID)
-        let otherProject = otherNode.flatMap { store.project(with: $0.projectID) }
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(isIncoming ? "来源" : "指向")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-
-                HStack(spacing: 3) {
-                    Image(systemName: link.kind.systemImage)
-                        .font(.system(size: 9.5))
-                    Text(link.kind.label)
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                .foregroundStyle(link.kind == .dependency ? Color.primary : link.kind.color)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    (link.kind == .dependency ? Color.primary : link.kind.color).opacity(0.12),
-                    in: Capsule()
-                )
-
-                if link.notifyOnSourceDone {
-                    HStack(spacing: 3) {
-                        Image(systemName: "bell.fill")
-                            .font(.system(size: 9))
-                        Text("完成联动")
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(.indigo)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.indigo.opacity(0.12), in: Capsule())
-                }
-
-                Spacer()
-
-                Button {
-                    editingLink = link
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("编辑此关联")
-
-                Button {
-                    store.deleteLink(link.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("删除此关联")
-            }
-
-            Button {
-                store.selectedNodeID = otherNodeID
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(otherProject?.color.color ?? .gray)
-                            .frame(width: 7, height: 7)
-                        if let otherProject {
-                            Text(otherProject.name)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Text("·")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        Text(otherNode?.title ?? "未知节点")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer()
-                        if let otherNode {
-                            Text(otherNode.status.label)
-                                .font(.caption2)
-                                .foregroundStyle(otherNode.status.color)
-                        }
-                    }
-
-                    if !link.note.isEmpty {
-                        Text(link.note)
-                            .font(.caption)
+                    Button {
+                        store.deleteChecklistItem(nodeID: nodeID, itemID: item.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .buttonStyle(.plain)
+                    .help("删除此子动作")
                 }
-                .contentShape(Rectangle())
+                .padding(.vertical, 1)
             }
-            .buttonStyle(.plain)
-            .help("点击跳转至「\(otherNode?.title ?? "关联节点")」")
+
+            HStack(spacing: 6) {
+                TextField("", text: $newChecklistTitle, prompt: Text("添加子动作，回车确认…"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .onSubmit { submitItem() }
+
+                Button {
+                    submitItem()
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(trimmedTitle.isEmpty ? Color.secondary.opacity(0.45) : Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .disabled(trimmedTitle.isEmpty)
+                .help("添加子动作")
+            }
         }
-        .padding(.vertical, 4)
+        .onChange(of: nodeID) { _, _ in
+            newChecklistTitle = ""
+        }
     }
 
-    private func documentRow(_ attachment: DocumentAttachment, nodeID: UUID) -> some View {
-        let resolution = DocumentStoreService.resolve(attachment)
-        let url: URL? = {
-            switch resolution {
-            case .available(let url), .stale(let url, _): return url
-            case .missing: return nil
-            }
-        }()
-        let isMissing: Bool = {
-            if case .missing = resolution { return true }
-            return false
-        }()
-
-        return HStack(spacing: 8) {
-            Image(systemName: attachment.isDirectory ? "folder.fill" : attachment.category.systemImage)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(attachment.category.color)
-                .frame(width: 17)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(attachment.displayName)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
-                if isMissing {
-                    Text("已失联 · \(attachment.lastKnownPath)")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                } else if attachment.isDirectory {
-                    Text("文件夹")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                if let url { DocumentStoreService.open(url) }
-            }
-
-            Button {
-                if let url { QuickLookCoordinator.shared.preview(urls: [url]) }
-            } label: {
-                Image(systemName: "eye")
-            }
-            .buttonStyle(.plain)
-            .disabled(url == nil)
-            .help("Quick Look 预览")
-
-            Button {
-                if let url { DocumentStoreService.revealInFinder(url) }
-            } label: {
-                Image(systemName: "folder")
-            }
-            .buttonStyle(.plain)
-            .disabled(url == nil)
-            .help("在 Finder 中显示")
-
-            Button {
-                store.deleteAttachment(nodeID: nodeID, attachmentID: attachment.id)
-            } label: {
-                Image(systemName: "xmark.circle")
-            }
-            .buttonStyle(.plain)
-            .help("移除关联（不删除原件）")
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(.secondary)
-    }
-
-    // MARK: - Helpers & Bindings
-
-    private var trimmedChecklistTitle: String {
+    private var trimmedTitle: String {
         newChecklistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var trimmedReminderMessage: String {
+    private func submitItem() {
+        guard !trimmedTitle.isEmpty else { return }
+        store.addChecklistItem(nodeID: nodeID, title: trimmedTitle)
+        newChecklistTitle = ""
+    }
+}
+
+private struct InspectorRemindersCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+
+    @State private var showAddReminder = false
+    @State private var newScheduleMode: ReminderComposerMode = .daysBefore
+    @State private var newDaysBefore = 3
+    @State private var newReminderHour = 9
+    @State private var newReminderMinute = 0
+    @State private var newMinutesBefore = 30
+    @State private var newExactDate = Date().addingTimeInterval(3600)
+    @State private var newUrgency: ReminderUrgency = .standard
+    @State private var newReminderMessage = ""
+    @State private var showTemplates = false
+
+    var body: some View {
+        InspectorCard("阶梯提醒", trailing: AnyView(templateButton)) {
+            if node.reminders.isEmpty && !showAddReminder {
+                Text("尚未配置提醒，可点击右上角套用诉讼模板或自定义添加。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(sortedReminders) { rule in
+                InspectorReminderRow(store: store, rule: rule, node: node, nodeID: nodeID)
+            }
+
+            DisclosureGroup("添加自定义提醒", isExpanded: $showAddReminder) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Picker("提醒方式", selection: $newScheduleMode) {
+                        ForEach(ReminderComposerMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    scheduleComposerFields
+
+                    Picker("提醒强度", selection: $newUrgency) {
+                        ForEach(ReminderUrgency.allCases) { urgency in
+                            Label(urgency.label, systemImage: urgency.systemImage).tag(urgency)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    TextField("提醒事项", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
+                        .font(.system(size: 12))
+
+                    HStack {
+                        Spacer()
+                        Button("添加") {
+                            submitCustomReminder()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(trimmedMessage.isEmpty)
+                    }
+                }
+                .padding(.top, 6)
+            }
+        }
+        .onChange(of: nodeID) { _, _ in
+            resetComposer()
+        }
+    }
+
+    private var sortedReminders: [ReminderRule] {
+        let morningHour = store.reminderScheduler.dailyBriefingHour
+        let morningMinute = store.reminderScheduler.dailyBriefingMinute
+        return node.reminders.sorted { lhs, rhs in
+            let lhsDate = lhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
+            let rhsDate = rhs.triggerDate(for: node, morningHour: morningHour, morningMinute: morningMinute)
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            return lhs.message < rhs.message
+        }
+    }
+
+    private var templateButton: some View {
+        Button {
+            showTemplates = true
+        } label: {
+            Label("套用模板", systemImage: "wand.and.stars")
+                .font(.caption)
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .popover(isPresented: $showTemplates, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(store.vocabulary.reminderTemplates) { preset in
+                    Button {
+                        store.applyReminderTemplate(nodeID: nodeID, preset: preset)
+                        showTemplates = false
+                    } label: {
+                        Text(preset.label)
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+            .frame(width: 190)
+        }
+    }
+
+    private var trimmedMessage: String {
         newReminderMessage.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func submitChecklistItem(nodeID: UUID) {
-        let title = trimmedChecklistTitle
-        guard !title.isEmpty else { return }
-        store.addChecklistItem(nodeID: nodeID, title: title)
-        newChecklistTitle = ""
-    }
-
-    private func submitCustomReminder(nodeID: UUID) {
-        let message = trimmedReminderMessage
-        guard !message.isEmpty else { return }
+    private func submitCustomReminder() {
+        guard !trimmedMessage.isEmpty else { return }
         let rule = ReminderRule(
             schedule: newSchedule,
             urgency: newUrgency,
-            message: message
+            message: trimmedMessage
         )
         store.addReminder(nodeID: nodeID, rule: rule)
         newReminderMessage = ""
         showAddReminder = false
+    }
+
+    private func resetComposer() {
+        showAddReminder = false
+        newReminderMessage = ""
+        showTemplates = false
     }
 
     private var newSchedule: ReminderSchedule {
@@ -971,14 +1065,337 @@ struct InspectorView: View {
             )
         }
     }
+}
 
-    private func addDocuments(to nodeID: UUID) {
+private struct InspectorReminderRow: View {
+    @ObservedObject var store: AppStore
+    let rule: ReminderRule
+    let node: Node
+    let nodeID: UUID
+
+    @State private var showSnoozePopover = false
+
+    var body: some View {
+        let triggerDate = rule.triggerDate(
+            for: node,
+            morningHour: store.reminderScheduler.dailyBriefingHour,
+            morningMinute: store.reminderScheduler.dailyBriefingMinute
+        )
+        let now = Date()
+        let morningHour = store.reminderScheduler.dailyBriefingHour
+        let morningMinute = store.reminderScheduler.dailyBriefingMinute
+        let escalation = rule.escalationState(
+            for: node,
+            siblingRules: node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        )
+        let isAlarm = rule.effectiveUrgency(
+            for: node,
+            siblingRules: node.reminders,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute
+        ) == .alarm
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                if isAlarm {
+                    InspectorBadge(
+                        icon: "alarm.fill",
+                        text: "闹钟",
+                        tint: rule.isDismissed ? .secondary : .red
+                    )
+                }
+
+                if escalation.isEscalated {
+                    InspectorBadge(icon: "alarm.fill", text: "未确认升级", tint: .orange)
+                }
+
+                InspectorBadge(
+                    icon: nil,
+                    text: rule.shortOffsetLabel,
+                    tint: rule.isDismissed ? .secondary : .orange
+                )
+
+                Spacer(minLength: 6)
+
+                if rule.isDismissed {
+                    Text("已处理")
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Button {
+                        showSnoozePopover = true
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .popover(isPresented: $showSnoozePopover, arrowEdge: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(SnoozeOption.allCases) { option in
+                                Button(option.label) {
+                                    store.snoozeReminder(nodeID: nodeID, ruleID: rule.id, option: option)
+                                    showSnoozePopover = false
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .medium))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                        }
+                        .padding(6)
+                        .frame(width: 180)
+                    }
+                    .help("推迟此提醒")
+
+                    Button {
+                        store.dismissReminder(nodeID: nodeID, ruleID: rule.id)
+                    } label: {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.green)
+                    }
+                    .buttonStyle(.plain)
+                    .help("标记提醒已处理")
+                }
+
+                Button {
+                    store.deleteReminder(nodeID: nodeID, ruleID: rule.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("删除此提醒")
+            }
+
+            Text(rule.message)
+                .font(.system(size: 12))
+                .foregroundStyle(rule.isDismissed ? .secondary : .primary)
+                .strikethrough(rule.isDismissed)
+
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                Text(DateFormats.shortWithTime.string(from: triggerDate))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if rule.snoozedUntil != nil {
+                    Text("已推迟")
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.blue.opacity(0.12), in: Capsule())
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.08), lineWidth: 1)
+        }
+    }
+}
+
+private struct InspectorDocumentsCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+
+    @State private var resolvedDocs: [UUID: ResolvedDocumentState] = [:]
+    @State private var showDocumentManager = false
+    @State private var documentDropTargeted = false
+
+    var body: some View {
+        InspectorCard(
+            "关联文档与卷宗",
+            trailing: node.attachments.isEmpty
+                ? nil
+                : AnyView(InspectorCountBadge(text: "\(node.attachments.count)"))
+        ) {
+            if node.attachments.isEmpty {
+                Text("尚未关联文档。可直接把文件或文件夹拖到此区域。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(node.attachments.prefix(5))) { attachment in
+                    documentRow(attachment)
+                }
+                if node.attachments.count > 5 {
+                    Text("另有 \(node.attachments.count - 5) 份文档，可在卷宗管理中查看。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    addDocuments()
+                } label: {
+                    Label("添加文件或文件夹", systemImage: "plus")
+                        .font(.caption)
+                }
+
+                if !node.attachments.isEmpty {
+                    Button {
+                        showDocumentManager = true
+                    } label: {
+                        Label("管理卷宗（\(node.attachments.count)）…", systemImage: "folder")
+                            .font(.caption)
+                    }
+                }
+            }
+
+            Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .onDrop(of: [.fileURL], isTargeted: $documentDropTargeted) { providers in
+            handleDocumentDrop(providers)
+        }
+        .overlay {
+            if documentDropTargeted {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        Color.accentColor.opacity(0.7),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                    )
+            }
+        }
+        .task(id: documentTaskKey) {
+            await resolveDocuments()
+        }
+        .sheet(isPresented: $showDocumentManager) {
+            DocumentManagerSheet(store: store, nodeID: nodeID)
+        }
+        .onChange(of: nodeID) { _, _ in
+            resolvedDocs = [:]
+            showDocumentManager = false
+            documentDropTargeted = false
+        }
+    }
+
+    private var documentTaskKey: InspectorDocumentTaskKey {
+        InspectorDocumentTaskKey(nodeID: nodeID, attachments: Array(node.attachments.prefix(5)))
+    }
+
+    private func documentRow(_ attachment: DocumentAttachment) -> some View {
+        let resolution = resolvedDocs[attachment.id]
+        let url: URL?
+        var isMissing = false
+        if let resolution {
+            switch resolution {
+            case .available(let resolved), .stale(let resolved, _):
+                url = resolved
+            case .missing:
+                url = nil
+                isMissing = true
+            }
+        } else {
+            url = attachment.lastKnownPath.isEmpty ? nil : URL(fileURLWithPath: attachment.lastKnownPath)
+        }
+
+        return HStack(spacing: 8) {
+            Image(systemName: attachment.isDirectory ? "folder.fill" : attachment.category.systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(attachment.category.color)
+                .frame(width: 17)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(attachment.displayName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                if isMissing {
+                    Text("已失联 · \(attachment.lastKnownPath)")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if attachment.isDirectory {
+                    Text("文件夹")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                if let url { DocumentStoreService.open(url) }
+            }
+
+            Button {
+                if let url { QuickLookCoordinator.shared.preview(urls: [url]) }
+            } label: {
+                Image(systemName: "eye")
+            }
+            .buttonStyle(.plain)
+            .disabled(url == nil)
+            .help("Quick Look 预览")
+
+            Button {
+                if let url { DocumentStoreService.revealInFinder(url) }
+            } label: {
+                Image(systemName: "folder")
+            }
+            .buttonStyle(.plain)
+            .disabled(url == nil)
+            .help("在 Finder 中显示")
+
+            Button {
+                store.deleteAttachment(nodeID: nodeID, attachmentID: attachment.id)
+            } label: {
+                Image(systemName: "xmark.circle")
+            }
+            .buttonStyle(.plain)
+            .help("移除关联（不删除原件）")
+        }
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+    }
+
+    private func resolveDocuments() async {
+        let attachments = Array(node.attachments.prefix(5))
+        guard !attachments.isEmpty else {
+            resolvedDocs = [:]
+            return
+        }
+        let resolutions = await Task.detached(priority: .userInitiated) { () -> [UUID: ResolvedDocumentState] in
+            var result: [UUID: ResolvedDocumentState] = [:]
+            result.reserveCapacity(attachments.count)
+            for attachment in attachments {
+                result[attachment.id] = DocumentStoreService.resolve(attachment)
+            }
+            return result
+        }.value
+        guard !Task.isCancelled else { return }
+        resolvedDocs = resolutions
+    }
+
+    private func addDocuments() {
         let urls = DocumentStoreService.pickFilesAndFolders()
         guard !urls.isEmpty else { return }
         store.addAttachments(to: nodeID, urls: urls)
     }
 
-    private func handleDocumentDrop(_ providers: [NSItemProvider], nodeID: UUID) -> Bool {
+    private func handleDocumentDrop(_ providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
                 let url: URL?
@@ -999,53 +1416,360 @@ struct InspectorView: View {
         }
         return true
     }
+}
 
-    private func resetTransientDrafts() {
-        newChecklistTitle = ""
-        newReminderMessage = ""
-        showAddReminder = false
-        showNewLinkSheet = false
-        editingLink = nil
-    }
+private struct InspectorOrganizationCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+    let currentProject: Project?
 
-    private func scopeSummaryBinding(_ node: Binding<Node>) -> Binding<String> {
-        Binding(
-            get: { node.wrappedValue.scopeSummary ?? "" },
-            set: { node.wrappedValue.scopeSummary = $0.isEmpty ? nil : $0 }
-        )
-    }
+    @State private var showProjectPicker = false
+    @State private var showParentPicker = false
 
-    private func notesBinding(_ node: Binding<Node>) -> Binding<String> {
-        Binding(
-            get: { node.wrappedValue.notes ?? "" },
-            set: { node.wrappedValue.notes = $0.isEmpty ? nil : $0 }
-        )
-    }
-
-    private func projectBinding(_ node: Binding<Node>) -> Binding<UUID> {
-        Binding(
-            get: { node.wrappedValue.projectID },
-            set: { newProjectID in
-                var updated = node.wrappedValue
-                updated.projectID = newProjectID
-                if let parentID = updated.parentID,
-                   store.node(with: parentID)?.projectID != newProjectID {
-                    updated.parentID = nil
+    var body: some View {
+        InspectorCard("所属\(store.vocabulary.projectNoun)与层级") {
+            HStack(spacing: 8) {
+                InspectorFieldLabel(text: "所属\(store.vocabulary.projectNoun)")
+                Spacer(minLength: 0)
+                Button {
+                    showProjectPicker = true
+                } label: {
+                    InspectorSelectPill(
+                        systemImage: "briefcase.fill",
+                        text: currentProject?.name ?? "选择\(store.vocabulary.projectNoun)",
+                        tint: currentProject?.color.color ?? .secondary
+                    )
                 }
-                node.wrappedValue = updated
+                .buttonStyle(.plain)
+                .fixedSize()
+                .popover(isPresented: $showProjectPicker, arrowEdge: .bottom) {
+                    projectPicker
+                }
             }
-        )
-    }
 
-    private func sameCaseParentCandidates(for node: Node) -> [Node] {
-        // 排除自身及其后代，避免形成父子循环。
-        var excluded: Set<UUID> = [node.id]
-        var stack = [node.id]
-        while let current = stack.popLast() {
-            for child in store.children(of: current) where excluded.insert(child.id).inserted {
-                stack.append(child.id)
+            Divider().opacity(0.3)
+
+            HStack(spacing: 8) {
+                InspectorFieldLabel(text: "上级节点")
+                Spacer(minLength: 0)
+                Button {
+                    showParentPicker = true
+                } label: {
+                    InspectorSelectPill(
+                        systemImage: "arrow.turn.up.right",
+                        text: node.parentID.flatMap { store.node(with: $0)?.title } ?? "无（顶层节点）",
+                        tint: .secondary
+                    )
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .popover(isPresented: $showParentPicker, arrowEdge: .bottom) {
+                    parentPicker
+                }
             }
         }
-        return store.nodes(in: node.projectID).filter { !excluded.contains($0.id) }
     }
+
+    private var projectPicker: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(store.data.projects) { project in
+                    pickerButton(
+                        label: project.isArchived ? "\(project.name)（已归档）" : project.name,
+                        selected: node.projectID == project.id
+                    ) {
+                        setProject(project.id)
+                        showProjectPicker = false
+                    }
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 250, height: min(320, CGFloat(store.data.projects.count) * 34 + 12))
+    }
+
+    private var parentPicker: some View {
+        let candidates = sameCaseParentCandidates(store: store, for: node)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                pickerButton(label: "无（顶层节点）", selected: node.parentID == nil) {
+                    setParent(nil)
+                    showParentPicker = false
+                }
+                if !candidates.isEmpty {
+                    Divider()
+                }
+                ForEach(candidates) { candidate in
+                    pickerButton(label: candidate.title, selected: node.parentID == candidate.id) {
+                        setParent(candidate.id)
+                        showParentPicker = false
+                    }
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 250, height: min(340, CGFloat(candidates.count + 1) * 34 + 18))
+    }
+
+    private func pickerButton(
+        label: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 12)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                selected ? Color.accentColor.opacity(0.10) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func setProject(_ projectID: UUID) {
+        inspectorUpdateNode(store, nodeID: nodeID) { node in
+            guard node.projectID != projectID else { return }
+            node.projectID = projectID
+            if let parentID = node.parentID,
+               store.node(with: parentID)?.projectID != projectID {
+                node.parentID = nil
+            }
+        }
+    }
+
+    private func setParent(_ parentID: UUID?) {
+        inspectorUpdateNode(store, nodeID: nodeID) { $0.parentID = parentID }
+    }
+}
+
+private struct InspectorLinksCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+    let relatedLinks: [NodeLink]
+
+    @State private var showNewLinkSheet = false
+    @State private var editingLink: NodeLink?
+
+    var body: some View {
+        InspectorCard(
+            "关联与交集",
+            trailing: relatedLinks.isEmpty
+                ? nil
+                : AnyView(InspectorCountBadge(text: "\(relatedLinks.count)"))
+        ) {
+            if relatedLinks.isEmpty {
+                Text("暂无关联节点，可添加先决依赖、共用证据、排期冲突或关联参考。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(relatedLinks) { link in
+                    InspectorLinkRow(
+                        store: store,
+                        link: link,
+                        currentNodeID: nodeID,
+                        onEdit: { editingLink = link }
+                    )
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    showNewLinkSheet = true
+                } label: {
+                    Label("添加关联 / 交集", systemImage: "plus")
+                }
+
+                Button {
+                    store.focusInRelationGraph(.node(nodeID))
+                } label: {
+                    Label("在关系图谱中聚焦", systemImage: "network")
+                }
+            }
+            .font(.caption)
+        }
+        .sheet(isPresented: $showNewLinkSheet) {
+            LinkEditorSheet(store: store, currentNode: node)
+        }
+        .sheet(item: $editingLink) { link in
+            LinkEditorSheet(store: store, currentNode: node, existingLink: link)
+        }
+        .onChange(of: nodeID) { _, _ in
+            showNewLinkSheet = false
+            editingLink = nil
+        }
+    }
+}
+
+private struct InspectorLinkRow: View {
+    @ObservedObject var store: AppStore
+    let link: NodeLink
+    let currentNodeID: UUID
+    let onEdit: () -> Void
+
+    var body: some View {
+        let isIncoming = link.targetNodeID == currentNodeID
+        let otherNodeID = isIncoming ? link.sourceNodeID : link.targetNodeID
+        let otherNode = store.node(with: otherNodeID)
+        let otherProject = otherNode.flatMap { store.project(with: $0.projectID) }
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(isIncoming ? "来源" : "指向")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+
+                InspectorBadge(
+                    icon: link.kind.systemImage,
+                    text: link.kind.label,
+                    tint: link.kind == .dependency ? .primary : link.kind.color
+                )
+
+                if link.notifyOnSourceDone {
+                    InspectorBadge(icon: "bell.fill", text: "完成联动", tint: .indigo)
+                }
+
+                Spacer(minLength: 0)
+
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("编辑此关联")
+
+                Button {
+                    store.deleteLink(link.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("删除此关联")
+            }
+
+            Button {
+                store.selectedNodeID = otherNodeID
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(otherProject?.color.color ?? .gray)
+                            .frame(width: 7, height: 7)
+                        if let otherProject {
+                            Text(otherProject.name)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(otherNode?.title ?? "未知节点")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        if let otherNode {
+                            Text(otherNode.status.label)
+                                .font(.caption2)
+                                .foregroundStyle(otherNode.status.color)
+                        }
+                    }
+
+                    if !link.note.isEmpty {
+                        Text(link.note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击跳转至「\(otherNode?.title ?? "关联节点")」")
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.08), lineWidth: 1)
+        }
+    }
+}
+
+private struct InspectorDangerCard: View {
+    @ObservedObject var store: AppStore
+    let node: Node
+    let nodeID: UUID
+
+    @State private var showDeleteConfirm = false
+
+    var body: some View {
+        InspectorCard("危险区") {
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Label("删除节点", systemImage: "trash")
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .confirmationDialog(
+                "删除「\(node.title)」？",
+                isPresented: $showDeleteConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) {
+                    store.deleteNode(nodeID)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。此操作无法撤销。")
+            }
+        }
+    }
+}
+
+@MainActor
+private func inspectorUpdateNode(
+    _ store: AppStore,
+    nodeID: UUID,
+    _ mutate: (inout Node) -> Void
+) {
+    guard var node = store.node(with: nodeID) else { return }
+    mutate(&node)
+    store.updateNode(node)
+}
+
+@MainActor
+private func sameCaseParentCandidates(store: AppStore, for node: Node) -> [Node] {
+    // 排除自身及其后代，避免形成父子循环。
+    var excluded: Set<UUID> = [node.id]
+    var stack = [node.id]
+    while let current = stack.popLast() {
+        for child in store.children(of: current) where excluded.insert(child.id).inserted {
+            stack.append(child.id)
+        }
+    }
+    return store.nodes(in: node.projectID).filter { !excluded.contains($0.id) }
 }

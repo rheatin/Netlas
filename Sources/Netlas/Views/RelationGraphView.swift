@@ -57,6 +57,9 @@ struct RelationGraphView: View {
     @State private var scrollOffset: CGPoint = .zero
     @State private var highlightedItemID: UUID?
     @State private var lastViewportWidth: CGFloat = 0
+    /// 图谱子集与布局缓存：hover / 缩放 / 开合 Inspector 不再重跑 BFS 或布局。
+    @State private var subgraphMemo = LayoutMemo<RelationSubgraph>()
+    @State private var layoutMemo = LayoutMemo<RelationLayoutResult>()
 
     private struct FitKey: Hashable {
         let focus: RelationFocus?
@@ -89,8 +92,8 @@ struct RelationGraphView: View {
             VStack(spacing: 0) {
                 controlBar
 
-                if let subgraph, !includeArchived, subgraph.hiddenArchivedCount > 0 {
-                    hiddenArchiveBanner(count: subgraph.hiddenArchivedCount)
+                if let current = currentSubgraph(), !includeArchived, current.hiddenArchivedCount > 0 {
+                    hiddenArchiveBanner(count: current.hiddenArchivedCount)
                 }
 
                 graphArea
@@ -204,26 +207,48 @@ struct RelationGraphView: View {
 
     // MARK: - Graph Data
 
-    private var subgraph: RelationSubgraph? {
+    private func subgraphCacheKey() -> Int {
+        var hasher = Hasher()
+        hasher.combine(store.dataRevision)
+        hasher.combine(effectiveFocus)
+        hasher.combine(includeArchived)
+        hasher.combine(isCaseMode)
+        hasher.combine(includeAllCasesInProjectMode)
+        for kind in allowedLinkKinds.sorted(by: { $0.rawValue < $1.rawValue }) {
+            hasher.combine(kind.rawValue)
+        }
+        return hasher.finalize()
+    }
+
+    private func currentSubgraph() -> RelationSubgraph? {
         guard let focus = effectiveFocus else { return nil }
-        return RelationGraphEngine.extract(
-            query: RelationQuery(
-                focus: focus,
-                maxHops: nil,
-                includeArchived: includeArchived,
-                allowedLinkKinds: allowedLinkKinds,
-                includeAllCasesInProjectMode: isCaseMode && includeAllCasesInProjectMode
-            ),
-            data: store.data
-        )
+        let key = subgraphCacheKey()
+        return subgraphMemo.resolve(key: key) {
+            RelationGraphEngine.extract(
+                query: RelationQuery(
+                    focus: focus,
+                    maxHops: nil,
+                    includeArchived: includeArchived,
+                    allowedLinkKinds: allowedLinkKinds,
+                    includeAllCasesInProjectMode: isCaseMode && includeAllCasesInProjectMode
+                ),
+                data: store.data
+            )
+        }
     }
 
     private func layoutResult(for subgraph: RelationSubgraph) -> RelationLayoutResult {
-        switch layoutMode {
-        case .flow:
-            return FlowRelationLayout.compute(subgraph: subgraph)
-        case .radial:
-            return RadialRelationLayout.compute(subgraph: subgraph)
+        var hasher = Hasher()
+        hasher.combine(subgraphCacheKey())
+        hasher.combine(layoutMode)
+        let key = hasher.finalize()
+        return layoutMemo.resolve(key: key) {
+            switch layoutMode {
+            case .flow:
+                return FlowRelationLayout.compute(subgraph: subgraph)
+            case .radial:
+                return RadialRelationLayout.compute(subgraph: subgraph)
+            }
         }
     }
 
@@ -381,7 +406,7 @@ struct RelationGraphView: View {
     }
 
     private var scopeSummary: some View {
-        Text("共 \(subgraph?.items.count ?? 0) 项 · 双指捏合自由缩放")
+        Text("共 \(currentSubgraph()?.items.count ?? 0) 项 · 双指捏合自由缩放")
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
             .lineLimit(1)
@@ -429,7 +454,7 @@ struct RelationGraphView: View {
     private var graphArea: some View {
         GeometryReader { proxy in
             ScrollViewReader { scrollProxy in
-                let currentSubgraph = subgraph
+                let currentSubgraph = currentSubgraph()
                 let currentLayout = currentSubgraph.map(layoutResult(for:))
 
                 ZStack(alignment: .topLeading) {
@@ -492,6 +517,7 @@ struct RelationGraphView: View {
                             }
                         )
                         .padding(12)
+                        .offset(x: store.selectedNodeID != nil ? -348 : 0)
                     }
                 }
                 .onAppear {
@@ -754,7 +780,7 @@ struct RelationGraphView: View {
         scrollProxy: ScrollViewProxy,
         animated: Bool
     ) {
-        guard let subgraph else { return }
+        guard let subgraph = currentSubgraph() else { return }
         let layout = layoutResult(for: subgraph)
         let availableWidth = max(1, viewport.width - 56)
         let availableHeight = max(1, viewport.height - 56)
@@ -781,7 +807,7 @@ struct RelationGraphView: View {
         scrollProxy: ScrollViewProxy,
         animated: Bool
     ) {
-        guard let subgraph else { return }
+        guard let subgraph = currentSubgraph() else { return }
         let layout = layoutResult(for: subgraph)
         let availableWidth = max(1, viewport.width - 56)
         let availableHeight = max(1, viewport.height - 56)
@@ -812,7 +838,7 @@ struct RelationGraphView: View {
         scrollProxy: ScrollViewProxy,
         animated: Bool
     ) {
-        guard let subgraph else { return }
+        guard let subgraph = currentSubgraph() else { return }
         let layout = layoutResult(for: subgraph)
         scrollToPoint(
             layout.centerPoint,

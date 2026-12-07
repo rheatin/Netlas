@@ -10,6 +10,8 @@ struct GanttView: View {
     /// 每天像素数 = 时间刻度。默认 22，范围 9–55（即 0.4–2.5 倍）。
     @State private var pxPerDay: CGFloat = 22
     @State private var scrollOffset: CGPoint = .zero
+    /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
+    @State private var didInitialFit = false
     private let minScale: CGFloat = 9
     private let maxScale: CGFloat = 55
     private let baseScale: CGFloat = 22
@@ -329,6 +331,13 @@ struct GanttView: View {
                     .padding(12)
                 }
                 .navigationTitle("时间轴")
+                .onAppear {
+                    guard !didInitialFit else { return }
+                    didInitialFit = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        fitToWindow(viewport: proxy.size, layout: layout)
+                    }
+                }
                 .onChange(of: pxPerDay) { _, newPx in
                     applyPendingAnchor(
                         newPx: newPx,

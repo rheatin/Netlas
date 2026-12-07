@@ -563,12 +563,14 @@ struct RelationGraphView: View {
                 edgeCanvas(layout: layout)
                     .zIndex(0)
 
-                if layoutMode == .flow && lod == .detail {
+                // 适配缩放常落在 compact（0.42–0.70）：列头与边注是图谱关键信息，
+                // 只在 overview（<0.42）隐藏，compact 也显示，否则默认视图丢信息。
+                if layoutMode == .flow && lod != .overview {
                     columnHeaders(layout: layout, subgraph: subgraph)
                     lateralShelfHeader(layout: layout)
                 }
 
-                if lod == .detail {
+                if lod != .overview {
                     edgePills(layout: layout)
                 }
 
@@ -760,7 +762,8 @@ struct RelationGraphView: View {
             availableWidth / max(1, layout.size.width),
             availableHeight / max(1, layout.size.height)
         )
-        let target = min(1.0, max(0.80, naturalFit))
+        // 下限 0.55（v3 规格 P0 #2）：保证全部列入框；种子数据 naturalFit 约 0.76，仍为 detail LOD。
+        let target = min(1.0, max(0.55, naturalFit))
         zoomAnchor = nil
         zoom = target
         scrollToPoint(

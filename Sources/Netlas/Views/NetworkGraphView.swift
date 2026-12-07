@@ -26,6 +26,8 @@ struct NetworkGraphView: View {
     @State private var pendingAnchor: ZoomAnchor?
     /// 捏合手势的起始快照（手势期间不许被中间状态污染）。
     @State private var magnifyStart: MagnifyStart?
+    /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
+    @State private var didInitialFit = false
 
     private struct ZoomAnchor {
         var viewportPoint: CGPoint
@@ -289,6 +291,13 @@ struct NetworkGraphView: View {
                                 layout: layout,
                                 scrollProxy: scrollProxy,
                                 animated: false
+                            )
+                        } else if !didInitialFit {
+                            // 首次打开无选中节点：自动适应窗口，避免内容在视口外被切。
+                            didInitialFit = true
+                            fitToWindow(
+                                viewport: proxy.size,
+                                layoutWidth: layout.size.width
                             )
                         }
                     }

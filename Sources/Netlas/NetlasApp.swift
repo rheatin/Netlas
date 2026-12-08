@@ -37,6 +37,7 @@ struct NetlasApp: App {
             ContentView()
                 .environmentObject(store)
                 .environmentObject(updater)
+                .environment(\.locale, Locale(identifier: "zh_CN"))
         }
         .defaultSize(width: 1280, height: 800)
         .commands {

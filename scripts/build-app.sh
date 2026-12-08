@@ -12,6 +12,9 @@ cp AppResources/Info.plist "$APP/Contents/Info.plist"
 if [ -f "AppResources/AppIcon.icns" ]; then
   cp AppResources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
+for lproj in AppResources/*.lproj; do
+  [ -d "$lproj" ] && cp -R "$lproj" "$APP/Contents/Resources/"
+done
 codesign -s - --force "$APP"
 echo "Built $APP"
 ls -la "$APP/Contents/MacOS/Netlas"

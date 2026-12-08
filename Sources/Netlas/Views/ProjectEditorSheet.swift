@@ -230,9 +230,18 @@ struct ProjectEditorSheet: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Circle()
-                .fill(color.color)
-                .frame(width: 12, height: 12)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(color.color)
+                    .frame(width: 10, height: 10)
+                Text(color.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            .accessibilityLabel("标识颜色：\(color.label)")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

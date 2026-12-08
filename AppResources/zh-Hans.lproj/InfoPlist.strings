@@ -1,0 +1,4 @@
+/* Netlas 简体中文本地化声明：app 界面语言为中文，
+   系统外壳（打开/保存面板、标准菜单等）据此跟随中文。 */
+"CFBundleDisplayName" = "Netlas";
+"CFBundleName" = "Netlas";

@@ -726,25 +726,29 @@ private struct InspectorDateRow: View {
                 .keyboardShortcut(.defaultAction)
             }
 
-            DatePicker(
-                "",
-                selection: dateBinding,
-                displayedComponents: [.date]
-            )
-            .datePickerStyle(.graphical)
-            .labelsHidden()
+            CalendarDatePicker(selection: dateBinding) {
+                openDateField = nil
+            }
 
             if node.includesTime {
-                DatePicker(
-                    "时间",
-                    selection: dateBinding,
-                    displayedComponents: [.hourAndMinute]
-                )
-                .datePickerStyle(.field)
+                HStack(spacing: 8) {
+                    Text("时间")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    DatePicker(
+                        "时间",
+                        selection: dateBinding,
+                        displayedComponents: [.hourAndMinute]
+                    )
+                    .datePickerStyle(.field)
+                    .labelsHidden()
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                }
             }
         }
         .padding(12)
-        .frame(width: 290)
+        .frame(width: 260)
     }
 
     private var dateBinding: Binding<Date> {
@@ -958,25 +962,64 @@ private struct InspectorRemindersCard: View {
         .buttonStyle(.plain)
         .fixedSize()
         .popover(isPresented: $showTemplates, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(store.vocabulary.reminderTemplates) { preset in
-                    Button {
-                        store.applyReminderTemplate(nodeID: nodeID, preset: preset)
-                        showTemplates = false
-                    } label: {
-                        Text(preset.label)
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("套用提醒模板")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("把整套阶梯提醒追加到当前节点，之后可再逐条调整。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 2)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(store.vocabulary.reminderTemplates) { preset in
+                        templateRow(preset)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            .padding(6)
-            .frame(width: 190)
+            .padding(8)
+            .frame(width: 252)
         }
+    }
+
+    private func templateRow(_ preset: TemplateReminderPreset) -> some View {
+        Button {
+            store.applyReminderTemplate(nodeID: nodeID, preset: preset)
+            showTemplates = false
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: templateIcon(for: preset))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(preset.containsAlarm ? Color.orange : Color.accentColor)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(preset.label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text(preset.summary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                Color.primary.opacity(0.045),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func templateIcon(for preset: TemplateReminderPreset) -> String {
+        if preset.id.contains("appeal") { return "arrow.up.doc" }
+        if preset.id.contains("preservation") { return "lock.shield" }
+        if preset.id.contains("hearing") { return "calendar.badge.clock" }
+        if preset.id.contains("evidence") { return "tray.full" }
+        return "bell.badge"
     }
 
     private var trimmedMessage: String {

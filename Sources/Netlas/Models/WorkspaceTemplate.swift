@@ -102,6 +102,24 @@ struct TemplateReminderPreset: Identifiable {
         self.rules = rules
     }
 
+    /// 模板概览小字（如「共 4 条 · 提前 10/5/2/0 天」）；含分钟级等混合节奏时退化为条数说明。
+    var summary: String {
+        let dayValues = rules.compactMap { rule -> Int? in
+            if case .daysBefore(let days, _, _) = rule.schedule { return days }
+            return nil
+        }
+        if !dayValues.isEmpty, dayValues.count == rules.count {
+            let joined = dayValues.sorted(by: >).map(String.init).joined(separator: "/")
+            return "共 \(rules.count) 条 · 提前 \(joined) 天"
+        }
+        return "共 \(rules.count) 条阶梯提醒"
+    }
+
+    /// 是否含闹钟级强提醒（模板菜单里用橙色图标区分）。
+    var containsAlarm: Bool {
+        rules.contains { $0.urgency == .alarm }
+    }
+
     func makeRules() -> [ReminderRule] {
         rules.map {
             ReminderRule(

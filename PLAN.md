@@ -1,58 +1,44 @@
-# Netlas 残留缺陷修复 PLAN（worktree，2026-12-07 凌晨）
+# Netlas UX 修复计划（v0.2.3 → worktree claude/netlas-ux-fixes-20261208）
 
-## 背景（评审结论）
-- 评审对象：HEAD `5f622b5`（v0.2.0，Gemini neon 守门 + Codex 实现，2026-12-06 晚）。
-- 构建与测试已验证：`swift build` 0 error / 0 warning；`Tests/StoreCheck` ALL PASS；
-  `Tests/RelationGraphBench` ALL PASS（Flow 布局 0 overlaps / 0 edge->card）。
-- 六条投诉中五条已解决或明显好转；唯一明确残留：**画布首次打开不自动适应窗口，
-  内容在视口边缘被切**（截图证据见 `~/workspace/netlas/screenshots-v5/`）。
-- 本 PLAN 只修这一类缺陷，不动其他行为，不动 data.json，不动主 checkout。
+范围：REVIEW.md 复审清单 5 处。原则：先计划后动手；主 checkout 不动、不合并；每处改完构建 + 同场景截图成对验证。
 
-## 任务清单（每项：改动 + 验证方式）
+## 1. 日期选择器自绘（主菜）
+- 现状：`InspectorView.swift` 的 `InspectorDateRow.dateEditorPopover` 用系统 `.graphical` DatePicker，英文月份/星期、popover 宽 290 而日历只占左侧、样式脱节。
+- 改法：新增 `Sources/Netlas/Components/CalendarDatePicker.swift` 自绘月历：
+  - 标题「2026年12月」+ ‹ › 翻月按钮；星期头 一二三四五六日（周一起始，Calendar.firstWeekday=2）；
+  - 日格 32pt 热区；今日描环（accent 描边）；选中日 accent 实心填充白字；邻月日 tertiary 显示、点击跳转并选中；
+  - 点选即回写（保留原时刻分量）并关闭 popover（回调 onPick）；
+  - `includesTime` 时下方保留时间字段选择器，钉 `.environment(\.locale, zh_CN)`。
+- 接入：`InspectorDateRow.dateEditorPopover` 换用新组件，popover 宽度改为贴合内容（264），保留头部「开始/截止日期 + 完成」与行内 ±1 天按钮、字段显示格式不变。
+- 验证：关系图谱选中「一审举证期限」→ 点截止日期 → 截图（打开/翻月到 2027年1月/点选 22 日）→ 字段回写「12月22日 周二」、顶部横幅「剩余 2 天」变「剩余 15 天」；开始日期同样点开截图。
 
-### 1. NetworkGraphView：首次打开无选中节点时自动适应窗口
-- 改动：`Sources/Netlas/Views/NetworkGraphView.swift`
-  - 现有 `onAppear`（0.3s 延后）只做 `scrollToNode`；改为：有选中节点时保持原样滚动定位，
-    无选中节点且首次出现时调用现有 `fitToWindow(viewport:layoutWidth:)`（加
-    `@State didInitialFit` 只执行一次，避免切换视图时重置用户缩放）。
-  - 不改 `fitToWindow` 本身（已有，手动 ⤢ 按钮共用）。
-- 验证：worktree 构建 0 error；重截 07（无选中 1470）—— 全部 3 条泳道与 12 月 28 日节点
-  完整入框、左右无切卡；01（选中节点 1470）行为不变（仍居中选中节点）。
+## 2. 关系图谱纵向居中
+- 现状：`RelationGraphView.graphCanvas` 外层 frame 用 `.topLeading`，缩放后内容矮于视口时富余高度全堆下方（约 55% 空黑）。
+- 改法：按轴计算 centering pad = max(0, (viewport − scaled)/2)，在外层 frame 后加 `.offset`；`contentPoint(for:)` 同步扣除 pad，保证捏合/按钮缩放锚点不漂。scrollToPoint 公式在有 pad 的轴上无滚动范围（fraction 钳 0），无需改。
+- 验证：首开（onAppear 路径）与点 CanvasZoomBar 适应按钮（fitAndCenter 路径）各截一张，图谱应纵向居中。
 
-### 2. GanttView：首次打开自动适应窗口
-- 改动：`Sources/Netlas/Views/GanttView.swift`
-  - 在 `.navigationTitle("时间轴")` 后加 `.onAppear`（0.3s 延后，与网络图一致），首次出现时
-    调用现有 `fitToWindow(viewport:layout:)`（加 `@State didInitialFit` 只执行一次）。
-  - 不改 `fitToWindow` 本身（已有，手动 ⤢ 按钮共用）。
-- 验证：worktree 构建 0 error；重截 05（甘特 1470）—— 1 月以后的条不再被右缘切掉；
-  行头（粘性列）与依赖箭头保持不变。
+## 3. 系统面板语言
+- 现状：`AppResources/Info.plist` 只有 `CFBundleDevelopmentRegion = en`，无本地化声明；导出保存面板英文。
+- 改法：
+  - Info.plist：`CFBundleDevelopmentRegion` → `zh-Hans`；新增 `CFBundleLocalizations = [zh-Hans]`（app 唯一声明语言，系统外壳即跟随中文）；
+  - 新增 `AppResources/zh-Hans.lproj/InfoPlist.strings`；`scripts/build-app.sh` 增加拷贝 `*.lproj` 到 Resources；
+  - `NetlasApp.swift`：ContentView 钉 `.environment(\.locale, Locale(identifier: "zh_CN"))`，保证进程内系统控件（时间字段选择器等）中文呈现。
+- 验证：菜单「项目与节点 → 导出 JSON 备份…」截保存面板。若仍英文，如实报告原因（系统语言协商），不假装修好。
 
-### 3. RelationGraphView：可读缩放下限 0.80 → 0.55（恢复 v3 规格书公式）
-- 改动：`Sources/Netlas/Views/RelationGraphView.swift`，`focusAtReadableZoom` 内
-  `min(1.0, max(0.80, naturalFit))` 改为 `min(1.0, max(0.55, naturalFit))`。
-  依据：`codex_v3_polish.md` P0 #2 要求 `fitZoom = min(1.0, max(0.55, ...))`，
-  使全部列干净入框；实现偏离了自己的规格。
-  说明：种子数据在 1470 宽下 naturalFit 约 0.76，仍 ≥ 0.70 的 detail LOD 阈值，
-  边注 pills 与列头保持显示；只有更大图谱才会落入 compact LOD（届时用户可捏合放大）。
-- 验证：worktree 构建 0 error；重截 08（关系图谱深色 1470）—— 最右列（远期影响）
-  完整入框，边注 pills 与列头仍可见；缩放显示约 76%。
+## 4. 新建案件 sheet 孤立蓝点
+- 现状：`ProjectEditorSheet.headerBar` 右侧只有一个 12pt 彩色圆点，无任何文字说明（默认蓝色时即截图里的孤立蓝点）。
+- 改法：改为「圆点 + 颜色名」胶囊：`HStack { Circle(10) ; Text(color.label) }`，caption 字号、secondary 前景，让它读作「当前标识色」指示。
+- 验证：新建案件 sheet 截图（默认蓝 + 点选紫色各一张更佳）。
 
-## 不做
-- 不恢复/不修改 `data.json`（当前 live 文件为空 v2，真实数据在
-  `data.json.bak-v1-purah`，恢复与否等 Char 定）。
-- 不改布局算法、不限流边、柱间距与 LOD 阈值；不改提醒/文档/更新器等其他功能。
-- 不提交、不合并、不动主 checkout；worktree 原样留待 Char 审。
+## 5. 提醒模板小菜单
+- 现状：`InspectorView.templateButton` 的 popover 是 190 宽纯文字按钮列表，无图标无说明。
+- 改法：
+  - `WorkspaceTemplate.swift` 给 `TemplateReminderPreset` 加 `summary`（如「共 4 条 · 提前 10/5/2/0 天」）与 `containsAlarm` 计算属性；
+  - popover 重排：宽 252、padding 8；顶部标题「套用提醒模板」+ 一行 caption 说明；每行 = 图标（按 preset id 映射 SF Symbol，含闹钟级时橙色）+ 名称 + summary 小字，行底 `Color.primary.opacity(0.045)` 圆角 6，与 Inspector 的 pickerRow/字段面风格一致。行为不变（点按即套用并关闭）。
+- 验证：Inspector 阶梯提醒卡点「套用模板」截图；点一项确认提醒被追加（再截图）。
 
-## 完成标准
-- `scripts/build-app.sh` 0 error / 0 warning（worktree 内）。
-- `Tests/StoreCheck` ALL PASS；`Tests/RelationGraphBench` ALL PASS（回归未动逻辑，须仍通过）。
-- 上述三张重截图与 v5 原图前后对比，缺陷消失且无新裁切/遮挡。
-
-## 修正记录（验证中发现，2026-12-07 01:55）
-- 第 3 项初验：下限改 0.55 后 1470 宽下缩放到 55%，全部列入框，但 LOD 落入 compact
-  （<0.70），列头与边注 pills 被 `lod == .detail` 门控隐藏——默认视图丢了关键信息，
-  不满足本 PLAN 第 3 项的验证标准（"边注 pills 与列头仍可见"）。
-- 追加改动（同文件 `RelationGraphView.swift`）：两处 `lod == .detail` 门控改为
-  `lod != .overview`，列头/边注只在 overview（<0.42）隐藏，compact 也显示。
-  未动 LOD 阈值本身，未动卡片密度分级。
-- 重新验证：构建 0 error；重截 08——最右列入框，且边注 pills 与列头在 55% 下可见。
+## 收尾验证
+- `scripts/build-app.sh` 0 error；
+- Tests/StoreCheck 按 capture_v5.sh 的 swiftc 方式编译运行，PASS 数不低于基线；
+- 截图存 `~/workspace/netlas/fixes-20261208/`，与改前图同名成对（before 用 qa-20261207 原图副本）；
+- 报告写 `FIX-REPORT.md`；worktree 不合并，等 Char 看对比图决定。

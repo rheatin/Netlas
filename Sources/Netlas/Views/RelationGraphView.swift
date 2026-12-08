@@ -637,6 +637,12 @@ struct RelationGraphView: View {
                 height: max(scaledSize.height, viewport.height),
                 alignment: .topLeading
             )
+            // 内容小于视口的轴上把富余空间均分到两侧（纵向居中）：
+            // 该轴同时没有滚动范围，offset 只平移渲染位置，不影响滚动几何。
+            .offset(
+                x: max(0, (viewport.width - scaledSize.width) / 2),
+                y: max(0, (viewport.height - scaledSize.height) / 2)
+            )
             .id("relation-canvas")
         }
         .onScrollGeometryChange(for: CGPoint.self) { geometry in
@@ -668,6 +674,7 @@ struct RelationGraphView: View {
                     )
                     pinchAnchorContent = contentPoint(
                         for: viewportPoint,
+                        viewport: viewport,
                         layout: layout
                     )
                 }
@@ -692,11 +699,15 @@ struct RelationGraphView: View {
 
     private func contentPoint(
         for viewportPoint: CGPoint,
+        viewport: CGSize,
         layout: RelationLayoutResult
     ) -> CGPoint {
+        // 与 graphCanvas 的居中 offset 对齐：渲染位置 = pad + p * zoom − scrollOffset。
+        let padX = max(0, (viewport.width - layout.size.width * zoom) / 2)
+        let padY = max(0, (viewport.height - layout.size.height * zoom) / 2)
         let point = CGPoint(
-            x: (scrollOffset.x + viewportPoint.x) / max(zoom, 0.0001),
-            y: (scrollOffset.y + viewportPoint.y) / max(zoom, 0.0001)
+            x: (scrollOffset.x + viewportPoint.x - padX) / max(zoom, 0.0001),
+            y: (scrollOffset.y + viewportPoint.y - padY) / max(zoom, 0.0001)
         )
         return CGPoint(
             x: min(max(point.x, 0), layout.size.width),
@@ -710,6 +721,7 @@ struct RelationGraphView: View {
     ) -> CGPoint {
         contentPoint(
             for: CGPoint(x: viewport.width * 0.5, y: viewport.height * 0.5),
+            viewport: viewport,
             layout: layout
         )
     }

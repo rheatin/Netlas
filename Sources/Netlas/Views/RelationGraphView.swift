@@ -640,8 +640,8 @@ struct RelationGraphView: View {
             // 内容小于视口的轴上把富余空间均分到两侧（纵向居中）：
             // 该轴同时没有滚动范围，offset 只平移渲染位置，不影响滚动几何。
             .offset(
-                x: max(0, (viewport.width - scaledSize.width) / 2),
-                y: max(0, (viewport.height - scaledSize.height) / 2)
+                x: RelationGraphEngine.centeringPad(viewport: viewport.width, scaledContent: scaledSize.width),
+                y: RelationGraphEngine.centeringPad(viewport: viewport.height, scaledContent: scaledSize.height)
             )
             .id("relation-canvas")
         }
@@ -703,8 +703,8 @@ struct RelationGraphView: View {
         layout: RelationLayoutResult
     ) -> CGPoint {
         // 与 graphCanvas 的居中 offset 对齐：渲染位置 = pad + p * zoom − scrollOffset。
-        let padX = max(0, (viewport.width - layout.size.width * zoom) / 2)
-        let padY = max(0, (viewport.height - layout.size.height * zoom) / 2)
+        let padX = RelationGraphEngine.centeringPad(viewport: viewport.width, scaledContent: layout.size.width * zoom)
+        let padY = RelationGraphEngine.centeringPad(viewport: viewport.height, scaledContent: layout.size.height * zoom)
         let point = CGPoint(
             x: (scrollOffset.x + viewportPoint.x - padX) / max(zoom, 0.0001),
             y: (scrollOffset.y + viewportPoint.y - padY) / max(zoom, 0.0001)

@@ -97,6 +97,14 @@ enum RelationGraphEngine {
         return cal
     }()
 
+    // MARK: - Centering
+
+    /// 居中 pad：内容（已按 zoom 缩放）小于视口时把富余空间均分到两侧，内容更大时为 0。
+    /// 渲染 offset 与命中换算（contentPoint）共用此公式，两处必须一致。
+    static func centeringPad(viewport: CGFloat, scaledContent: CGFloat) -> CGFloat {
+        max(0, (viewport - scaledContent) / 2)
+    }
+
     // MARK: - Subgraph Extraction
 
     static func extract(

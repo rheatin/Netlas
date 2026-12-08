@@ -1277,6 +1277,58 @@ check("17.6 resetToEmptyWorkspace 清空项目节点并保留当前行业模板�
       && clearedEmpty
       && clearStore.data.projects.count == beforeClearProjectCount)
 
+
+// 18. 月历网格纯函数（CalendarMonthGrid）与关系图谱居中 pad（centeringPad）
+var gridCal = Calendar(identifier: .gregorian)
+gridCal.firstWeekday = 2 // 周一起始，与 CalendarDatePicker 一致
+gridCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+func gridDays(_ y: Int, _ m: Int, _ d: Int, cal: Calendar) -> [Date] {
+    CalendarMonthGrid.days(forMonthContaining: makeDate(y, m, d, calendar: cal), calendar: cal)
+}
+func ymd(_ date: Date, cal: Calendar) -> [Int] {
+    let c = cal.dateComponents([.year, .month, .day], from: date)
+    return [c.year ?? 0, c.month ?? 0, c.day ?? 0]
+}
+func inMonthCount(_ days: [Date], _ y: Int, _ m: Int, cal: Calendar) -> Int {
+    days.filter { let c = cal.dateComponents([.year, .month], from: $0); return c.year == y && c.month == m }.count
+}
+let feb24 = gridDays(2024, 2, 15, cal: gridCal)
+check("18.1 闰年 2 月网格 42 格，首格 2024-01-29（周一起始补位 3），末格 2024-03-10",
+      feb24.count == 42 && ymd(feb24[0], cal: gridCal) == [2024, 1, 29] && ymd(feb24[41], cal: gridCal) == [2024, 3, 10])
+check("18.2 闰年 2 月 1 日落在第 4 格，本月共 29 天",
+      ymd(feb24[3], cal: gridCal) == [2024, 2, 1] && inMonthCount(feb24, 2024, 2, cal: gridCal) == 29)
+let feb23 = gridDays(2023, 2, 15, cal: gridCal)
+check("18.3 平年 2 月首格 2023-01-30，2 月 1 日在第 3 格，本月 28 天，末格 2023-03-12",
+      ymd(feb23[0], cal: gridCal) == [2023, 1, 30] && ymd(feb23[2], cal: gridCal) == [2023, 2, 1]
+      && inMonthCount(feb23, 2023, 2, cal: gridCal) == 28 && ymd(feb23[41], cal: gridCal) == [2023, 3, 12])
+let dec26 = gridDays(2026, 12, 15, cal: gridCal)
+check("18.4 跨年 12 月首格 2026-11-30，末格跨年至 2027-01-10，本月 31 天",
+      ymd(dec26[0], cal: gridCal) == [2026, 11, 30] && ymd(dec26[1], cal: gridCal) == [2026, 12, 1]
+      && inMonthCount(dec26, 2026, 12, cal: gridCal) == 31 && ymd(dec26[41], cal: gridCal) == [2027, 1, 10])
+let sep25 = gridDays(2025, 9, 15, cal: gridCal)
+check("18.5 月初恰为周一时无补位，首格即 2025-09-01，本月 30 天",
+      ymd(sep25[0], cal: gridCal) == [2025, 9, 1] && inMonthCount(sep25, 2025, 9, cal: gridCal) == 30)
+let feb26 = gridDays(2026, 2, 15, cal: gridCal)
+check("18.6 月初为周日时补位 6 格，首格 2026-01-26，2 月 1 日在第 7 格",
+      ymd(feb26[0], cal: gridCal) == [2026, 1, 26] && ymd(feb26[6], cal: gridCal) == [2026, 2, 1])
+var sundayCal = Calendar(identifier: .gregorian)
+sundayCal.firstWeekday = 1
+sundayCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+let feb24Sun = gridDays(2024, 2, 15, cal: sundayCal)
+check("18.7 周日起始日历下 2024-02 首格 2024-01-28，2 月 1 日在第 5 格",
+      ymd(feb24Sun[0], cal: sundayCal) == [2024, 1, 28] && ymd(feb24Sun[4], cal: sundayCal) == [2024, 2, 1])
+let consecutive = zip(dec26, dec26.dropFirst()).allSatisfy { pair in
+    gridCal.dateComponents([.day], from: pair.0, to: pair.1).day == 1
+}
+check("18.8 网格相邻格恒相差 1 天", consecutive && dec26.count == 42)
+check("18.9 居中 pad：内容小于视口时均分富余 (1000,600)->200，(1000,0)->500",
+      RelationGraphEngine.centeringPad(viewport: 1000, scaledContent: 600) == 200
+      && RelationGraphEngine.centeringPad(viewport: 1000, scaledContent: 0) == 500)
+check("18.10 居中 pad：内容不小于视口时为 0，奇数富余取半 (801,400)->200.5",
+      RelationGraphEngine.centeringPad(viewport: 500, scaledContent: 600) == 0
+      && RelationGraphEngine.centeringPad(viewport: 600, scaledContent: 600) == 0
+      && RelationGraphEngine.centeringPad(viewport: 801, scaledContent: 400) == 200.5)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

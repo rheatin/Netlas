@@ -96,15 +96,7 @@ struct CalendarDatePicker: View {
 
     /// 当前显示月份的 6 行 × 7 列日期（周一起始，含邻月补位）。
     private var monthDays: [Date] {
-        guard let monthStart = calendar.date(
-            from: calendar.dateComponents([.year, .month], from: displayedMonth)
-        ) else { return [] }
-        let weekday = calendar.component(.weekday, from: monthStart)
-        let leading = (weekday - calendar.firstWeekday + 7) % 7
-        guard let firstCell = calendar.date(byAdding: .day, value: -leading, to: monthStart) else {
-            return []
-        }
-        return (0..<42).compactMap { calendar.date(byAdding: .day, value: $0, to: firstCell) }
+        CalendarMonthGrid.days(forMonthContaining: displayedMonth, calendar: calendar)
     }
 
     private func dayCell(_ date: Date) -> some View {

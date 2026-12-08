@@ -82,7 +82,9 @@ struct NetworkGraphView: View {
             Button("新建节点") { _ = store.addNode() }
                 .buttonStyle(.borderedProminent)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WarmCanvasBackground())
+        .navigationTitle("网络图")
     }
 
     private func graphBody(scope: (projects: [Project], nodes: [Node])) -> some View {

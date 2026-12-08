@@ -68,7 +68,9 @@ struct GanttView: View {
             Button("新建节点") { _ = store.addNode() }
                 .buttonStyle(.borderedProminent)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WarmCanvasBackground())
+        .navigationTitle("时间轴")
     }
 
     private var ganttBody: some View {

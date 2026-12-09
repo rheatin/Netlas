@@ -76,6 +76,53 @@ enum RGBHex {
     }
 }
 
+/// 当事人诉讼地位（法律模板）：单选，与归属正交。
+/// 第三人暂不区分有无独立请求权，保持单项，避免过度建模。
+enum PartyRole: String, Codable, CaseIterable, Identifiable {
+    case plaintiff
+    case defendant
+    case thirdParty
+    case applicant
+    case respondent
+    case appellant
+    case appellee
+    case enforcementApplicant
+    case enforcementDebtor
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .plaintiff: return "原告"
+        case .defendant: return "被告"
+        case .thirdParty: return "第三人"
+        case .applicant: return "申请人"
+        case .respondent: return "被申请人"
+        case .appellant: return "上诉人"
+        case .appellee: return "被上诉人"
+        case .enforcementApplicant: return "申请执行人"
+        case .enforcementDebtor: return "被执行人"
+        }
+    }
+}
+
+/// 当事人归属（办案视角的站队标记）：与诉讼地位正交——原告可能是我方，也可能是对方。
+enum PartySide: String, Codable, CaseIterable, Identifiable {
+    case ours
+    case opposing
+    case other
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ours: return "我方"
+        case .opposing: return "对方"
+        case .other: return "其他"
+        }
+    }
+}
+
 /// 项目 / 案件：一条时间轴泳道对应一个项目/案件。
 struct Project: Identifiable, Codable, Hashable {
     var id: UUID
@@ -85,6 +132,10 @@ struct Project: Identifiable, Codable, Hashable {
     var customColorHex: String?
     var caseNumber: String?
     var clientName: String?
+    /// 当事人的诉讼地位（原告/被告/…）；旧数据无此字段，解码为 nil（未定）。
+    var partyRole: PartyRole?
+    /// 当事人的归属（我方/对方/其他）；旧数据无此字段，解码为 nil（未定）。
+    var partySide: PartySide?
     var court: String?
     var isArchived: Bool
     /// 绑定的本地案件卷宗文件夹路径。
@@ -101,6 +152,8 @@ struct Project: Identifiable, Codable, Hashable {
         customColorHex: String? = nil,
         caseNumber: String? = nil,
         clientName: String? = nil,
+        partyRole: PartyRole? = nil,
+        partySide: PartySide? = nil,
         court: String? = nil,
         isArchived: Bool = false,
         folderPath: String? = nil,
@@ -113,6 +166,8 @@ struct Project: Identifiable, Codable, Hashable {
         self.customColorHex = customColorHex
         self.caseNumber = caseNumber
         self.clientName = clientName
+        self.partyRole = partyRole
+        self.partySide = partySide
         self.court = court
         self.isArchived = isArchived
         self.folderPath = folderPath
@@ -121,7 +176,7 @@ struct Project: Identifiable, Codable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, color, customColorHex, caseNumber, clientName, court, isArchived
+        case id, name, color, customColorHex, caseNumber, clientName, partyRole, partySide, court, isArchived
         case folderPath, folderBookmarkData, customFields
     }
 
@@ -133,6 +188,17 @@ struct Project: Identifiable, Codable, Hashable {
         self.customColorHex = try container.decodeIfPresent(String.self, forKey: .customColorHex)
         self.caseNumber = try container.decodeIfPresent(String.self, forKey: .caseNumber)
         self.clientName = try container.decodeIfPresent(String.self, forKey: .clientName)
+        // 诉讼地位/归属：缺字段或未知 raw 值（新版本数据/手改 JSON）一律容错为 nil（未定），不整档拒读。
+        if let raw = (try? container.decodeIfPresent(String.self, forKey: .partyRole)) ?? nil {
+            self.partyRole = PartyRole(rawValue: raw)
+        } else {
+            self.partyRole = nil
+        }
+        if let raw = (try? container.decodeIfPresent(String.self, forKey: .partySide)) ?? nil {
+            self.partySide = PartySide(rawValue: raw)
+        } else {
+            self.partySide = nil
+        }
         self.court = try container.decodeIfPresent(String.self, forKey: .court)
         self.isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         self.folderPath = try container.decodeIfPresent(String.self, forKey: .folderPath)
@@ -144,4 +210,13 @@ struct Project: Identifiable, Codable, Hashable {
 extension Project {
     /// 视图层统一入口：预设色或自定义色的最终显示颜色。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
+
+    /// 搜索与副标题用的当事人文本：已定诉讼地位时前缀地位标签，如「原告 华盛建工集团」；未定则仅当事人名。
+    var clientDisplayText: String? {
+        guard let clientName, !clientName.isEmpty else { return nil }
+        if let partyRole {
+            return "\(partyRole.label) \(clientName)"
+        }
+        return clientName
+    }
 }

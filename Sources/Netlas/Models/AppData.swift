@@ -415,6 +415,8 @@ struct AppData: Codable {
                 color: .blue,
                 caseNumber: "(2026)京0105民初12890号",
                 clientName: "华盛建工集团",
+                partyRole: .plaintiff,
+                partySide: .ours,
                 court: "北京市朝阳区人民法院",
                 isArchived: false
             ),
@@ -424,6 +426,8 @@ struct AppData: Codable {
                 color: .purple,
                 caseNumber: "(2026)京0108民初8841号",
                 clientName: "华盛建工集团",
+                partyRole: .plaintiff,
+                partySide: .ours,
                 court: "北京市海淀区人民法院",
                 isArchived: false
             ),
@@ -433,6 +437,8 @@ struct AppData: Codable {
                 color: .teal,
                 caseNumber: "(2026)京仲案字第0419号",
                 clientName: "星河科技有限公司",
+                partyRole: .respondent,
+                partySide: .ours,
                 court: "北京仲裁委员会",
                 isArchived: false
             ),
@@ -442,6 +448,8 @@ struct AppData: Codable {
                 color: .orange,
                 caseNumber: "(2024)京0105财保1128号",
                 clientName: "华盛建工集团",
+                partyRole: .applicant,
+                partySide: .ours,
                 court: "北京市朝阳区人民法院",
                 isArchived: true
             ),

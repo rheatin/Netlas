@@ -660,6 +660,8 @@ final class AppStore: ObservableObject {
         customColorHex: String? = nil,
         caseNumber: String? = nil,
         clientName: String? = nil,
+        partyRole: PartyRole? = nil,
+        partySide: PartySide? = nil,
         court: String? = nil,
         blueprintID: String? = nil
     ) -> Project {
@@ -670,6 +672,8 @@ final class AppStore: ObservableObject {
             customColorHex: customColorHex,
             caseNumber: caseNumber,
             clientName: clientName,
+            partyRole: partyRole,
+            partySide: partySide,
             court: court,
             isArchived: false
         )

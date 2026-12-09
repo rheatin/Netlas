@@ -165,7 +165,6 @@ enum RelationGraphEngine {
         now: Date
     ) -> RelationSubgraph {
         let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
-        let personNameMap = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
         let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
 
         guard let centerNode = nodeByID[centerID] else {
@@ -696,6 +695,7 @@ enum RelationGraphEngine {
         let needle = trimmed.lowercased()
 
         let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
+        let personNameMap = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
         let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
         let now = Date()

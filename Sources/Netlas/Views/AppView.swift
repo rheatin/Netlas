@@ -10,6 +10,7 @@ extension AppView {
         case .gantt: return "时间轴"
         case .list: return "列表"
         case .relation: return "关系图谱"
+        case .persons: return "人员库"
         }
     }
 
@@ -20,6 +21,7 @@ extension AppView {
         case .gantt: return "chart.bar"
         case .list: return "list.bullet"
         case .relation: return "network"
+        case .persons: return "person.2.fill"
         }
     }
 }

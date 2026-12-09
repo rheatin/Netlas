@@ -322,7 +322,7 @@ struct QuickJumpOverlay: View {
     }
 
     private func makeProjectPick(_ project: Project, reason: String) -> QuickSearchMatch {
-        let subtitle = [project.caseNumber, project.clientDisplayText]
+        let subtitle = [project.caseNumber, store.partyDisplayText(for: project)]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")

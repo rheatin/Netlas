@@ -7,6 +7,7 @@ enum AppView: String, CaseIterable, Identifiable {
     case gantt
     case list
     case relation
+    case persons
 
     var id: String { rawValue }
 

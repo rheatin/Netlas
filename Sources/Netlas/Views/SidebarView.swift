@@ -7,6 +7,7 @@ struct SidebarView: View {
     private enum WorkspaceNavItem: Hashable {
         case inbox
         case allCases
+        case persons
     }
 
     @ObservedObject var store: AppStore
@@ -38,6 +39,7 @@ struct SidebarView: View {
             Section {
                 inboxNavRow(urgentCount: urgentCount, hasOverdue: hasOverdue)
                 allCasesNavRow(activeCaseCount: activeCases.count)
+                personsNavRow(personCount: store.data.persons.count)
             } header: {
                 sectionCaption("工作台")
             }
@@ -255,8 +257,53 @@ struct SidebarView: View {
         .listRowSeparator(.hidden)
     }
 
+    private func personsNavRow(personCount: Int) -> some View {
+        let isSelected = currentView == .persons && store.focusedProjectID == nil
+        let isHovered = hoveredNavItem == .persons
+
+        return HStack(spacing: 9) {
+            Image(systemName: "person.2.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 20, alignment: .center)
+
+            Text("人员库")
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if personCount > 0 {
+                Text("\(personCount)")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background {
+            navSelectionBackground(isSelected: isSelected, isHovered: isHovered, cornerRadius: 8)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            store.focusedProjectID = nil
+            currentView = .persons
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredNavItem = .persons
+            } else if hoveredNavItem == .persons {
+                hoveredNavItem = nil
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+        .listRowSeparator(.hidden)
+    }
+
     private func allCasesNavRow(activeCaseCount: Int) -> some View {
-        let isSelected = currentView != .inbox && store.focusedProjectID == nil
+        let isSelected = currentView != .inbox && currentView != .persons && store.focusedProjectID == nil
         let isHovered = hoveredNavItem == .allCases
 
         return HStack(spacing: 9) {
@@ -393,7 +440,7 @@ struct SidebarView: View {
                             .help("\(overdueCount) 个节点已逾期")
                     }
 
-                    if let role = project.partyRole {
+                    if let role = project.effectivePartyRole {
                         Text(role.label)
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(partyBadgeColor(project))
@@ -403,7 +450,7 @@ struct SidebarView: View {
                             // 地位标签是本行新增信息载体，不许被压缩截断；宽度不足时先截「已完成」文本。
                             .fixedSize(horizontal: true, vertical: false)
                             .layoutPriority(1)
-                            .help(project.partySide.map { "当事人归属：\($0.label)" } ?? "当事人诉讼地位")
+                            .help(project.effectivePartySide.map { "当事人归属：\($0.label)" } ?? "当事人诉讼地位")
                     }
                 }
                 .padding(.top, 1)
@@ -541,9 +588,17 @@ struct SidebarView: View {
         guard !q.isEmpty else { return true }
         if project.name.localizedCaseInsensitiveContains(q) { return true }
         if let caseNumber = project.caseNumber, caseNumber.localizedCaseInsensitiveContains(q) { return true }
-        if let client = project.clientName, client.localizedCaseInsensitiveContains(q) { return true }
-        if let role = project.partyRole, role.label.localizedCaseInsensitiveContains(q) { return true }
-        if let side = project.partySide, side.label.localizedCaseInsensitiveContains(q) { return true }
+        let personNames = store.personNameMap
+        for reference in project.parties {
+            if let name = personNames[reference.personId], name.localizedCaseInsensitiveContains(q) { return true }
+            if let role = reference.role, role.label.localizedCaseInsensitiveContains(q) { return true }
+            if let side = reference.side, side.label.localizedCaseInsensitiveContains(q) { return true }
+        }
+        if project.parties.isEmpty {
+            if let client = project.clientName, client.localizedCaseInsensitiveContains(q) { return true }
+            if let role = project.partyRole, role.label.localizedCaseInsensitiveContains(q) { return true }
+            if let side = project.partySide, side.label.localizedCaseInsensitiveContains(q) { return true }
+        }
         if let court = project.court, court.localizedCaseInsensitiveContains(q) { return true }
         return false
     }
@@ -555,7 +610,7 @@ struct SidebarView: View {
 
     /// 当事人地位胶囊的着色：我方跟随案件标识色，对方用红色（与逾期胶囊同语义），其他/未定用中性灰。
     private func partyBadgeColor(_ project: Project) -> Color {
-        switch project.partySide {
+        switch project.effectivePartySide {
         case .ours: return project.displayColor
         case .opposing: return .red
         case .other, nil: return .secondary

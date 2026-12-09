@@ -99,7 +99,7 @@ struct ContentView: View {
             store.selectedNodeID = nil
         }
         .toolbar {
-            if currentView != .inbox {
+            if currentView != .inbox && currentView != .persons {
                 ToolbarItem(placement: .principal) {
                     Picker("视图", selection: $currentView) {
                         ForEach(AppView.workspaceViews) { view in
@@ -270,6 +270,8 @@ struct ContentView: View {
             NodeListView(store: store)
         case .relation:
             RelationGraphView(store: store)
+        case .persons:
+            PersonLibraryView(store: store)
         }
     }
 

@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+/// 编辑器内的当事人草稿行：要么引用人员库已有人员，要么是待新建的人员姓名。
+struct PartyDraft: Identifiable {
+    var id = UUID()
+    var personId: UUID?
+    var newName: String = ""
+    var isNew: Bool
+    var role: PartyRole?
+    var side: PartySide?
+}
+
 /// 新建 / 编辑案件（项目）弹窗。
 /// 传入 `project == nil` 时创建新案件；传入已有 `Project` 时进入编辑态，支持归档与删除。
 struct ProjectEditorSheet: View {
@@ -11,9 +21,7 @@ struct ProjectEditorSheet: View {
 
     @State private var name: String
     @State private var caseNumber: String
-    @State private var clientName: String
-    @State private var partyRole: PartyRole?
-    @State private var partySide: PartySide?
+    @State private var partyDrafts: [PartyDraft]
     @State private var court: String
     @State private var color: ProjectColor
     @State private var customHSB: HSBColor
@@ -28,9 +36,18 @@ struct ProjectEditorSheet: View {
         self.project = project
         _name = State(initialValue: project?.name ?? "")
         _caseNumber = State(initialValue: project?.caseNumber ?? "")
-        _clientName = State(initialValue: project?.clientName ?? "")
-        _partyRole = State(initialValue: project?.partyRole)
-        _partySide = State(initialValue: project?.partySide)
+        if let project, !project.parties.isEmpty {
+            _partyDrafts = State(initialValue: project.parties.map {
+                PartyDraft(personId: $0.personId, isNew: false, role: $0.role, side: $0.side)
+            })
+        } else if let legacyName = project?.clientName, !legacyName.isEmpty {
+            // 迁移前数据：旧单当事人以「待新建」草稿呈现，保存时正式入人员库。
+            _partyDrafts = State(initialValue: [
+                PartyDraft(newName: legacyName, isNew: true, role: project?.partyRole, side: project?.partySide)
+            ])
+        } else {
+            _partyDrafts = State(initialValue: [])
+        }
         _court = State(initialValue: project?.court ?? "")
         _color = State(initialValue: project?.color ?? .blue)
         if let hex = project?.customColorHex, let parsed = HSBColor(hex: hex) {
@@ -76,20 +93,59 @@ struct ProjectEditorSheet: View {
                 Section("\(vocabulary.projectNoun)信息") {
                     TextField("\(vocabulary.projectNoun)名称", text: $name, prompt: Text("例：\(vocabulary.projectNoun)名称"))
                     TextField(vocabulary.codeLabel, text: $caseNumber, prompt: Text(vocabulary.codePlaceholder))
-                    TextField(vocabulary.stakeholderLabel, text: $clientName, prompt: Text(vocabulary.stakeholderPlaceholder))
-                    if store.data.workspaceTemplate == .legal {
-                        Picker("诉讼地位", selection: $partyRole) {
-                            Text("未定").tag(nil as PartyRole?)
-                            ForEach(PartyRole.allCases) { role in
-                                Text(role.label).tag(Optional(role))
+                    ForEach($partyDrafts) { $draft in
+                        HStack(spacing: 6) {
+                            if draft.isNew {
+                                TextField(vocabulary.stakeholderLabel, text: $draft.newName, prompt: Text(vocabulary.stakeholderPlaceholder))
+                            } else {
+                                Picker(vocabulary.stakeholderLabel, selection: $draft.personId) {
+                                    ForEach(store.data.persons) { person in
+                                        Text(person.name).tag(Optional(person.id))
+                                    }
+                                }
+                            }
+                            Button {
+                                partyDrafts.removeAll { $0.id == draft.id }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("移除该\(vocabulary.stakeholderLabel)")
+                        }
+                        if store.data.workspaceTemplate == .legal {
+                            Picker("诉讼地位", selection: $draft.role) {
+                                Text("未定").tag(nil as PartyRole?)
+                                ForEach(PartyRole.allCases) { role in
+                                    Text(role.label).tag(Optional(role))
+                                }
+                            }
+                            Picker("归属", selection: $draft.side) {
+                                Text("未定").tag(nil as PartySide?)
+                                ForEach(PartySide.allCases) { side in
+                                    Text(side.label).tag(Optional(side))
+                                }
                             }
                         }
-                        Picker("归属", selection: $partySide) {
-                            Text("未定").tag(nil as PartySide?)
-                            ForEach(PartySide.allCases) { side in
-                                Text(side.label).tag(Optional(side))
+                    }
+                    Menu {
+                        Button("新建人员…") {
+                            partyDrafts.append(PartyDraft(isNew: true))
+                        }
+                        let available = store.data.persons.filter { person in
+                            !partyDrafts.contains { $0.personId == person.id }
+                        }
+                        if !available.isEmpty {
+                            Menu("从人员库选择") {
+                                ForEach(available) { person in
+                                    Button(person.name) {
+                                        partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                                    }
+                                }
                             }
                         }
+                    } label: {
+                        Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
                     }
                     TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
                 }
@@ -375,8 +431,25 @@ struct ProjectEditorSheet: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// 草稿行解析为正式引用：新建行先入人员库（类型按名称推断，可在人员库再改），空名行跳过。
+    private func resolvedPartyReferences() -> [PartyReference] {
+        var references: [PartyReference] = []
+        for draft in partyDrafts {
+            if draft.isNew {
+                let personName = draft.newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !personName.isEmpty else { continue }
+                let person = store.addPerson(name: personName, kind: Person.inferredKind(forName: personName))
+                references.append(PartyReference(personId: person.id, role: draft.role, side: draft.side))
+            } else if let personId = draft.personId {
+                references.append(PartyReference(personId: personId, role: draft.role, side: draft.side))
+            }
+        }
+        return references
+    }
+
     private func save() {
         guard canSave else { return }
+        let references = resolvedPartyReferences()
         if var existing = project {
             existing.name = trimmedName
             existing.color = color
@@ -384,9 +457,10 @@ struct ProjectEditorSheet: View {
                 existing.customColorHex = workingCustomHex
             }
             existing.caseNumber = normalizedOptional(caseNumber)
-            existing.clientName = normalizedOptional(clientName)
-            existing.partyRole = partyRole
-            existing.partySide = partySide
+            existing.parties = references
+            existing.clientName = nil
+            existing.partyRole = nil
+            existing.partySide = nil
             existing.court = normalizedOptional(court)
             existing.isArchived = isArchived
             existing.folderPath = folderPath
@@ -398,9 +472,7 @@ struct ProjectEditorSheet: View {
                 color: color,
                 customColorHex: color == .custom ? workingCustomHex : nil,
                 caseNumber: normalizedOptional(caseNumber),
-                clientName: normalizedOptional(clientName),
-                partyRole: partyRole,
-                partySide: partySide,
+                parties: references,
                 court: normalizedOptional(court),
                 blueprintID: selectedBlueprintID
             )

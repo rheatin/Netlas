@@ -436,13 +436,17 @@ struct ProjectEditorSheet: View {
     /// 草稿行解析为正式引用：新建行先入人员库（类型按名称推断，可在人员库再改），空名行跳过。
     private func resolvedPartyReferences() -> [PartyReference] {
         var references: [PartyReference] = []
+        var seen = Set<UUID>()
         for draft in partyDrafts {
             if draft.isNew {
                 let personName = draft.newName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !personName.isEmpty else { continue }
                 let person = store.addPerson(name: personName, kind: Person.inferredKind(forName: personName))
+                seen.insert(person.id)
                 references.append(PartyReference(personId: person.id, role: draft.role, side: draft.side))
             } else if let personId = draft.personId {
+                // 同一项目内同一人只保留一条引用（两行草稿误选同一人时取先行）。
+                guard seen.insert(personId).inserted else { continue }
                 references.append(PartyReference(personId: personId, role: draft.role, side: draft.side))
             }
         }

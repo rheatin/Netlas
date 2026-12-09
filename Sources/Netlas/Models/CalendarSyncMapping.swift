@@ -17,9 +17,28 @@ enum CalendarSyncMapping {
     /// 定时事件的时长：截止时刻起 1 小时。
     static let timedEventDuration: TimeInterval = 3600
 
-    /// 只同步法定死线节点（已锁定决定）。
-    static func shouldSync(_ node: Node) -> Bool {
+    /// 只同步「仍然生效」的法定死线节点：终态（已完成/未触发）与归档案件节点都不推送，
+    /// 与 `ExportService.generateICS` 的口径保持一致。
+    static func shouldSync(_ node: Node, project: Project? = nil) -> Bool {
         node.deadlineKind == .statutory
+            && !node.status.isTerminal
+            && !(project?.isArchived ?? false)
+    }
+
+    /// 事件备注里机器可读的节点标记行。
+    static func marker(for nodeID: UUID) -> String {
+        "[netlas-node:\(nodeID.uuidString)]"
+    }
+
+    /// 从事件备注解析节点标记（`[netlas-node:<UUID>]`）；无标记或格式非法时返回 nil。
+    static func nodeID(fromEventNotes notes: String?) -> UUID? {
+        guard let notes else { return nil }
+        let openTag = "[netlas-node:"
+        guard let start = notes.range(of: openTag) else { return nil }
+        let remainder = notes[start.upperBound...]
+        guard let close = remainder.firstIndex(of: "]") else { return nil }
+        let raw = remainder[..<close].trimmingCharacters(in: .whitespacesAndNewlines)
+        return UUID(uuidString: raw)
     }
 
     /// 节点 → 事件描述：
@@ -31,9 +50,9 @@ enum CalendarSyncMapping {
         project: Project?,
         calendar: Calendar = .current
     ) -> CalendarEventDescriptor? {
-        guard shouldSync(node) else { return nil }
+        guard shouldSync(node, project: project) else { return nil }
         let title = project.map { "\($0.name) · \(node.title)" } ?? node.title
-        let notes = "法定死线 · 由 Netlas 同步"
+        let notes = "法定死线 · 由 Netlas 同步\n\(marker(for: node.id))"
         if node.includesTime {
             return CalendarEventDescriptor(
                 title: title,

@@ -7,6 +7,12 @@ enum RelationFocus: Hashable {
     case project(UUID)
 }
 
+/// 快速定位（⌘K）的跳转目标：关系图谱聚焦，或人员库中的某位人员。
+enum QuickJumpTarget: Hashable {
+    case focus(RelationFocus)
+    case person(UUID)
+}
+
 /// 节点/案件相对中心焦点的因果方位。
 enum RelationSide: String, Hashable {
     case center
@@ -96,6 +102,21 @@ struct QuickSearchMatch: Identifiable, Hashable {
 
     /// 命中结果展示色：与项目 displayColor 同一解析规则。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
+
+    var quickJumpTarget: QuickJumpTarget { .focus(focus) }
+}
+
+/// 人员库快速检索命中结果（姓名 / 电话 / 备注）。
+struct PersonSearchMatch: Identifiable, Hashable {
+    let id: String
+    let personID: UUID
+    let name: String
+    let kind: PersonKind
+    let subtitle: String
+    let matchReason: String
+    let score: Int
+
+    var target: QuickJumpTarget { .person(personID) }
 }
 
 /// 无时间轴关系图谱引擎：纯 Swift、完全确定性、不依赖任何 UI 状态。
@@ -319,7 +340,7 @@ enum RelationGraphEngine {
                 isOverdue: node.isOverdue(relativeTo: now, calendar: gregorianCalendar),
                 parentHopItemID: parentOf[id],
                 nodeCount: 1,
-                attachmentCount: node.attachments.count
+                attachmentCount: node.attachments.count + node.documentLinks.count
             )
             items.append(item)
         }
@@ -563,7 +584,9 @@ enum RelationGraphEngine {
                 isOverdue: overdue,
                 parentHopItemID: finalParentOf[id],
                 nodeCount: projectNodes.count,
-                attachmentCount: projectNodes.reduce(0) { $0 + $1.attachments.count }
+                attachmentCount: projectNodes.reduce(0) {
+                    $0 + $1.attachments.count + $1.documentLinks.count
+                }
             ))
         }
         items.sort(by: itemDeterministicOrder)
@@ -812,6 +835,35 @@ enum RelationGraphEngine {
                     bestReason = "匹配文档：\(attachment.displayName)"
                 }
             }
+            for link in node.documentLinks {
+                var linkScore = 0
+                if let s = matchScore(
+                    text: link.displayName,
+                    needle: needle,
+                    exact: 930,
+                    prefix: 900,
+                    contains: 870
+                ) {
+                    linkScore = max(linkScore, s)
+                }
+                if let note = link.note, !note.isEmpty,
+                   let s = matchScore(text: note, needle: needle, exact: 640, prefix: 610, contains: 575) {
+                    linkScore = max(linkScore, s)
+                }
+                if let s = matchScore(
+                    text: link.urlString,
+                    needle: needle,
+                    exact: 600,
+                    prefix: 575,
+                    contains: 545
+                ) {
+                    linkScore = max(linkScore, s)
+                }
+                if linkScore > bestScore {
+                    bestScore = linkScore
+                    bestReason = "匹配外链：\(link.displayName)"
+                }
+            }
 
             if bestScore > 0 {
                 let subtitle = [project?.name, project?.caseNumber].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -881,6 +933,62 @@ enum RelationGraphEngine {
             if lhs.isArchived != rhs.isArchived { return !lhs.isArchived }
             if lhs.yearLabel != rhs.yearLabel { return lhs.yearLabel > rhs.yearLabel }
             if lhs.title != rhs.title { return lhs.title < rhs.title }
+            return lhs.id < rhs.id
+        }
+    }
+
+    /// 人员库快速检索：姓名 / 联系电话 / 备注。与关系图谱检索独立，供 ⌘K 人员跳转使用。
+    static func searchPersons(query: String, data: AppData) -> [PersonSearchMatch] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let needle = trimmed.lowercased()
+
+        var matches: [PersonSearchMatch] = []
+        for person in data.persons {
+            var bestScore = 0
+            var bestReason = ""
+
+            if let s = matchScore(text: person.name, needle: needle, exact: 880, prefix: 820, contains: 760) {
+                if s > bestScore { bestScore = s; bestReason = "匹配人员姓名" }
+            }
+            if let phone = person.phone, let s = matchScore(
+                text: phone,
+                needle: needle,
+                exact: 780,
+                prefix: 720,
+                contains: 660
+            ) {
+                if s > bestScore { bestScore = s; bestReason = "匹配联系电话" }
+            }
+            if let note = person.note, let s = matchScore(
+                text: note,
+                needle: needle,
+                exact: 620,
+                prefix: 590,
+                contains: 560
+            ) {
+                if s > bestScore { bestScore = s; bestReason = "匹配人员备注" }
+            }
+
+            guard bestScore > 0 else { continue }
+            let subtitle = [person.kind.label, person.phone]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            matches.append(PersonSearchMatch(
+                id: "person-\(person.id.uuidString)",
+                personID: person.id,
+                name: person.name,
+                kind: person.kind,
+                subtitle: subtitle,
+                matchReason: bestReason,
+                score: bestScore
+            ))
+        }
+
+        return matches.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.name != rhs.name { return lhs.name < rhs.name }
             return lhs.id < rhs.id
         }
     }

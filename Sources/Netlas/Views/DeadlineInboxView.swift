@@ -576,6 +576,11 @@ struct DeadlineInboxView: View {
                 )
         }
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
+        .contextMenu {
+            Button("在关系图谱中查看") {
+                store.focusInRelationGraph(.node(alert.targetNodeID))
+            }
+        }
     }
 
     // MARK: - Section 1.5: 自动排期撞车预警
@@ -807,6 +812,11 @@ struct DeadlineInboxView: View {
         }
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contextMenu {
+            Button("在关系图谱中查看") {
+                store.focusInRelationGraph(.node(node.id))
+            }
+        }
         .onTapGesture {
             store.selectedNodeID = node.id
         }
@@ -977,6 +987,11 @@ struct DeadlineInboxView: View {
         }
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06), radius: 5, x: 0, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contextMenu {
+            Button("在关系图谱中查看") {
+                store.focusInRelationGraph(.node(item.node.id))
+            }
+        }
         .onTapGesture {
             store.selectedNodeID = item.node.id
         }

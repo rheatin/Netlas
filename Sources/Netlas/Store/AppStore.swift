@@ -2,6 +2,29 @@ import Foundation
 import SwiftUI
 import AppKit
 
+/// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
+struct ProjectEditorPartyInput {
+    var existingPersonID: UUID?
+    var newPersonName: String?
+    var role: PartyRole?
+    var side: PartySide?
+}
+
+/// 项目编辑器的一次原子提交：项目字段、内联新建人员、流程模板、卷宗绑定与最近用色
+/// 都在同一份快照与同一次落盘内完成，⌘Z 一次即可整体回滚。
+struct ProjectEditorInput {
+    var name: String
+    var color: ProjectColor
+    var customColorHex: String?
+    var caseNumber: String?
+    var court: String?
+    var parties: [ProjectEditorPartyInput]
+    var blueprintID: String?
+    var folderPath: String?
+    var folderBookmarkData: Data?
+    var isArchived: Bool
+}
+
 /// 应用状态中心：持有全部数据，是视图的单一事实源。
 /// 视图只通过这里读写数据；持久化走 DataStore 协议。
 @MainActor
@@ -9,6 +32,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var data: AppData
     @Published var selectedNodeID: UUID?
     @Published var selectedProjectID: UUID?
+    /// 人员库当前选中的人员（⌘K 人员跳转与列表共用）。
+    @Published var selectedPersonID: UUID?
     /// 待确认删除的节点 id（由菜单/右键菜单发起，ContentView 弹确认框）。
     @Published var pendingDeleteNodeID: UUID?
     /// 待确认载入律师示例数据（由菜单发起，ContentView 弹确认框）。
@@ -23,6 +48,8 @@ final class AppStore: ObservableObject {
     @Published var relationFocus: RelationFocus?
     /// 是否显示全局快速定位浮层（⌘K）。
     @Published var showQuickJump: Bool = false
+    /// 菜单 ⌘⌥I 触发节点详情显隐；ContentView 消费后按工具栏同一逻辑切换。
+    @Published var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
     @Published var showWorkspaceSettings: Bool = false
     /// 设置面板初始标签：0 行业模板 / 1 通知与闹钟 / 2 数据备份与导出 / 3 软件更新。
@@ -198,6 +225,7 @@ final class AppStore: ObservableObject {
     private func validateSelections() {
         if let selectedNodeID, node(with: selectedNodeID) == nil { self.selectedNodeID = nil }
         if let selectedProjectID, project(with: selectedProjectID) == nil { self.selectedProjectID = nil }
+        if let selectedPersonID, person(id: selectedPersonID) == nil { self.selectedPersonID = nil }
         if let focusedProjectID, project(with: focusedProjectID) == nil { self.focusedProjectID = nil }
         if let editingProjectID, project(with: editingProjectID) == nil { self.editingProjectID = nil }
         switch relationFocus {
@@ -242,6 +270,18 @@ final class AppStore: ObservableObject {
             selectedNodeID = id
         }
         requestedView = .relation
+    }
+
+    /// 跳转到人员库并选中指定人员（⌘K 人员命中与关系行点击共用）。
+    func openPerson(_ personID: UUID) {
+        guard person(id: personID) != nil else { return }
+        selectedPersonID = personID
+        requestedView = .persons
+    }
+
+    /// 菜单 ⌘⌥I：请求切换节点详情（Inspector）显隐。
+    func requestToggleInspector() {
+        toggleInspectorTrigger &+= 1
     }
 
     /// 网络图专用作用域：单案聚焦时保留该案件全部节点以及与它有直接跨案连线的对端节点，
@@ -540,7 +580,7 @@ final class AppStore: ObservableObject {
 
     /// 数据落盘成功后增量同步法定死线到系统日历（未授权时服务内部直接跳过，不打扰主流程）。
     private func syncCalendarAfterSave() {
-        guard !isApplyingCalendarIdentifiers else { return }
+        guard !useSeedOnly, !isWriteProtectedForSafety, !isApplyingCalendarIdentifiers else { return }
         calendarSync.reconcile(nodes: data.nodes, projects: data.projects) { [weak self] outcome in
             Task { @MainActor in
                 guard let self else { return }
@@ -666,35 +706,148 @@ final class AppStore: ObservableObject {
         court: String? = nil,
         blueprintID: String? = nil
     ) -> Project {
-        recordUndoSnapshot()
-        var resolvedParties = parties
-        // 兼容旧调用：只给了当事人姓名时，现场建 Person 并生成引用（不与库内同名者合并）。
-        if resolvedParties.isEmpty, let clientName, !clientName.isEmpty {
-            let person = Person(name: clientName, kind: Person.inferredKind(forName: clientName))
-            data.persons.append(person)
-            resolvedParties = [PartyReference(personId: person.id, role: partyRole, side: partySide)]
+        var partyInputs = parties.map {
+            ProjectEditorPartyInput(
+                existingPersonID: $0.personId,
+                newPersonName: nil,
+                role: $0.role,
+                side: $0.side
+            )
         }
-        let project = Project(
+        // 兼容旧调用：只给了当事人姓名时，现场建 Person 并生成引用（不与库内同名者合并）。
+        if partyInputs.isEmpty, let clientName, !clientName.isEmpty {
+            partyInputs = [
+                ProjectEditorPartyInput(
+                    existingPersonID: nil,
+                    newPersonName: clientName,
+                    role: partyRole,
+                    side: partySide
+                )
+            ]
+        }
+        let input = ProjectEditorInput(
             name: name,
             color: color,
             customColorHex: customColorHex,
             caseNumber: caseNumber,
-            parties: resolvedParties,
             court: court,
+            parties: partyInputs,
+            blueprintID: blueprintID,
+            folderPath: nil,
+            folderBookmarkData: nil,
             isArchived: false
+        )
+        guard let project = saveProjectFromEditor(existingProjectID: nil, input: input) else {
+            preconditionFailure("createProjectWithBlueprint requires a non-empty name")
+        }
+        return project
+    }
+
+    /// 项目编辑器唯一保存入口：创建/编辑、内联人员、流程模板、卷宗绑定与最近用色
+    /// 合并为一次撤销快照与一次落盘，避免多帧撤销和多次磁盘写入。
+    @discardableResult
+    func saveProjectFromEditor(existingProjectID: UUID?, input: ProjectEditorInput) -> Project? {
+        let trimmedName = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { return nil }
+
+        let targetIndex: Int?
+        if let existingProjectID {
+            guard let index = data.projects.firstIndex(where: { $0.id == existingProjectID }) else {
+                return nil
+            }
+            targetIndex = index
+        } else {
+            targetIndex = nil
+        }
+
+        recordUndoSnapshot()
+        let references = resolveEditorParties(input.parties)
+        let customHex = input.color == .custom ? normalizedEditorHex(input.customColorHex) : nil
+
+        if let index = targetIndex {
+            var project = data.projects[index]
+            project.name = trimmedName
+            project.color = input.color
+            project.customColorHex = customHex
+            project.caseNumber = normalizedEditorOptional(input.caseNumber)
+            project.parties = references
+            project.clientName = nil
+            project.partyRole = nil
+            project.partySide = nil
+            project.court = normalizedEditorOptional(input.court)
+            project.isArchived = input.isArchived
+            project.folderPath = input.folderPath
+            project.folderBookmarkData = input.folderBookmarkData
+            data.projects[index] = project
+            recordEditorCustomColor(customHex)
+            save()
+            return project
+        }
+
+        let project = Project(
+            name: trimmedName,
+            color: input.color,
+            customColorHex: customHex,
+            caseNumber: normalizedEditorOptional(input.caseNumber),
+            parties: references,
+            court: normalizedEditorOptional(input.court),
+            isArchived: input.isArchived,
+            folderPath: input.folderPath,
+            folderBookmarkData: input.folderBookmarkData
         )
         data.projects.append(project)
 
-        if let blueprintID,
+        if let blueprintID = input.blueprintID,
            let blueprint = vocabulary.workflowBlueprints.first(where: { $0.id == blueprintID }) {
             let built = buildBlueprint(project: project, blueprint: blueprint)
             data.nodes.append(contentsOf: built.nodes)
             data.links.append(contentsOf: built.links)
         }
 
+        recordEditorCustomColor(customHex)
         selectedProjectID = project.id
         save()
         return project
+    }
+
+    private func resolveEditorParties(_ inputs: [ProjectEditorPartyInput]) -> [PartyReference] {
+        var references: [PartyReference] = []
+        var seen = Set<UUID>()
+        for input in inputs {
+            if let personID = input.existingPersonID {
+                guard data.persons.contains(where: { $0.id == personID }),
+                      seen.insert(personID).inserted else { continue }
+                references.append(PartyReference(personId: personID, role: input.role, side: input.side))
+            } else if let rawName = input.newPersonName {
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                let person = Person(name: name, kind: Person.inferredKind(forName: name))
+                data.persons.append(person)
+                guard seen.insert(person.id).inserted else { continue }
+                references.append(PartyReference(personId: person.id, role: input.role, side: input.side))
+            }
+        }
+        return references
+    }
+
+    private func recordEditorCustomColor(_ hex: String?) {
+        guard let hex else { return }
+        let updated = RecentCustomColors.recording(hex, into: data.recentCustomColors)
+        if updated != data.recentCustomColors {
+            data.recentCustomColors = updated
+        }
+    }
+
+    private func normalizedEditorOptional(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func normalizedEditorHex(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     func loadDemoDataForCurrentTemplate() {
@@ -989,14 +1142,18 @@ final class AppStore: ObservableObject {
 
     /// 添加文档外链：名称为空或 URL 非法（非 http/https、无主机名）直接拒绝，不落盘。
     @discardableResult
-    func addDocumentLink(nodeID: UUID, name: String, urlString: String) -> Bool {
+    func addDocumentLink(nodeID: UUID, name: String, note: String? = nil, urlString: String) -> Bool {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, DocumentLink.isValid(trimmedURL) else { return false }
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return false }
         recordUndoSnapshot()
         data.nodes[nodeIndex].documentLinks.append(
-            DocumentLink(name: trimmedName, urlString: trimmedURL)
+            DocumentLink(
+                name: trimmedName,
+                note: normalizedEditorOptional(note),
+                urlString: trimmedURL
+            )
         )
         save()
         return true
@@ -1013,6 +1170,7 @@ final class AppStore: ObservableObject {
         recordUndoSnapshot(coalescingKey: "doclink-\(link.id.uuidString)")
         var updated = link
         updated.name = trimmedName
+        updated.note = normalizedEditorOptional(updated.note)
         updated.urlString = trimmedURL
         data.nodes[nodeIndex].documentLinks[linkIndex] = updated
         save()
@@ -1176,6 +1334,9 @@ final class AppStore: ObservableObject {
     @discardableResult
     func addRelation(fromId: UUID, toId: UUID, type: PersonRelationType, note: String? = nil) -> PersonRelation? {
         guard fromId != toId else { return nil }
+        guard !data.personRelations.contains(where: {
+            $0.fromId == fromId && $0.toId == toId && $0.type == type
+        }) else { return nil }
         recordUndoSnapshot()
         let relation = PersonRelation(fromId: fromId, toId: toId, type: type, note: note)
         data.personRelations.append(relation)

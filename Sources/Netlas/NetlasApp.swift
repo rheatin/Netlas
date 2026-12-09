@@ -63,9 +63,28 @@ struct NetlasApp: App {
                 .keyboardShortcut(",", modifiers: .command)
             }
 
+            CommandMenu("视图") {
+                Button("提醒总览") { store.requestedView = .inbox }
+                    .keyboardShortcut("1", modifiers: .command)
+                Button("网络图") { store.requestedView = .network }
+                    .keyboardShortcut("2", modifiers: .command)
+                Button("时间轴") { store.requestedView = .gantt }
+                    .keyboardShortcut("3", modifiers: .command)
+                Button("列表") { store.requestedView = .list }
+                    .keyboardShortcut("4", modifiers: .command)
+                Button("关系图谱") { store.requestedView = .relation }
+                    .keyboardShortcut("5", modifiers: .command)
+                Button("人员库") { store.requestedView = .persons }
+                    .keyboardShortcut("6", modifiers: .command)
+            }
+
             CommandMenu("项目与节点") {
                 Button("新建节点") { _ = store.addNode() }
                     .keyboardShortcut("n", modifiers: .command)
+                Button(store.vocabulary.newProjectTitle) { store.showNewProjectSheet = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("显隐节点详情") { store.requestToggleInspector() }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
                 Button("删除选中节点") {
                     if let id = store.selectedNodeID { store.pendingDeleteNodeID = id }
                 }

@@ -40,7 +40,11 @@ enum ExportService {
         let projectByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
         let now = stampFormatter.string(from: Date())
         let included = nodes
-            .filter { !$0.status.isTerminal && ($0.deadlineKind == .statutory || $0.includesTime) }
+            .filter {
+                !$0.status.isTerminal
+                    && !(projectByID[$0.projectID]?.isArchived ?? false)
+                    && ($0.deadlineKind == .statutory || $0.includesTime)
+            }
             .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
 
         var lines: [String] = [

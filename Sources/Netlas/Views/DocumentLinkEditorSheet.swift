@@ -10,6 +10,7 @@ struct DocumentLinkEditorSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
+    @State private var note: String
     @State private var urlString: String
 
     init(store: AppStore, nodeID: UUID, link: DocumentLink?) {
@@ -17,6 +18,7 @@ struct DocumentLinkEditorSheet: View {
         self.nodeID = nodeID
         self.link = link
         _name = State(initialValue: link?.name ?? "")
+        _note = State(initialValue: link?.note ?? "")
         _urlString = State(initialValue: link?.urlString ?? "")
     }
 
@@ -48,6 +50,7 @@ struct DocumentLinkEditorSheet: View {
                 Section("链接信息") {
                     TextField("名称", text: $name, prompt: Text("例：证据目录（WPS）"))
                     TextField("链接地址", text: $urlString, prompt: Text("https://www.kdocs.cn/l/…"))
+                    TextField("备注", text: $note, prompt: Text("可选：如「庭审质证版本」"))
                     if !trimmedURL.isEmpty && !urlIsValid {
                         Text("链接无效：需以 http:// 或 https:// 开头并包含主机名。")
                             .font(.caption)
@@ -88,10 +91,18 @@ struct DocumentLinkEditorSheet: View {
         let succeeded: Bool
         if var existing = link {
             existing.name = trimmedName
+            existing.note = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : note.trimmingCharacters(in: .whitespacesAndNewlines)
             existing.urlString = trimmedURL
             succeeded = store.updateDocumentLink(nodeID: nodeID, link: existing)
         } else {
-            succeeded = store.addDocumentLink(nodeID: nodeID, name: trimmedName, urlString: trimmedURL)
+            succeeded = store.addDocumentLink(
+                nodeID: nodeID,
+                name: trimmedName,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                urlString: trimmedURL
+            )
         }
         if succeeded {
             dismiss()

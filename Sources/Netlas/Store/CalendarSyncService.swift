@@ -40,6 +40,8 @@ final class CalendarSyncService {
     private let queue = DispatchQueue(label: "com.char.netlas.calendar-sync")
     /// 上次成功同步的快照（nodeID → 事件标识 + 内容指纹），增量 diff 的依据（仅内存）。
     private var snapshot: [UUID: (eventIdentifier: String, fingerprint: Int)] = [:]
+    /// 冷启动后是否已对「Netlas」日历做过一次全窗口孤儿扫描（每个进程只做一次）。
+    private var didInitialCalendarScan = false
 
     private(set) var lastError: String?
     private(set) var lastSyncDate: Date?
@@ -79,21 +81,76 @@ final class CalendarSyncService {
             return outcome
         }
 
-        let eligible = nodes.filter { CalendarSyncMapping.shouldSync($0) }
+        let eligible = nodes.filter {
+            CalendarSyncMapping.shouldSync($0, project: projectByID[$0.projectID])
+        }
         let eligibleIDs = Set(eligible.map(\.id))
         var newSnapshot: [UUID: (eventIdentifier: String, fingerprint: Int)] = [:]
         var errors: [String] = []
+        var removedEventIdentifiers = Set<String>()
 
         // 删除：快照里有、现在不再符合条件的节点（被删或取消法定死线）。
         for (nodeID, entry) in snapshot where !eligibleIDs.contains(nodeID) {
             if let event = eventStore.event(withIdentifier: entry.eventIdentifier) {
                 do {
                     try eventStore.remove(event, span: .thisEvent)
+                    if let identifier = event.eventIdentifier {
+                        removedEventIdentifiers.insert(identifier)
+                    }
                 } catch {
                     errors.append("删除日历事件失败：\(error.localizedDescription)")
                 }
             }
             outcome.identifierChanges.updateValue(nil, forKey: nodeID)
+        }
+
+        // 删除：仍在库里但已不符合同步条件的节点（完成/未触发/归档），即便快照丢失也要清事件。
+        for node in nodes where !eligibleIDs.contains(node.id) {
+            guard let identifier = node.calendarEventIdentifier else { continue }
+            if !removedEventIdentifiers.contains(identifier),
+               let event = eventStore.event(withIdentifier: identifier) {
+                do {
+                    try eventStore.remove(event, span: .thisEvent)
+                    removedEventIdentifiers.insert(identifier)
+                } catch {
+                    errors.append("删除日历事件失败：\(error.localizedDescription)")
+                }
+            }
+            outcome.identifierChanges[node.id] = nil
+        }
+
+        // 冷启动孤儿扫描：窗口内带节点标记的事件，孤儿删除、合格事件回收复用，避免重复创建。
+        var recoveredEvents: [UUID: EKEvent] = [:]
+        if !didInitialCalendarScan {
+            let now = Date()
+            let dateCalendar = Calendar.current
+            let rangeStart = dateCalendar.date(byAdding: .year, value: -2, to: now) ?? now
+            let rangeEnd = dateCalendar.date(byAdding: .year, value: 5, to: now) ?? now
+            let predicate = eventStore.predicateForEvents(
+                withStart: rangeStart,
+                end: rangeEnd,
+                calendars: [calendar]
+            )
+            for event in eventStore.events(matching: predicate) {
+                guard let nodeID = CalendarSyncMapping.nodeID(fromEventNotes: event.notes),
+                      let identifier = event.eventIdentifier,
+                      removedEventIdentifiers.contains(identifier) == false
+                else { continue }
+                if eligibleIDs.contains(nodeID) {
+                    if recoveredEvents[nodeID] == nil {
+                        recoveredEvents[nodeID] = event
+                    }
+                } else {
+                    do {
+                        try eventStore.remove(event, span: .thisEvent)
+                        removedEventIdentifiers.insert(identifier)
+                        outcome.identifierChanges[nodeID] = nil
+                    } catch {
+                        errors.append("清理孤儿日历事件失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+            didInitialCalendarScan = true
         }
 
         // 新增 / 更新。
@@ -108,12 +165,15 @@ final class CalendarSyncService {
                 continue
             }
             let existingID = snapshot[node.id]?.eventIdentifier ?? node.calendarEventIdentifier
-            let event: EKEvent
-            if let existingID, let found = eventStore.event(withIdentifier: existingID) {
-                event = found
-            } else {
-                event = EKEvent(eventStore: eventStore)
-            }
+            let foundEvent = existingID.flatMap { eventStore.event(withIdentifier: $0) }
+                ?? recoveredEvents[node.id]
+            let event = foundEvent ?? EKEvent(eventStore: eventStore)
+            let alreadyMatches = foundEvent != nil
+                && event.title == descriptor.title
+                && event.startDate == descriptor.startDate
+                && event.endDate == descriptor.endDate
+                && event.isAllDay == descriptor.isAllDay
+                && event.notes == descriptor.notes
             event.calendar = calendar
             event.title = descriptor.title
             event.startDate = descriptor.startDate
@@ -121,16 +181,27 @@ final class CalendarSyncService {
             event.isAllDay = descriptor.isAllDay
             event.notes = descriptor.notes
             event.timeZone = descriptor.isAllDay ? nil : TimeZone.current
-            do {
-                try eventStore.save(event, span: .thisEvent)
-                newSnapshot[node.id] = (event.eventIdentifier, fingerprint)
-                if existingID != event.eventIdentifier {
-                    outcome.identifierChanges[node.id] = event.eventIdentifier
+            if alreadyMatches {
+                if let identifier = event.eventIdentifier {
+                    newSnapshot[node.id] = (identifier, fingerprint)
+                    if node.calendarEventIdentifier != identifier {
+                        outcome.identifierChanges[node.id] = identifier
+                    }
                 }
-            } catch {
-                errors.append("同步「\(node.title)」失败：\(error.localizedDescription)")
-                if let entry = snapshot[node.id] {
-                    newSnapshot[node.id] = entry
+            } else {
+                do {
+                    try eventStore.save(event, span: .thisEvent)
+                    if let identifier = event.eventIdentifier {
+                        newSnapshot[node.id] = (identifier, fingerprint)
+                        if node.calendarEventIdentifier != identifier {
+                            outcome.identifierChanges[node.id] = identifier
+                        }
+                    }
+                } catch {
+                    errors.append("同步「\(node.title)」失败：\(error.localizedDescription)")
+                    if let entry = snapshot[node.id] {
+                        newSnapshot[node.id] = entry
+                    }
                 }
             }
         }

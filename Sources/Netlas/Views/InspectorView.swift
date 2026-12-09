@@ -2035,7 +2035,7 @@ private struct InspectorDangerCard: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。此操作无法撤销。")
+                Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。可使用 ⌘Z 撤销。")
             }
         }
     }

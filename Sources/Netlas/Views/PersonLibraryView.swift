@@ -6,7 +6,6 @@ struct PersonLibraryView: View {
     @ObservedObject var store: AppStore
 
     @State private var searchText = ""
-    @State private var selectedPersonID: UUID?
     @State private var editName = ""
     @State private var editKind: PersonKind = .natural
     @State private var editPhone = ""
@@ -23,7 +22,7 @@ struct PersonLibraryView: View {
     }
 
     private var selectedPerson: Person? {
-        selectedPersonID.flatMap { store.person(id: $0) }
+        store.selectedPersonID.flatMap { store.person(id: $0) }
     }
 
     var body: some View {
@@ -35,7 +34,7 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .onChange(of: selectedPersonID) { _, _ in loadEditor() }
+        .onChange(of: store.selectedPersonID, initial: true) { _, _ in loadEditor() }
     }
 
     // MARK: - 列表
@@ -50,7 +49,7 @@ struct PersonLibraryView: View {
                 Spacer(minLength: 0)
                 Button {
                     let person = store.addPerson(name: "新人员", kind: .natural)
-                    selectedPersonID = person.id
+                    store.selectedPersonID = person.id
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -82,7 +81,7 @@ struct PersonLibraryView: View {
     }
 
     private func personRow(_ person: Person) -> some View {
-        let isSelected = selectedPersonID == person.id
+        let isSelected = store.selectedPersonID == person.id
         return HStack(spacing: 9) {
             Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
                 .font(.system(size: 13, weight: .semibold))
@@ -114,7 +113,7 @@ struct PersonLibraryView: View {
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture { selectedPersonID = person.id }
+        .onTapGesture { store.selectedPersonID = person.id }
     }
 
     // MARK: - 详情
@@ -303,8 +302,15 @@ struct PersonLibraryView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(Color.accentColor.opacity(0.12), in: Capsule())
-            Text(otherName)
-                .font(.system(size: 13, weight: .medium))
+            Button {
+                store.openPerson(otherID)
+            } label: {
+                Text(otherName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+            .help("跳转到「\(otherName)」")
             if let note = relation.note, !note.isEmpty {
                 Text(note)
                     .font(.system(size: 12))
@@ -343,7 +349,7 @@ struct PersonLibraryView: View {
             ) {
                 Button("删除并移除引用", role: .destructive) {
                     store.deletePerson(id: person.id)
-                    selectedPersonID = nil
+                    store.selectedPersonID = nil
                 }
                 Button("取消", role: .cancel) {}
             } message: {

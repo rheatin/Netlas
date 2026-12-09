@@ -116,7 +116,7 @@ struct SidebarView: View {
                 pendingDeleteProject = nil
             }
         } message: {
-            Text("将同时删除该\(store.vocabulary.projectNoun)下所有节点与关联，此操作无法撤销。")
+            Text("将同时删除该\(store.vocabulary.projectNoun)下所有节点与关联，可使用 ⌘Z 撤销。")
         }
     }
 
@@ -476,6 +476,9 @@ struct SidebarView: View {
             }
         }
         .contextMenu {
+            Button("在关系图谱中查看") {
+                store.focusInRelationGraph(.project(project.id))
+            }
             Button("新建节点") {
                 _ = store.addNode(projectID: project.id)
             }

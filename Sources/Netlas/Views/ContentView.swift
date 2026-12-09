@@ -134,13 +134,7 @@ struct ContentView: View {
                 .help("新建（⌘N）")
 
                 Button {
-                    if let selected = store.selectedNodeID {
-                        lastInspectorNodeID = selected
-                        store.selectedNodeID = nil
-                    } else if let lastInspectorNodeID,
-                              store.node(with: lastInspectorNodeID) != nil {
-                        store.selectedNodeID = lastInspectorNodeID
-                    }
+                    toggleInspector()
                 } label: {
                     Label("节点详情", systemImage: "sidebar.trailing")
                 }
@@ -155,6 +149,9 @@ struct ContentView: View {
                 currentView = view
                 store.requestedView = nil
             }
+        }
+        .onChange(of: store.toggleInspectorTrigger) { _, _ in
+            toggleInspector()
         }
         .onAppear {
             applyDebugLaunchArgs()
@@ -203,7 +200,7 @@ struct ContentView: View {
             }
             Button("取消", role: .cancel) { store.pendingDeleteNodeID = nil }
         } message: {
-            Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。此操作无法撤销。")
+            Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。可使用 ⌘Z 撤销。")
         }
         .confirmationDialog(
             "载入律师示例数据？",
@@ -361,6 +358,17 @@ struct ContentView: View {
 
     private var displayedDrawerWidth: CGFloat {
         min(max(CGFloat(inspectorWidth), 300), 420)
+    }
+
+    /// 工具栏按钮与菜单 ⌘⌥I 共用的 Inspector 显隐逻辑。
+    private func toggleInspector() {
+        if let selected = store.selectedNodeID {
+            lastInspectorNodeID = selected
+            store.selectedNodeID = nil
+        } else if let lastInspectorNodeID,
+                  store.node(with: lastInspectorNodeID) != nil {
+            store.selectedNodeID = lastInspectorNodeID
+        }
     }
 
     private var deleteDialogBinding: Binding<Bool> {

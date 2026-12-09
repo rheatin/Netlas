@@ -77,7 +77,7 @@ func makeStressData() -> StressFixture {
         ("强制执行申请与查控", .task, .statutory),
         ("财产保全续封红线", .milestone, .statutory),
     ]
-    let colors = ProjectColor.allCases
+    let colors = ProjectColor.presets
 
     var projects: [Project] = []
     var nodes: [Node] = []
@@ -559,6 +559,7 @@ func hexColor(for color: ProjectColor) -> String {
     case .orange: return "#EA580C"
     case .pink: return "#DB2777"
     case .teal: return "#0D9488"
+    case .custom: return "#6B7280"
     }
 }
 

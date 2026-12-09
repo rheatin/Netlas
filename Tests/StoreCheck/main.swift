@@ -1774,6 +1774,167 @@ check("28.12 删人语义：本人移除、3 案引用清除、涉及关系清�
       && personStore.data.persons.count == 2
       && personStore.data.projects.count == 4)
 
+// 29. v0.3.1 里程碑：日历同步资格与标记、重复关系拒绝、项目+人员原子撤销、外链/人员检索与附件计数、人员跳转
+var doneStatutoryNode = timedStatutoryNode
+doneStatutoryNode.status = .done
+var skippedStatutoryNode = timedStatutoryNode
+skippedStatutoryNode.status = .skipped
+let archivedSyncProject = Project(name: "归档同步案件", color: .blue, isArchived: true)
+check("29.1a 日历同步资格：活跃法定死线同步；完成/未触发/归档案件的不同步",
+      CalendarSyncMapping.shouldSync(timedStatutoryNode, project: syncProject)
+      && !CalendarSyncMapping.shouldSync(doneStatutoryNode, project: syncProject)
+      && !CalendarSyncMapping.shouldSync(skippedStatutoryNode, project: syncProject)
+      && !CalendarSyncMapping.shouldSync(timedStatutoryNode, project: archivedSyncProject)
+      && CalendarSyncMapping.descriptor(
+          for: doneStatutoryNode,
+          project: syncProject,
+          calendar: snapCal
+      ) == nil)
+let markerNotes = CalendarSyncMapping.descriptor(
+    for: timedStatutoryNode,
+    project: syncProject,
+    calendar: snapCal
+)?.notes
+check("29.1b 事件备注带 [netlas-node:<UUID>] 标记且可确定性回读",
+      markerNotes?.contains(CalendarSyncMapping.marker(for: timedStatutoryNode.id)) == true
+      && CalendarSyncMapping.nodeID(fromEventNotes: markerNotes) == timedStatutoryNode.id
+      && CalendarSyncMapping.nodeID(fromEventNotes: "法定死线 · 由 Netlas 同步") == nil
+      && CalendarSyncMapping.nodeID(fromEventNotes: nil) == nil)
+
+let relationStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("relations-dupe.json")),
+    useSeedOnly: true
+)
+let firstDuplicateRelation = relationStore.addRelation(
+    fromId: AppData.wangJianguoPersonID,
+    toId: AppData.xinghePersonID,
+    type: .guarantee,
+    note: "第一次"
+)
+let duplicateRelation = relationStore.addRelation(
+    fromId: AppData.wangJianguoPersonID,
+    toId: AppData.xinghePersonID,
+    type: .guarantee,
+    note: "重复备注不应落盘"
+)
+check("29.2 重复 (fromId, toId, type) 关系被拒绝，不产生第二条",
+      firstDuplicateRelation != nil
+      && duplicateRelation == nil
+      && relationStore.data.personRelations.filter {
+          $0.fromId == AppData.wangJianguoPersonID
+              && $0.toId == AppData.xinghePersonID
+              && $0.type == .guarantee
+      }.count == 1)
+
+let atomicStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("atomic-project.json")),
+    useSeedOnly: true
+)
+let undoCountBeforeAtomicSave = atomicStore.undoStack.count
+let atomicProject = atomicStore.saveProjectFromEditor(
+    existingProjectID: nil,
+    input: ProjectEditorInput(
+        name: "原子案件",
+        color: .custom,
+        customColorHex: "#123456",
+        caseNumber: "ATOMIC-1",
+        court: nil,
+        parties: [
+            ProjectEditorPartyInput(
+                existingPersonID: nil,
+                newPersonName: "原子新当事人",
+                role: .plaintiff,
+                side: .ours
+            )
+        ],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false
+    )
+)
+let atomicPersonCreated = atomicStore.data.persons.first { $0.name == "原子新当事人" }
+check("29.3a 项目+内联人员一次保存只产生一个撤销帧",
+      atomicProject != nil
+      && atomicPersonCreated != nil
+      && atomicStore.project(with: atomicProject!.id) != nil
+      && atomicStore.data.persons.count == seed.persons.count + 1
+      && atomicStore.undoStack.count == undoCountBeforeAtomicSave + 1)
+atomicStore.undo()
+check("29.3b 单次 ⌘Z 同时回滚项目与内联新建人员",
+      atomicProject.map { atomicStore.project(with: $0.id) == nil } == true
+      && atomicPersonCreated.map { atomicStore.person(id: $0.id) == nil } == true
+      && atomicStore.data.persons.count == seed.persons.count
+      && atomicStore.data.projects.count == seed.projects.count)
+
+var searchData = AppData.seed()
+let searchNodeIndex = searchData.nodes.firstIndex { $0.id == AppData.SeedIDs.huashengPreservation } ?? 0
+let searchNodeID = searchData.nodes[searchNodeIndex].id
+let searchProjectID = searchData.nodes[searchNodeIndex].projectID
+searchData.nodes[searchNodeIndex].attachments = [
+    DocumentAttachment(
+        displayName: "本地证据原件.pdf",
+        originalFileName: "本地证据原件.pdf",
+        lastKnownPath: "/tmp/本地证据原件.pdf",
+        category: .evidence
+    )
+]
+searchData.nodes[searchNodeIndex].documentLinks = [
+    DocumentLink(
+        name: "庭审云卷",
+        note: "用于质证的关键版本",
+        urlString: "https://www.kdocs.cn/l/milestone"
+    )
+]
+let linkNameHits = RelationGraphEngine.search(query: "庭审云卷", data: searchData, includeArchived: true)
+let linkNoteHits = RelationGraphEngine.search(query: "质证的关键版本", data: searchData, includeArchived: true)
+check("29.4a 外链按 displayName 与 note 命中，理由为「匹配外链：displayName」",
+      linkNameHits.contains { $0.focus == .node(searchNodeID) && $0.matchReason == "匹配外链：庭审云卷" }
+      && linkNoteHits.contains { $0.focus == .node(searchNodeID) && $0.matchReason == "匹配外链：庭审云卷" })
+let searchSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(focus: .node(searchNodeID)),
+    data: searchData,
+    now: anchorNow
+)
+let searchProjectSubgraph = RelationGraphEngine.extract(
+    query: RelationQuery(focus: .project(searchProjectID), includeAllCasesInProjectMode: true),
+    data: searchData,
+    now: anchorNow
+)
+let expectedProjectAttachmentCount = searchData.nodes
+    .filter { $0.projectID == searchProjectID }
+    .reduce(0) { $0 + $1.attachments.count + $1.documentLinks.count }
+check("29.4b 附件计数：节点模式与案件模式都计入本地附件 + 云外链",
+      searchSubgraph.items.first { $0.id == searchNodeID }?.attachmentCount == 2
+      && searchProjectSubgraph.items.first { $0.id == searchProjectID }?.attachmentCount
+          == expectedProjectAttachmentCount
+      && expectedProjectAttachmentCount >= 2)
+let personSearchIndex = searchData.persons.firstIndex { $0.id == AppData.wangJianguoPersonID } ?? 0
+searchData.persons[personSearchIndex].phone = "13800001111"
+searchData.persons[personSearchIndex].note = "本案关键联络人"
+let personNameHits = RelationGraphEngine.searchPersons(query: "王建国", data: searchData)
+let personPhoneHits = RelationGraphEngine.searchPersons(query: "13800001111", data: searchData)
+let personNoteHits = RelationGraphEngine.searchPersons(query: "关键联络人", data: searchData)
+check("29.4c 人员检索：姓名/电话/备注均可命中且指向同一人员",
+      personNameHits.contains { $0.personID == AppData.wangJianguoPersonID }
+      && personPhoneHits.contains {
+          $0.personID == AppData.wangJianguoPersonID && $0.matchReason == "匹配联系电话"
+      }
+      && personNoteHits.contains {
+          $0.personID == AppData.wangJianguoPersonID && $0.matchReason == "匹配人员备注"
+      })
+
+let navigationStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("person-nav.json")),
+    useSeedOnly: true
+)
+navigationStore.selectedPersonID = nil
+navigationStore.requestedView = nil
+navigationStore.openPerson(AppData.huashengPersonID)
+check("29.5 openPerson 选中人员并请求切换到人员库",
+      navigationStore.selectedPersonID == AppData.huashengPersonID
+      && navigationStore.requestedView == .persons)
+
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

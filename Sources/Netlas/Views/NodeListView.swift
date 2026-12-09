@@ -112,6 +112,9 @@ struct NodeListView: View {
                                             }
                                         }
                                         Divider()
+                                        Button("在关系图谱中查看") {
+                                            store.focusInRelationGraph(.node(node.id))
+                                        }
                                         Button("删除节点", role: .destructive) {
                                             store.pendingDeleteNodeID = node.id
                                         }
@@ -230,7 +233,7 @@ struct NodeListView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(focusedProject.color.color)
+                            .fill(focusedProject.displayColor)
                             .frame(width: 6.5, height: 6.5)
                         Text("查看全部\(store.vocabulary.projectNoun)")
                             .font(.system(size: 12, weight: .medium))
@@ -244,7 +247,7 @@ struct NodeListView: View {
                     .background(.regularMaterial, in: Capsule())
                     .overlay {
                         Capsule()
-                            .strokeBorder(focusedProject.color.color.opacity(0.35), lineWidth: 1)
+                            .strokeBorder(focusedProject.displayColor.opacity(0.35), lineWidth: 1)
                     }
                 }
                 .buttonStyle(.plain)
@@ -266,7 +269,7 @@ struct NodeListView: View {
         HStack(spacing: 8) {
             Image(systemName: "briefcase.fill")
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(project.color.color)
+                .foregroundStyle(project.displayColor)
 
             Text(project.name)
                 .font(.system(size: 13.5, weight: .bold))
@@ -308,10 +311,10 @@ struct NodeListView: View {
         .padding(.trailing, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(project.color.color.opacity(0.08))
+        .background(project.displayColor.opacity(0.08))
         .overlay(alignment: .leading) {
             Rectangle()
-                .fill(project.color.color)
+                .fill(project.displayColor)
                 .frame(width: 3)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

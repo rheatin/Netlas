@@ -786,6 +786,11 @@ struct GanttView: View {
         } label: {
             Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
         }
+        Button {
+            store.focusInRelationGraph(.node(node.id))
+        } label: {
+            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
+        }
         Divider()
         Button(role: .destructive) {
             store.pendingDeleteNodeID = node.id

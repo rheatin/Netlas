@@ -14,21 +14,46 @@ struct QuickJumpOverlay: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var results: [QuickSearchMatch] {
+    /// 统一行模型：关系图谱命中与人员命中共用同一选择/键盘导航。
+    private struct JumpRow: Identifiable {
+        let id: String
+        let target: QuickJumpTarget
+        let title: String
+        let subtitle: String
+        let matchReason: String
+        let displayColor: Color
+        let isArchived: Bool
+        let yearLabel: String
+        let score: Int
+        let iconName: String
+    }
+
+    private var rows: [JumpRow] {
         if trimmedQuery.isEmpty {
-            return quickPicks
+            return quickPicks.map(makeRow)
         }
-        return RelationGraphEngine.search(
+        let entityRows = RelationGraphEngine.search(
             query: trimmedQuery,
             data: store.data,
             includeArchived: includeArchived
-        )
+        ).map(makeRow)
+        let personRows = RelationGraphEngine.searchPersons(
+            query: trimmedQuery,
+            data: store.data
+        ).map(makePersonRow)
+        return (entityRows + personRows).sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.isArchived != rhs.isArchived { return !lhs.isArchived }
+            if lhs.yearLabel != rhs.yearLabel { return lhs.yearLabel > rhs.yearLabel }
+            if lhs.title != rhs.title { return lhs.title < rhs.title }
+            return lhs.id < rhs.id
+        }
     }
 
     private var resultHeader: String {
         trimmedQuery.isEmpty
             ? "快速定位 · 历史归档与跨案枢纽"
-            : "搜索结果 · \(results.count)"
+            : "搜索结果 · \(rows.count)"
     }
 
     var body: some View {
@@ -81,7 +106,7 @@ struct QuickJumpOverlay: View {
         .onChange(of: includeArchived) { _, _ in
             selectedIndex = 0
         }
-        .onChange(of: results.count) { _, count in
+        .onChange(of: rows.count) { _, count in
             if count == 0 {
                 selectedIndex = 0
             } else {
@@ -100,7 +125,7 @@ struct QuickJumpOverlay: View {
                 TextField(
                     "",
                     text: $query,
-                    prompt: Text("搜索在办与已归档案件、案号、当事人、节点或跨案备注…")
+                    prompt: Text("搜索案件、案号、当事人、节点、文档、外链或人员…")
                 )
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
@@ -164,11 +189,11 @@ struct QuickJumpOverlay: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if results.isEmpty {
+                    if rows.isEmpty {
                         emptyResults
                     } else {
-                        ForEach(results.indices, id: \.self) { index in
-                            resultRow(results[index], index: index)
+                        ForEach(rows.indices, id: \.self) { index in
+                            resultRow(rows[index], index: index)
                         }
                     }
                 }
@@ -194,43 +219,43 @@ struct QuickJumpOverlay: View {
         .padding(.vertical, 28)
     }
 
-    private func resultRow(_ match: QuickSearchMatch, index: Int) -> some View {
+    private func resultRow(_ row: JumpRow, index: Int) -> some View {
         let isSelected = index == selectedIndex
 
         return HStack(alignment: .top, spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(match.displayColor.opacity(0.14))
+                    .fill(row.displayColor.opacity(0.14))
                     .frame(width: 28, height: 28)
 
-                Image(systemName: iconName(for: match))
+                Image(systemName: row.iconName)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(match.displayColor)
+                    .foregroundStyle(row.displayColor)
             }
             .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(match.title)
+                    Text(row.title)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    if match.isArchived {
-                        archivedBadge(match.yearLabel)
+                    if row.isArchived {
+                        archivedBadge(row.yearLabel)
                     }
 
                     Spacer(minLength: 4)
                 }
 
-                if !match.subtitle.isEmpty {
-                    Text(match.subtitle)
+                if !row.subtitle.isEmpty {
+                    Text(row.subtitle)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
 
-                Text(match.matchReason)
+                Text(row.matchReason)
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -257,7 +282,7 @@ struct QuickJumpOverlay: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            activate(match)
+            activate(row)
         }
         .onHover { hovering in
             if hovering {
@@ -285,6 +310,36 @@ struct QuickJumpOverlay: View {
         case .node(let nodeID):
             return store.node(with: nodeID)?.kind.systemImage ?? "circle.fill"
         }
+    }
+
+    private func makeRow(_ match: QuickSearchMatch) -> JumpRow {
+        JumpRow(
+            id: match.id,
+            target: match.quickJumpTarget,
+            title: match.title,
+            subtitle: match.subtitle,
+            matchReason: match.matchReason,
+            displayColor: match.displayColor,
+            isArchived: match.isArchived,
+            yearLabel: match.yearLabel,
+            score: match.score,
+            iconName: iconName(for: match)
+        )
+    }
+
+    private func makePersonRow(_ match: PersonSearchMatch) -> JumpRow {
+        JumpRow(
+            id: match.id,
+            target: match.target,
+            title: match.name,
+            subtitle: match.subtitle,
+            matchReason: match.matchReason,
+            displayColor: .teal,
+            isArchived: false,
+            yearLabel: "",
+            score: match.score,
+            iconName: match.kind == .natural ? "person.fill" : "building.2.fill"
+        )
     }
 
     // MARK: - Quick Picks
@@ -394,17 +449,22 @@ struct QuickJumpOverlay: View {
     // MARK: - Selection & Dismissal
 
     private func moveSelection(by delta: Int) {
-        guard !results.isEmpty else { return }
-        selectedIndex = min(max(0, selectedIndex + delta), results.count - 1)
+        guard !rows.isEmpty else { return }
+        selectedIndex = min(max(0, selectedIndex + delta), rows.count - 1)
     }
 
     private func activateSelection() {
-        guard results.indices.contains(selectedIndex) else { return }
-        activate(results[selectedIndex])
+        guard rows.indices.contains(selectedIndex) else { return }
+        activate(rows[selectedIndex])
     }
 
-    private func activate(_ match: QuickSearchMatch) {
-        store.focusInRelationGraph(match.focus)
+    private func activate(_ row: JumpRow) {
+        switch row.target {
+        case .focus(let focus):
+            store.focusInRelationGraph(focus)
+        case .person(let personID):
+            store.openPerson(personID)
+        }
         store.showQuickJump = false
     }
 

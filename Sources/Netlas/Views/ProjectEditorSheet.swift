@@ -263,7 +263,7 @@ struct ProjectEditorSheet: View {
                             }
                             Button("取消", role: .cancel) {}
                         } message: {
-                            Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联，此操作无法撤销")
+                            Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联，可使用 ⌘Z 撤销")
                         }
                     }
                 }
@@ -433,63 +433,53 @@ struct ProjectEditorSheet: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// 草稿行解析为正式引用：新建行先入人员库（类型按名称推断，可在人员库再改），空名行跳过。
-    private func resolvedPartyReferences() -> [PartyReference] {
-        var references: [PartyReference] = []
-        var seen = Set<UUID>()
-        for draft in partyDrafts {
+    /// 草稿行 → 存储层原子提交输入：新建行现场建人员，已有行引用人员库；空名行跳过。
+    private func editorPartyInputs() -> [ProjectEditorPartyInput] {
+        partyDrafts.map { draft in
             if draft.isNew {
-                let personName = draft.newName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !personName.isEmpty else { continue }
-                let person = store.addPerson(name: personName, kind: Person.inferredKind(forName: personName))
-                seen.insert(person.id)
-                references.append(PartyReference(personId: person.id, role: draft.role, side: draft.side))
-            } else if let personId = draft.personId {
-                // 同一项目内同一人只保留一条引用（两行草稿误选同一人时取先行）。
-                guard seen.insert(personId).inserted else { continue }
-                references.append(PartyReference(personId: personId, role: draft.role, side: draft.side))
+                return ProjectEditorPartyInput(
+                    existingPersonID: nil,
+                    newPersonName: draft.newName,
+                    role: draft.role,
+                    side: draft.side
+                )
             }
+            return ProjectEditorPartyInput(
+                existingPersonID: draft.personId,
+                newPersonName: nil,
+                role: draft.role,
+                side: draft.side
+            )
         }
-        return references
     }
 
     private func save() {
         guard canSave else { return }
-        let references = resolvedPartyReferences()
-        if var existing = project {
-            existing.name = trimmedName
-            existing.color = color
-            if color == .custom {
-                existing.customColorHex = workingCustomHex
-            }
-            existing.caseNumber = normalizedOptional(caseNumber)
-            existing.parties = references
-            existing.clientName = nil
-            existing.partyRole = nil
-            existing.partySide = nil
-            existing.court = normalizedOptional(court)
-            existing.isArchived = isArchived
-            existing.folderPath = folderPath
-            existing.folderBookmarkData = folderBookmarkData
-            store.updateProject(existing)
+
+        // 新建时按解析后的真实文件夹重建 Bookmark；编辑时沿用编辑器里已保存的绑定。
+        let folderBinding: (path: String?, bookmark: Data?)
+        if isEditing {
+            folderBinding = (folderPath, folderBookmarkData)
+        } else if let boundFolder {
+            let bookmark = DocumentStoreService.makeFolderBookmark(for: boundFolder)
+            folderBinding = (Optional(bookmark.path), bookmark.bookmarkData)
         } else {
-            let created = store.createProjectWithBlueprint(
-                name: trimmedName,
-                color: color,
-                customColorHex: color == .custom ? workingCustomHex : nil,
-                caseNumber: normalizedOptional(caseNumber),
-                parties: references,
-                court: normalizedOptional(court),
-                blueprintID: selectedBlueprintID
-            )
-            if let boundFolder {
-                store.setProjectFolder(projectID: created.id, folderURL: boundFolder)
-            }
+            folderBinding = (nil, nil)
         }
-        if color == .custom {
-            // 实际保存生效的自定义色才记入「最近用过」；取消编辑不记录。
-            store.recordRecentCustomColor(workingCustomHex)
-        }
+
+        let input = ProjectEditorInput(
+            name: trimmedName,
+            color: color,
+            customColorHex: color == .custom ? workingCustomHex : nil,
+            caseNumber: normalizedOptional(caseNumber),
+            court: normalizedOptional(court),
+            parties: editorPartyInputs(),
+            blueprintID: isEditing ? nil : selectedBlueprintID,
+            folderPath: folderBinding.path,
+            folderBookmarkData: folderBinding.bookmark,
+            isArchived: isArchived
+        )
+        _ = store.saveProjectFromEditor(existingProjectID: project?.id, input: input)
         dismiss()
     }
 

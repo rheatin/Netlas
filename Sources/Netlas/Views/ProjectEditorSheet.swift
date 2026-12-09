@@ -14,7 +14,7 @@ struct ProjectEditorSheet: View {
     @State private var clientName: String
     @State private var court: String
     @State private var color: ProjectColor
-    @State private var customColor: Color
+    @State private var customHSB: HSBColor
     @State private var isArchived: Bool
     @State private var folderPath: String?
     @State private var folderBookmarkData: Data?
@@ -29,11 +29,11 @@ struct ProjectEditorSheet: View {
         _clientName = State(initialValue: project?.clientName ?? "")
         _court = State(initialValue: project?.court ?? "")
         _color = State(initialValue: project?.color ?? .blue)
-        if let hex = project?.customColorHex, let rgb = RGBHex.components(from: hex) {
-            _customColor = State(initialValue: Color(red: rgb.red, green: rgb.green, blue: rgb.blue))
+        if let hex = project?.customColorHex, let parsed = HSBColor(hex: hex) {
+            _customHSB = State(initialValue: parsed)
         } else {
-            // 默认自选色：暖橙红，与 app 暖色设计语言一致。
-            _customColor = State(initialValue: Color(red: 0.91, green: 0.36, blue: 0.16))
+            // 默认自选色：暖橙红 #E85C29，与 app 暖色设计语言一致。
+            _customHSB = State(initialValue: HSBColor(hex: "#E85C29") ?? HSBColor(hue: 0.0445, saturation: 0.8232, brightness: 0.9098))
         }
         _isArchived = State(initialValue: project?.isArchived ?? false)
         _folderPath = State(initialValue: project?.folderPath)
@@ -123,18 +123,10 @@ struct ProjectEditorSheet: View {
                     .padding(.vertical, 4)
 
                     if color == .custom {
-                        HStack(spacing: 10) {
-                            Text("自选颜色")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            ColorPicker("", selection: $customColor, supportsOpacity: false)
-                                .labelsHidden()
-                                .accessibilityLabel("打开系统取色器自选颜色")
-                            Text(workingCustomHex)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
+                        // 内置取色区在当前区域原地展开，不打开系统取色面板。
+                        InlineColorPicker(hsb: $customHSB)
+                            .padding(.vertical, 2)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
 
@@ -203,6 +195,7 @@ struct ProjectEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .animation(.easeInOut(duration: 0.22), value: color == .custom)
 
             Divider()
 
@@ -298,16 +291,12 @@ struct ProjectEditorSheet: View {
         .accessibilityLabel("自定义颜色\(isSelected ? "，已选中" : "")")
     }
 
-    /// 当前自选色的 `#RRGGBB`（从 ColorPicker 的 Color 经 sRGB 换算）。
-    private var workingCustomHex: String {
-        if let srgb = NSColor(customColor).usingColorSpace(.sRGB) {
-            return RGBHex.string(
-                red: Double(srgb.redComponent),
-                green: Double(srgb.greenComponent),
-                blue: Double(srgb.blueComponent)
-            )
-        }
-        return project?.customColorHex ?? "#E85C29"
+    /// 当前自选色的 `#RRGGBB`（由取色区 HSB 状态纯函数换算）。
+    private var workingCustomHex: String { customHSB.hex }
+
+    /// 自选色的 SwiftUI Color（供自定义格填充与标题胶囊圆点）。
+    private var customColor: Color {
+        Color(hue: customHSB.hue, saturation: customHSB.saturation, brightness: customHSB.brightness)
     }
 
     /// 标题栏胶囊的圆点色：预设取预设色，自定义取当前自选色。

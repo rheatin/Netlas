@@ -400,6 +400,9 @@ struct SidebarView: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(partyBadgeColor(project).opacity(0.14), in: Capsule())
+                            // 地位标签是本行新增信息载体，不许被压缩截断；宽度不足时先截「已完成」文本。
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                             .help(project.partySide.map { "当事人归属：\($0.label)" } ?? "当事人诉讼地位")
                     }
                 }

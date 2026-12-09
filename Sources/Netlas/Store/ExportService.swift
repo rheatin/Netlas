@@ -131,6 +131,24 @@ enum ExportService {
         return try? AppData.decode(from: data)
     }
 
+    /// 列表导出为真正的 .xlsx（字节由 NodeListExport 组装），走系统保存面板。
+    @MainActor
+    static func exportNodeListXLSX(_ xlsx: Data) -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "导出列表为 Excel"
+        panel.nameFieldStringValue = "Netlas-列表-\(dateOnlyFormatter.string(from: Date())).xlsx"
+        if let xlsxType = UTType(filenameExtension: "xlsx") {
+            panel.allowedContentTypes = [xlsxType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try xlsx.write(to: url, options: [.atomic])
+            return url
+        } catch {
+            return nil
+        }
+    }
+
     @MainActor
     static func exportDeadlinesICS(nodes: [Node], projects: [Project]) -> URL? {
         let panel = NSSavePanel()

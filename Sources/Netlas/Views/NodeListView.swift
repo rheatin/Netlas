@@ -51,13 +51,18 @@ struct NodeListView: View {
         }
     }
 
-    private var populatedBody: some View {
-        let now = Date()
-        let visibleProjects = store.scopedProjects
-        let grouped = visibleProjects.compactMap { project -> (project: Project, nodes: [Node])? in
+    /// 当前筛选（搜索 + 快捷筛选 + 案件范围）与排序下的分组结果；
+    /// 列表呈现与 Excel 导出共用同一份，保证导出与所见一致。
+    private func currentGroups(now: Date) -> [(project: Project, nodes: [Node])] {
+        store.scopedProjects.compactMap { project -> (project: Project, nodes: [Node])? in
             let nodes = filteredNodes(in: project, now: now)
             return nodes.isEmpty ? nil : (project: project, nodes: nodes)
         }
+    }
+
+    private var populatedBody: some View {
+        let now = Date()
+        let grouped = currentGroups(now: now)
 
         return VStack(spacing: 0) {
             filterToolbar(now: now)
@@ -198,6 +203,24 @@ struct NodeListView: View {
             }
 
             Spacer(minLength: 0)
+
+            Button {
+                exportExcel(now: now)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "tablecells")
+                        .font(.system(size: 12))
+                    Text("导出 Excel")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(currentGroups(now: now).isEmpty)
+            .help("把当前筛选与排序下的列表导出为 Excel 文件")
 
             if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
                 Button {
@@ -397,13 +420,27 @@ struct NodeListView: View {
         if linkCount > 0 {
             parts.append("关联 \(linkCount)")
         }
-        if !node.attachments.isEmpty {
-            parts.append("文档 \(node.attachments.count)")
+        let documentCount = node.attachments.count + node.documentLinks.count
+        if documentCount > 0 {
+            parts.append("文档 \(documentCount)")
         }
         return parts.joined(separator: " · ")
     }
 
     // MARK: - Filtering
+
+    /// 导出当前筛选/排序下的列表为 .xlsx（行组装在 NodeListExport，保存面板在 ExportService）。
+    private func exportExcel(now: Date) {
+        let groups = currentGroups(now: now)
+        guard !groups.isEmpty else { return }
+        var linkCounts: [UUID: Int] = [:]
+        for link in store.data.links {
+            linkCounts[link.sourceNodeID, default: 0] += 1
+            linkCounts[link.targetNodeID, default: 0] += 1
+        }
+        let xlsx = NodeListExport.xlsxData(groups: groups, linkCounts: linkCounts, now: now)
+        _ = ExportService.exportNodeListXLSX(xlsx)
+    }
 
     private func matchesQuickFilter(_ node: Node, filter: QuickFilter, now: Date) -> Bool {
         switch filter {

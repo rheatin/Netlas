@@ -5,6 +5,8 @@ import SwiftUI
 /// 编辑器标题胶囊、颜色格与最终存储的 customColorHex 随之同步。
 struct InlineColorPicker: View {
     @Binding var hsb: HSBColor
+    /// 最近用过的自定义颜色（最近优先，最多 6 个）；为空时不显示该行。
+    var recentHexes: [String] = []
 
     @State private var hexText: String = ""
     @State private var hexInvalid = false
@@ -32,6 +34,7 @@ struct InlineColorPicker: View {
             saturationBrightnessSquare
             hueBar
             hexRow
+            recentSwatches
             quickSwatches
         }
         .onAppear {
@@ -125,26 +128,29 @@ struct InlineColorPicker: View {
 
     // MARK: - hex 输入
 
+    /// hex 行与常用色行共用 24pt 行高网格：当前色块 24×24、输入药丸高 24、
+    /// hex 文本等宽 12.5、输入框宽固定 52（6 位色值恒宽，不随内容跳动），
+    /// 三者垂直居中在同一基线上（2026-12-09 对齐修复，此前色块 22 / 药丸约 30 高矮不一）。
     private var hexRow: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 5)
+        HStack(alignment: .center, spacing: 8) {
+            RoundedRectangle(cornerRadius: 6)
                 .fill(currentColor)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 5)
+                    RoundedRectangle(cornerRadius: 6)
                         .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 1)
                 }
 
-            HStack(spacing: 2) {
+            HStack(spacing: 3) {
                 Text("#")
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                 TextField(text: $hexText, prompt: Text("RRGGBB")) {
                     EmptyView()
                 }
                 .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(width: 62)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .frame(width: 52)
                     .focused($hexFocused)
                     .onSubmit { commitHex() }
                     .onChange(of: hexText) { _, newText in
@@ -163,8 +169,8 @@ struct InlineColorPicker: View {
                         }
                     }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
             .overlay {
                 RoundedRectangle(cornerRadius: 6)
@@ -182,6 +188,7 @@ struct InlineColorPicker: View {
 
             Spacer()
         }
+        .frame(height: 24)
     }
 
     private func commitHex() {
@@ -196,29 +203,53 @@ struct InlineColorPicker: View {
 
     // MARK: - 常用色块
 
-    private var quickSwatches: some View {
-        HStack(spacing: 8) {
-            ForEach(Self.quickHexes, id: \.self) { hex in
-                if let swatch = HSBColor(hex: hex) {
-                    Button {
-                        hsb = swatch
-                    } label: {
+    /// 单个色块按钮（最近用过与常用色共用）：20pt 圆，选中时外加一圈描边。
+    private func swatchButton(hex: String, label: String) -> some View {
+        let swatch = HSBColor(hex: hex)
+        return Button {
+            if let swatch { hsb = swatch }
+        } label: {
+            Circle()
+                .fill(swatch.map { Color(hue: $0.hue, saturation: $0.saturation, brightness: $0.brightness) } ?? Color.clear)
+                .frame(width: 20, height: 20)
+                .overlay {
+                    if hsb.hex == hex {
                         Circle()
-                            .fill(Color(hue: swatch.hue, saturation: swatch.saturation, brightness: swatch.brightness))
-                            .frame(width: 18, height: 18)
-                            .overlay {
-                                if hsb.hex == hex {
-                                    Circle()
-                                        .strokeBorder(Color.primary.opacity(0.55), lineWidth: 1.5)
-                                        .padding(-2.5)
-                                }
-                            }
+                            .strokeBorder(Color.primary.opacity(0.55), lineWidth: 1.5)
+                            .padding(-2.5)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("常用色 \(hex)")
                 }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label) \(hex)")
+    }
+
+    /// 最近用过：保存过项目的自定义色自动记录，最近优先；点一下即选。
+    @ViewBuilder
+    private var recentSwatches: some View {
+        if !recentHexes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("最近用过")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 8) {
+                    ForEach(recentHexes, id: \.self) { hex in
+                        swatchButton(hex: hex, label: "最近用过")
+                    }
+                    Spacer()
+                }
+                .frame(height: 24)
+            }
+        }
+    }
+
+    private var quickSwatches: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ForEach(Self.quickHexes, id: \.self) { hex in
+                swatchButton(hex: hex, label: "常用色")
             }
             Spacer()
         }
+        .frame(height: 24)
     }
 }

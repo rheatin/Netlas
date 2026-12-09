@@ -608,11 +608,6 @@ private struct InspectorTimingCard: View {
                     set: { newValue in
                         inspectorUpdateNode(store, nodeID: nodeID) { node in
                             node.includesTime = newValue
-                            if newValue {
-                                // 开启时把起止时刻吸附到 10 分钟网格，与时间编辑器步进一致。
-                                node.start = TimeGrid.snapped(node.start)
-                                node.end = TimeGrid.snapped(node.end)
-                            }
                         }
                     }
                 )
@@ -744,16 +739,6 @@ private struct InspectorDateRow: View {
         }
         .padding(12)
         .frame(width: 260)
-        .onAppear { snapBoundDateToGrid() }
-    }
-
-    /// 弹窗打开时把当前时刻吸附到 10 分钟网格，保证分选择器总有对应档位。
-    private func snapBoundDateToGrid() {
-        guard node.includesTime else { return }
-        let snapped = TimeGrid.snapped(freshDate)
-        if snapped != freshDate {
-            dateBinding.wrappedValue = snapped
-        }
     }
 
     private var freshDate: Date {
@@ -763,7 +748,7 @@ private struct InspectorDateRow: View {
         return field == .start ? current.start : current.end
     }
 
-    /// 10 分钟步进的时/分选择器（系统 field 控件不支持分钟步进，故自绘；
+    /// 1 分钟步进（完整精度 00–59）的时/分选择器（系统 field 控件不支持自定义分钟步进，故自绘；
     /// 样式与提醒编排器的时/分 Picker 保持一致）。
     private var timeEditor: some View {
         HStack(spacing: 8) {
@@ -1144,7 +1129,7 @@ private struct InspectorRemindersCard: View {
                 .frame(width: 74)
 
                 Picker("分", selection: $newReminderMinute) {
-                    ForEach(Array(stride(from: 0, to: 60, by: 10)), id: \.self) { minute in
+                    ForEach(Array(stride(from: 0, to: 60, by: TimeGrid.stepMinutes)), id: \.self) { minute in
                         Text(String(format: "%02d分", minute)).tag(minute)
                     }
                 }

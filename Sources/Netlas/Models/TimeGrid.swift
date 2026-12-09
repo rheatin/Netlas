@@ -1,15 +1,16 @@
 import Foundation
 
-/// 节点时刻的 10 分钟网格：时间编辑器的分钟步进与「精确到时分」开启时的吸附共用同一规则。
+/// 节点时刻的分钟网格：时间编辑器以 1 分钟步进提供完整精度（00–59 任意分钟可选）。
+/// 2026-12-09 纠正：Char 的要求是「精确到时分」自动勾选，不是把分钟限制到 10 分档位；
+/// 此前的 10 分钟吸附已撤销，`snapped(_:)` 只清零秒数，绝不改动小时/分钟。
 enum TimeGrid {
-    static let stepMinutes = 10
+    static let stepMinutes = 1
 
-    /// 把时刻吸附到最近的 10 分钟（四舍五入，秒清零；23:55 及以后进位到次日 00:00）。
+    /// 归一化时刻：保留原小时与分钟，仅清零秒与小数秒。
     static func snapped(_ date: Date, calendar: Calendar = .current) -> Date {
         let startOfDay = calendar.startOfDay(for: date)
         let comps = calendar.dateComponents([.hour, .minute], from: date)
         let totalMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-        let snappedMinutes = (totalMinutes + stepMinutes / 2) / stepMinutes * stepMinutes
-        return startOfDay.addingTimeInterval(TimeInterval(snappedMinutes * 60))
+        return startOfDay.addingTimeInterval(TimeInterval(totalMinutes * 60))
     }
 }

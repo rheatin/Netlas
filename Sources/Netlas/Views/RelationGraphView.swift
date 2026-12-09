@@ -1258,7 +1258,7 @@ private struct RelationCardView: View {
 
     private var item: RelationItem { placed.item }
     private var isCenter: Bool { item.hop == 0 }
-    private var accent: Color { item.color.color }
+    private var accent: Color { item.displayColor }
 
     private var archivedTint: Color {
         colorScheme == .dark

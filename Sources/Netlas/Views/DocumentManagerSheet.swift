@@ -75,7 +75,7 @@ struct DocumentManagerSheet: View {
                     if let project {
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(project.color.color)
+                                .fill(project.displayColor)
                                 .frame(width: 7, height: 7)
                             Text(project.name)
                                 .font(.system(size: 11, weight: .medium))

@@ -300,7 +300,7 @@ struct WorkspaceSettingsSheet: View {
                     Toggle("应用内闹钟播放提示音", isOn: $scheduler.alarmSoundEnabled)
                         .font(.system(size: 11.5))
 
-                    Toggle("硬死线自动挂载 30/7/1 天防线与未确认升级", isOn: $scheduler.autoStatutorySafetyNet)
+                    Toggle("硬死线自动挂载 30/7/1/当日 防线与未确认升级", isOn: $scheduler.autoStatutorySafetyNet)
                         .font(.system(size: 11.5))
 
                     Text("切换为硬死线且尚无提醒时自动添加三级提醒，前序未确认则临期自动升格为闹钟。")

@@ -155,7 +155,7 @@ struct GanttView: View {
                                     )
                                     context.fill(
                                         Path(bandRect),
-                                        with: .color(group.project.color.color.opacity(groupBandOpacity))
+                                        with: .color(group.project.displayColor.opacity(groupBandOpacity))
                                     )
                                     var topLine = Path()
                                     topLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.minY + 0.5))
@@ -216,7 +216,7 @@ struct GanttView: View {
                                 for link in layout.parentLinks {
                                     let dimmed = related.map { !$0.contains(link.parentID) } ?? false
                                     context.opacity = dimmed ? 0.15 : 1
-                                    let color = store.project(with: link.projectID)?.color.color ?? .secondary
+                                    let color = store.project(with: link.projectID)?.displayColor ?? .secondary
                                     var tree = Path()
                                     tree.move(to: CGPoint(x: link.x, y: link.topY))
                                     tree.addLine(to: CGPoint(x: link.x, y: link.bottomY))
@@ -292,7 +292,7 @@ struct GanttView: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if let focusedID = store.focusedProjectID {
-                        let accent = store.project(with: focusedID)?.color.color ?? .accentColor
+                        let accent = store.project(with: focusedID)?.displayColor ?? .accentColor
                         Button {
                             store.focusedProjectID = nil
                         } label: {
@@ -841,7 +841,7 @@ private struct GanttGroupHeaderView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "briefcase.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(project.color.color)
+                        .foregroundStyle(project.displayColor)
                     Text(project.name)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(project.isArchived ? .secondary : .primary)
@@ -889,12 +889,12 @@ private struct GanttGroupHeaderView: View {
         .background {
             ZStack {
                 Color(nsColor: .controlBackgroundColor)
-                project.color.color.opacity(colorScheme == .dark ? 0.14 : 0.09)
+                project.displayColor.opacity(colorScheme == .dark ? 0.14 : 0.09)
             }
         }
         .overlay(alignment: .leading) {
             Rectangle()
-                .fill(project.color.color)
+                .fill(project.displayColor)
                 .frame(width: 3.5)
         }
         .overlay(alignment: .top) {

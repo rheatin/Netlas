@@ -169,7 +169,7 @@ private struct InspectorHeaderBar: View {
         HStack(spacing: 7) {
             if let project {
                 Circle()
-                    .fill(project.color.color)
+                    .fill(project.displayColor)
                     .frame(width: 8, height: 8)
                 Text(project.name)
                     .font(.system(size: 12, weight: .semibold))
@@ -606,7 +606,14 @@ private struct InspectorTimingCard: View {
                 isOn: Binding(
                     get: { store.node(with: nodeID)?.includesTime ?? node.includesTime },
                     set: { newValue in
-                        inspectorUpdateNode(store, nodeID: nodeID) { $0.includesTime = newValue }
+                        inspectorUpdateNode(store, nodeID: nodeID) { node in
+                            node.includesTime = newValue
+                            if newValue {
+                                // 开启时把起止时刻吸附到 10 分钟网格，与时间编辑器步进一致。
+                                node.start = TimeGrid.snapped(node.start)
+                                node.end = TimeGrid.snapped(node.end)
+                            }
+                        }
                     }
                 )
             )
@@ -637,12 +644,12 @@ private struct InspectorTimingCard: View {
                         $0.reminders = ReminderRule.statutorySafetyLadder()
                     }
                 } label: {
-                    Label("一键补齐 30/7/1 天防线", systemImage: "shield.lefthalf.filled")
+                    Label("一键补齐 30/7/1/当日 防线", systemImage: "shield.lefthalf.filled")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("自动添加硬死线前 30 天、7 天与 1 天的三级提醒")
+                .help("自动添加硬死线前 30 天、7 天、1 天与当日早 9 点的四级提醒")
             }
         }
     }
@@ -731,24 +738,85 @@ private struct InspectorDateRow: View {
             }
 
             if node.includesTime {
-                HStack(spacing: 8) {
-                    Text("时间")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    DatePicker(
-                        "时间",
-                        selection: dateBinding,
-                        displayedComponents: [.hourAndMinute]
-                    )
-                    .datePickerStyle(.field)
-                    .labelsHidden()
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
-                }
+                Divider()
+                timeEditor
             }
         }
         .padding(12)
         .frame(width: 260)
+        .onAppear { snapBoundDateToGrid() }
+    }
+
+    /// 弹窗打开时把当前时刻吸附到 10 分钟网格，保证分选择器总有对应档位。
+    private func snapBoundDateToGrid() {
+        guard node.includesTime else { return }
+        let snapped = TimeGrid.snapped(freshDate)
+        if snapped != freshDate {
+            dateBinding.wrappedValue = snapped
+        }
+    }
+
+    private var freshDate: Date {
+        guard let current = store.node(with: nodeID) else {
+            return field == .start ? node.start : node.end
+        }
+        return field == .start ? current.start : current.end
+    }
+
+    /// 10 分钟步进的时/分选择器（系统 field 控件不支持分钟步进，故自绘；
+    /// 样式与提醒编排器的时/分 Picker 保持一致）。
+    private var timeEditor: some View {
+        HStack(spacing: 8) {
+            Text("时间")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("时", selection: hourBinding) {
+                ForEach(0..<24, id: \.self) { hour in
+                    Text(String(format: "%02d时", hour)).tag(hour)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 74)
+
+            Picker("分", selection: minuteBinding) {
+                ForEach(Array(stride(from: 0, to: 60, by: TimeGrid.stepMinutes)), id: \.self) { minute in
+                    Text(String(format: "%02d分", minute)).tag(minute)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 74)
+        }
+    }
+
+    private var hourBinding: Binding<Int> {
+        Binding(
+            get: { Calendar.current.component(.hour, from: freshDate) },
+            set: { setTime(hour: $0) }
+        )
+    }
+
+    private var minuteBinding: Binding<Int> {
+        Binding(
+            get: { Calendar.current.component(.minute, from: freshDate) },
+            set: { setTime(minute: $0) }
+        )
+    }
+
+    private func setTime(hour: Int? = nil, minute: Int? = nil) {
+        let calendar = Calendar.current
+        var comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: freshDate)
+        if let hour { comps.hour = hour }
+        if let minute { comps.minute = minute }
+        comps.second = 0
+        guard let newDate = calendar.date(from: comps) else { return }
+        inspectorUpdateNode(store, nodeID: nodeID) { node in
+            if field == .start {
+                node.start = newDate
+            } else {
+                node.end = newDate
+            }
+        }
     }
 
     private var dateBinding: Binding<Date> {
@@ -1076,7 +1144,7 @@ private struct InspectorRemindersCard: View {
                 .frame(width: 74)
 
                 Picker("分", selection: $newReminderMinute) {
-                    ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { minute in
+                    ForEach(Array(stride(from: 0, to: 60, by: 10)), id: \.self) { minute in
                         Text(String(format: "%02d分", minute)).tag(minute)
                     }
                 }
@@ -1481,7 +1549,7 @@ private struct InspectorOrganizationCard: View {
                     InspectorSelectPill(
                         systemImage: "briefcase.fill",
                         text: currentProject?.name ?? "选择\(store.vocabulary.projectNoun)",
-                        tint: currentProject?.color.color ?? .secondary
+                        tint: currentProject?.displayColor ?? .secondary
                     )
                 }
                 .buttonStyle(.plain)
@@ -1716,7 +1784,7 @@ private struct InspectorLinkRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(otherProject?.color.color ?? .gray)
+                            .fill(otherProject?.displayColor ?? .gray)
                             .frame(width: 7, height: 7)
                         if let otherProject {
                             Text(otherProject.name)

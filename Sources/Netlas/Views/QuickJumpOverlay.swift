@@ -200,12 +200,12 @@ struct QuickJumpOverlay: View {
         return HStack(alignment: .top, spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(match.color.color.opacity(0.14))
+                    .fill(match.displayColor.opacity(0.14))
                     .frame(width: 28, height: 28)
 
                 Image(systemName: iconName(for: match))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(match.color.color)
+                    .foregroundStyle(match.displayColor)
             }
             .padding(.top, 1)
 
@@ -333,6 +333,7 @@ struct QuickJumpOverlay: View {
             subtitle: subtitle,
             matchReason: reason,
             color: project.color,
+            customColorHex: project.customColorHex,
             isArchived: project.isArchived,
             yearLabel: projectYearLabel(project),
             score: 0
@@ -352,6 +353,7 @@ struct QuickJumpOverlay: View {
             subtitle: subtitle,
             matchReason: "跨案枢纽 · \(degree) 条跨案关联",
             color: project?.color ?? .blue,
+            customColorHex: project?.customColorHex,
             isArchived: project?.isArchived ?? false,
             yearLabel: yearLabel(for: node.start),
             score: 0

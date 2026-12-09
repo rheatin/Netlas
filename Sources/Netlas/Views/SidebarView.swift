@@ -315,12 +315,12 @@ struct SidebarView: View {
         return HStack(alignment: .top, spacing: 10) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(project.color.color.opacity(0.16))
+                    .fill(project.displayColor.opacity(0.16))
                     .frame(width: 28, height: 28)
 
                 Image(systemName: "briefcase.fill")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(project.color.color)
+                    .foregroundStyle(project.displayColor)
             }
             .padding(.top, 1)
 
@@ -371,7 +371,7 @@ struct SidebarView: View {
                             .frame(width: 44, height: 4)
                         if ratio > 0 {
                             Capsule()
-                                .fill(project.color.color)
+                                .fill(project.displayColor)
                                 .frame(width: max(4, 44 * ratio), height: 4)
                         }
                     }
@@ -442,12 +442,12 @@ struct SidebarView: View {
         return HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(project.color.color.opacity(0.12))
+                    .fill(project.displayColor.opacity(0.12))
                     .frame(width: 22, height: 22)
 
                 Image(systemName: "briefcase.fill")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(project.color.color.opacity(0.65))
+                    .foregroundStyle(project.displayColor.opacity(0.65))
             }
 
             VStack(alignment: .leading, spacing: 1) {

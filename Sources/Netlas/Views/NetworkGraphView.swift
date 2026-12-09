@@ -249,7 +249,7 @@ struct NetworkGraphView: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if let focusedID = store.focusedProjectID {
-                        let accent = store.project(with: focusedID)?.color.color ?? .accentColor
+                        let accent = store.project(with: focusedID)?.displayColor ?? .accentColor
                         Button {
                             store.focusedProjectID = nil
                         } label: {
@@ -655,7 +655,7 @@ struct NetworkGraphView: View {
         guard let parent = store.node(with: parentID),
               let project = store.project(with: parent.projectID)
         else { return .secondary }
-        return project.color.color
+        return project.displayColor
     }
 }
 
@@ -673,10 +673,10 @@ private struct LaneHeaderView: View {
         HStack(spacing: 8) {
             Image(systemName: "briefcase.fill")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(project.color.color)
+                .foregroundStyle(project.displayColor)
                 .frame(width: 22, height: 22)
                 .background(
-                    project.color.color.opacity(0.16),
+                    project.displayColor.opacity(0.16),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
             Text(project.name)

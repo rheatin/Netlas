@@ -64,7 +64,7 @@ struct AlarmOverlayBanner: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(alarm.projectColor.color)
+                    .fill(alarm.displayColor)
                     .frame(width: 7, height: 7)
                 Text(alarm.projectName)
                     .font(.system(size: 11))

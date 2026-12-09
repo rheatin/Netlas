@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 新建 / 编辑案件（项目）弹窗。
@@ -13,6 +14,7 @@ struct ProjectEditorSheet: View {
     @State private var clientName: String
     @State private var court: String
     @State private var color: ProjectColor
+    @State private var customColor: Color
     @State private var isArchived: Bool
     @State private var folderPath: String?
     @State private var folderBookmarkData: Data?
@@ -27,6 +29,12 @@ struct ProjectEditorSheet: View {
         _clientName = State(initialValue: project?.clientName ?? "")
         _court = State(initialValue: project?.court ?? "")
         _color = State(initialValue: project?.color ?? .blue)
+        if let hex = project?.customColorHex, let rgb = RGBHex.components(from: hex) {
+            _customColor = State(initialValue: Color(red: rgb.red, green: rgb.green, blue: rgb.blue))
+        } else {
+            // 默认自选色：暖橙红，与 app 暖色设计语言一致。
+            _customColor = State(initialValue: Color(red: 0.91, green: 0.36, blue: 0.16))
+        }
         _isArchived = State(initialValue: project?.isArchived ?? false)
         _folderPath = State(initialValue: project?.folderPath)
         _folderBookmarkData = State(initialValue: project?.folderBookmarkData)
@@ -107,41 +115,27 @@ struct ProjectEditorSheet: View {
 
                 Section("标识颜色") {
                     HStack(spacing: 14) {
-                        ForEach(ProjectColor.allCases) { item in
-                            Button {
-                                color = item
-                            } label: {
-                                VStack(spacing: 5) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(item.color)
-                                            .frame(width: 26, height: 26)
-                                        if color == item {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                    }
-                                    .padding(3)
-                                    .overlay {
-                                        if color == item {
-                                            Circle()
-                                                .strokeBorder(item.color.opacity(0.65), lineWidth: 2)
-                                        }
-                                    }
-
-                                    Text(item.label)
-                                        .font(.caption2)
-                                        .foregroundStyle(color == item ? .primary : .secondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(item.label)\(color == item ? "，已选中" : "")")
+                        ForEach(ProjectColor.presets) { item in
+                            presetColorCell(item)
                         }
+                        customColorCell
                     }
                     .padding(.vertical, 4)
+
+                    if color == .custom {
+                        HStack(spacing: 10) {
+                            Text("自选颜色")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            ColorPicker("", selection: $customColor, supportsOpacity: false)
+                                .labelsHidden()
+                                .accessibilityLabel("打开系统取色器自选颜色")
+                            Text(workingCustomHex)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                    }
                 }
 
                 Section("本地卷宗文件夹") {
@@ -218,6 +212,109 @@ struct ProjectEditorSheet: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    // MARK: - 标识颜色格
+
+    private func presetColorCell(_ item: ProjectColor) -> some View {
+        Button {
+            color = item
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(item.color)
+                        .frame(width: 26, height: 26)
+                    if color == item {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(3)
+                .overlay {
+                    if color == item {
+                        Circle()
+                            .strokeBorder(item.color.opacity(0.65), lineWidth: 2)
+                    }
+                }
+
+                Text(item.label)
+                    .font(.caption2)
+                    .foregroundStyle(color == item ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.label)\(color == item ? "，已选中" : "")")
+    }
+
+    private var customColorCell: some View {
+        let isSelected = color == .custom
+        return Button {
+            color = .custom
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    if isSelected {
+                        Circle()
+                            .fill(customColor)
+                            .frame(width: 26, height: 26)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                    } else {
+                        Circle()
+                            .fill(
+                                AngularGradient(
+                                    gradient: Gradient(colors: [
+                                        .red, .orange, .yellow, .green, .teal, .blue, .purple, .pink, .red,
+                                    ]),
+                                    center: .center
+                                )
+                            )
+                            .frame(width: 26, height: 26)
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+                    }
+                }
+                .padding(3)
+                .overlay {
+                    if isSelected {
+                        Circle()
+                            .strokeBorder(customColor.opacity(0.65), lineWidth: 2)
+                    }
+                }
+
+                Text("自定义")
+                    .font(.caption2)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("自定义颜色\(isSelected ? "，已选中" : "")")
+    }
+
+    /// 当前自选色的 `#RRGGBB`（从 ColorPicker 的 Color 经 sRGB 换算）。
+    private var workingCustomHex: String {
+        if let srgb = NSColor(customColor).usingColorSpace(.sRGB) {
+            return RGBHex.string(
+                red: Double(srgb.redComponent),
+                green: Double(srgb.greenComponent),
+                blue: Double(srgb.blueComponent)
+            )
+        }
+        return project?.customColorHex ?? "#E85C29"
+    }
+
+    /// 标题栏胶囊的圆点色：预设取预设色，自定义取当前自选色。
+    private var capsuleColor: Color {
+        color == .custom ? customColor : color.color
+    }
+
     private var headerBar: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -232,7 +329,7 @@ struct ProjectEditorSheet: View {
             Spacer()
             HStack(spacing: 6) {
                 Circle()
-                    .fill(color.color)
+                    .fill(capsuleColor)
                     .frame(width: 10, height: 10)
                 Text(color.label)
                     .font(.caption)
@@ -241,7 +338,7 @@ struct ProjectEditorSheet: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(Color.primary.opacity(0.05), in: Capsule())
-            .accessibilityLabel("标识颜色：\(color.label)")
+            .accessibilityLabel("标识颜色：\(color == .custom ? "自定义 \(workingCustomHex)" : color.label)")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -276,6 +373,9 @@ struct ProjectEditorSheet: View {
         if var existing = project {
             existing.name = trimmedName
             existing.color = color
+            if color == .custom {
+                existing.customColorHex = workingCustomHex
+            }
             existing.caseNumber = normalizedOptional(caseNumber)
             existing.clientName = normalizedOptional(clientName)
             existing.court = normalizedOptional(court)
@@ -287,6 +387,7 @@ struct ProjectEditorSheet: View {
             let created = store.createProjectWithBlueprint(
                 name: trimmedName,
                 color: color,
+                customColorHex: color == .custom ? workingCustomHex : nil,
                 caseNumber: normalizedOptional(caseNumber),
                 clientName: normalizedOptional(clientName),
                 court: normalizedOptional(court),

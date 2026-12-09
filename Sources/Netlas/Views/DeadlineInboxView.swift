@@ -271,7 +271,7 @@ struct DeadlineInboxView: View {
     private func focusCaseBanner(_ project: Project) -> some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(project.color.color)
+                .fill(project.displayColor)
                 .frame(width: 8, height: 8)
 
             Text("正在聚焦「\(project.name)」")
@@ -301,10 +301,10 @@ struct DeadlineInboxView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(project.color.color.opacity(0.08), in: Capsule())
+        .background(project.displayColor.opacity(0.08), in: Capsule())
         .overlay {
             Capsule()
-                .strokeBorder(project.color.color.opacity(0.28), lineWidth: 1)
+                .strokeBorder(project.displayColor.opacity(0.28), lineWidth: 1)
         }
     }
 
@@ -689,7 +689,7 @@ struct DeadlineInboxView: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(project?.color.color ?? .gray)
+                        .fill(project?.displayColor ?? .gray)
                         .frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(project?.name ?? "未知\(store.vocabulary.projectNoun)")
@@ -916,7 +916,7 @@ struct DeadlineInboxView: View {
                 HStack(spacing: 6) {
                     if let project = item.project {
                         Circle()
-                            .fill(project.color.color)
+                            .fill(project.displayColor)
                             .frame(width: 7, height: 7)
                         Text(project.name)
                             .font(.caption)
@@ -1199,7 +1199,7 @@ struct DeadlineInboxView: View {
     private func caseBadge(_ project: Project) -> some View {
         HStack(spacing: 4) {
             Circle()
-                .fill(project.color.color)
+                .fill(project.displayColor)
                 .frame(width: 6, height: 6)
             Text(project.name)
                 .font(.system(size: 11, weight: .medium))
@@ -1208,7 +1208,7 @@ struct DeadlineInboxView: View {
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(project.color.color.opacity(0.12), in: Capsule())
+        .background(project.displayColor.opacity(0.12), in: Capsule())
     }
 
     private var statutoryPill: some View {

@@ -9,6 +9,7 @@ struct CalendarDatePicker: View {
     var onPick: (() -> Void)? = nil
 
     @State private var displayedMonth: Date
+    @State private var hoveredDay: Date?
 
     private let calendar: Calendar = {
         var cal = Calendar(identifier: .gregorian)
@@ -27,7 +28,7 @@ struct CalendarDatePicker: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             header
             weekdayHeader
             grid
@@ -38,18 +39,25 @@ struct CalendarDatePicker: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             Text(monthTitle)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .monospacedDigit()
             Spacer()
-            navButton(systemImage: "chevron.left") { shiftMonth(-1) }
+            PickerNavButton(systemImage: "chevron.left") { shiftMonth(-1) }
             Button("今天") { jumpToToday() }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-            navButton(systemImage: "chevron.right") { shiftMonth(1) }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                }
+                .contentShape(Capsule())
+            PickerNavButton(systemImage: "chevron.right") { shiftMonth(1) }
         }
     }
 
@@ -58,27 +66,15 @@ struct CalendarDatePicker: View {
         return "\(comps.year ?? 0)年\(comps.month ?? 0)月"
     }
 
-    private func navButton(systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
-                .background(Color.primary.opacity(0.055), in: Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Grid
 
     private var weekdayHeader: some View {
         HStack(spacing: cellSpacing) {
             ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
                 Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .frame(width: cellSize, height: 16)
+                    .frame(width: cellSize, height: 18)
             }
         }
     }
@@ -103,6 +99,7 @@ struct CalendarDatePicker: View {
         let isSelected = calendar.isDate(date, inSameDayAs: selection)
         let isToday = calendar.isDateInToday(date)
         let inMonth = calendar.isDate(date, equalTo: displayedMonth, toGranularity: .month)
+        let isHovered = hoveredDay.map { calendar.isDate($0, inSameDayAs: date) } ?? false
         return Button {
             pick(date)
         } label: {
@@ -111,23 +108,31 @@ struct CalendarDatePicker: View {
                 .monospacedDigit()
                 .foregroundStyle(
                     isSelected ? Color.white
+                        : isToday ? Color.accentColor
                         : inMonth ? Color.primary
-                        : Color.secondary.opacity(0.45)
+                        : Color.secondary.opacity(0.38)
                 )
                 .frame(width: cellSize, height: cellSize)
                 .background {
                     if isSelected {
-                        Circle().fill(Color.accentColor)
+                        Circle()
+                            .fill(Color.accentColor)
+                            .shadow(color: Color.accentColor.opacity(0.35), radius: 4, y: 1)
+                    } else if isHovered {
+                        Circle().fill(Color.primary.opacity(0.08))
                     }
                 }
                 .overlay {
                     if isToday && !isSelected {
-                        Circle().strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 1.2)
+                        Circle().strokeBorder(Color.accentColor, lineWidth: 1.5)
                     }
                 }
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DayCellButtonStyle())
+        .onHover { hovering in
+            hoveredDay = hovering ? date : nil
+        }
     }
 
     // MARK: - Actions
@@ -152,5 +157,38 @@ struct CalendarDatePicker: View {
 
     private func jumpToToday() {
         displayedMonth = Date()
+    }
+}
+
+/// 翻月按钮：圆形浅底，hover 时底色加深，按下轻微缩放。
+private struct PickerNavButton: View {
+    let systemImage: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    Color.primary.opacity(isHovered ? 0.11 : 0.055),
+                    in: Circle()
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(DayCellButtonStyle())
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 日期格按下反馈：轻微缩放，松开回弹。
+private struct DayCellButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

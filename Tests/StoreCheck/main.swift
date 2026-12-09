@@ -1397,7 +1397,8 @@ let customNoHexDecoded = try! JSONDecoder().decode(Project.self, from: Data(cust
 check("19.5 color=custom 但缺 hex 时解码不崩溃，hex 为 nil（视图层回退中性灰）",
       customNoHexDecoded.color == .custom && customNoHexDecoded.customColorHex == nil)
 
-// 20. 时间粒度：Node 默认精确到时分 + TimeGrid 10 分钟吸附
+// 20. 时间粒度：Node 默认精确到时分 + TimeGrid 分钟完整精度（2026-12-09 纠正：
+//     要的是「精确到时分」自动勾选，不是 10 分钟步进；snapped 只清零秒，绝不改动分钟）
 let defaultNode = Node(
     title: "默认时间粒度",
     projectID: ladderProject.id,
@@ -1413,13 +1414,127 @@ snapCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
 func snappedHM(_ h: Int, _ m: Int) -> Date {
     TimeGrid.snapped(makeDate(2026, 12, 20, hour: h, minute: m, calendar: snapCal), calendar: snapCal)
 }
-check("20.2 TimeGrid 吸附：09:37→09:40、09:34→09:30、09:35→09:40（四舍五入）",
-      snappedHM(9, 37) == makeDate(2026, 12, 20, hour: 9, minute: 40, calendar: snapCal)
-      && snappedHM(9, 34) == makeDate(2026, 12, 20, hour: 9, minute: 30, calendar: snapCal)
-      && snappedHM(9, 35) == makeDate(2026, 12, 20, hour: 9, minute: 40, calendar: snapCal))
-check("20.3 TimeGrid 吸附：已对齐不变，23:57 进位到次日 00:00",
+check("20.2 TimeGrid 步进为 1 分钟，且 snapped 不改分钟：09:37 / 09:34 / 09:35 原样保留",
+      TimeGrid.stepMinutes == 1
+      && snappedHM(9, 37) == makeDate(2026, 12, 20, hour: 9, minute: 37, calendar: snapCal)
+      && snappedHM(9, 34) == makeDate(2026, 12, 20, hour: 9, minute: 34, calendar: snapCal)
+      && snappedHM(9, 35) == makeDate(2026, 12, 20, hour: 9, minute: 35, calendar: snapCal))
+var secondComps = DateComponents()
+secondComps.year = 2026; secondComps.month = 12; secondComps.day = 20
+secondComps.hour = 9; secondComps.minute = 37; secondComps.second = 45
+let dateWithSeconds = snapCal.date(from: secondComps)!
+check("20.3 TimeGrid：12:00 不变、23:57 不进位仍当日、带秒时刻仅清零秒（09:37:45→09:37:00）",
       snappedHM(12, 0) == makeDate(2026, 12, 20, hour: 12, minute: 0, calendar: snapCal)
-      && snappedHM(23, 57) == makeDate(2026, 12, 21, hour: 0, minute: 0, calendar: snapCal))
+      && snappedHM(23, 57) == makeDate(2026, 12, 20, hour: 23, minute: 57, calendar: snapCal)
+      && TimeGrid.snapped(dateWithSeconds, calendar: snapCal) == makeDate(2026, 12, 20, hour: 9, minute: 37, calendar: snapCal))
+
+// 21. 内置取色器纯逻辑：HSBColor 与 hex 互转、hex 输入解析、拖动坐标映射、取色结果存储往返
+check("21.1 HSBColor(hex:) → hex 往返一致（暖橙红/薄荷绿/白/黑/中灰/藏青）",
+      ["#E85C29", "#00DB9F", "#FFFFFF", "#000000", "#808080", "#1E40AF"].allSatisfy {
+          HSBColor(hex: $0)?.hex == $0
+      })
+check("21.2 hex 输入解析：无 # 前缀合法；非法色值（坏字符/长度不足/空串）返回 nil",
+      HSBColor(hex: "E85C29") != nil
+      && HSBColor(hex: "#XYZ123") == nil
+      && HSBColor(hex: "#12345") == nil
+      && HSBColor(hex: "") == nil)
+check("21.3 拖动映射：SV 方块中心 (0.5, 0.5)、左上 (0, 1)、越界钳制；色相条 1/4 处与越界钳制",
+      HSBColor.saturationBrightness(x: 50, y: 50, width: 100, height: 100).saturation == 0.5
+      && HSBColor.saturationBrightness(x: 50, y: 50, width: 100, height: 100).brightness == 0.5
+      && HSBColor.saturationBrightness(x: 0, y: 0, width: 100, height: 100).saturation == 0
+      && HSBColor.saturationBrightness(x: 0, y: 0, width: 100, height: 100).brightness == 1
+      && HSBColor.saturationBrightness(x: -10, y: 150, width: 100, height: 100).saturation == 0
+      && HSBColor.saturationBrightness(x: -10, y: 150, width: 100, height: 100).brightness == 0
+      && HSBColor.hue(x: 25, width: 100) == 0.25
+      && HSBColor.hue(x: 200, width: 100) == 1)
+let pickedHex = HSBColor(hue: 0.38, saturation: 0.85, brightness: 0.72).hex
+let pickedProject = Project(name: "取色往返", color: .custom, customColorHex: pickedHex)
+let pickedRoundtrip = try! JSONDecoder().decode(
+    Project.self,
+    from: JSONEncoder().encode(pickedProject)
+)
+check("21.4 取色区产出的 hex 存入 Project 后 Codable 往返不丢失",
+      pickedRoundtrip.color == .custom && pickedRoundtrip.customColorHex == pickedHex)
+
+// 22. 日历同步映射：只同步法定死线、定时/全天事件字段、事件标识存读与旧数据兼容、变更指纹
+let syncProject = Project(name: "同步案件", color: .blue)
+let timedStatutoryNode = Node(
+    title: "举证期限",
+    projectID: syncProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: makeDate(2026, 12, 18, hour: 9, minute: 0, calendar: snapCal),
+    end: makeDate(2026, 12, 20, hour: 15, minute: 37, calendar: snapCal),
+    includesTime: true,
+    deadlineKind: .statutory
+)
+let allDayStatutoryNode = Node(
+    title: "上诉期限",
+    projectID: syncProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: makeDate(2026, 12, 18, hour: 9, minute: 0, calendar: snapCal),
+    end: makeDate(2026, 12, 20, hour: 15, minute: 37, calendar: snapCal),
+    includesTime: false,
+    deadlineKind: .statutory
+)
+let plannedNode = Node(
+    title: "普通计划",
+    projectID: syncProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: makeDate(2026, 12, 18, hour: 9, minute: 0, calendar: snapCal),
+    end: makeDate(2026, 12, 20, hour: 15, minute: 37, calendar: snapCal),
+    includesTime: true,
+    deadlineKind: .planned
+)
+check("22.1 同步资格：法定死线同步、计划时间不同步，planned 节点 descriptor 为 nil",
+      CalendarSyncMapping.shouldSync(timedStatutoryNode)
+      && !CalendarSyncMapping.shouldSync(plannedNode)
+      && CalendarSyncMapping.descriptor(for: plannedNode, project: syncProject, calendar: snapCal) == nil)
+let timedDescriptor = CalendarSyncMapping.descriptor(for: timedStatutoryNode, project: syncProject, calendar: snapCal)
+check("22.2 定时事件：标题「案件名 · 节点名」、起于截止时刻 15:37、时长 1 小时、非全天",
+      timedDescriptor?.title == "同步案件 · 举证期限"
+      && timedDescriptor?.startDate == timedStatutoryNode.end
+      && timedDescriptor?.endDate == timedStatutoryNode.end.addingTimeInterval(3600)
+      && timedDescriptor?.isAllDay == false)
+let allDayDescriptor = CalendarSyncMapping.descriptor(for: allDayStatutoryNode, project: syncProject, calendar: snapCal)
+check("22.3 全天事件：落在截止日（当日 00:00 → 次日 00:00）、isAllDay",
+      allDayDescriptor?.startDate == makeDate(2026, 12, 20, hour: 0, minute: 0, calendar: snapCal)
+      && allDayDescriptor?.endDate == makeDate(2026, 12, 21, hour: 0, minute: 0, calendar: snapCal)
+      && allDayDescriptor?.isAllDay == true)
+check("22.4 无案件时标题只用节点名",
+      CalendarSyncMapping.descriptor(for: timedStatutoryNode, project: nil, calendar: snapCal)?.title == "举证期限")
+var identifiedNode = timedStatutoryNode
+identifiedNode.calendarEventIdentifier = "EK-TEST-1234"
+let identifiedRoundtrip = try! JSONDecoder().decode(
+    Node.self,
+    from: JSONEncoder().encode(identifiedNode)
+)
+check("22.5 calendarEventIdentifier Codable 往返保留",
+      identifiedRoundtrip.calendarEventIdentifier == "EK-TEST-1234")
+let encodedNodeObject = try! JSONSerialization.jsonObject(
+    with: JSONEncoder().encode(timedStatutoryNode)
+) as! [String: Any]
+var legacyNodeObject = encodedNodeObject
+legacyNodeObject.removeValue(forKey: "calendarEventIdentifier")
+let legacyNode = try! JSONDecoder().decode(
+    Node.self,
+    from: JSONSerialization.data(withJSONObject: legacyNodeObject)
+)
+check("22.6 旧数据无 calendarEventIdentifier 字段时解码为 nil 不崩溃",
+      legacyNode.calendarEventIdentifier == nil && legacyNode.id == timedStatutoryNode.id)
+var renamedNode = timedStatutoryNode
+renamedNode.title = "举证期限（改）"
+var postponedNode = timedStatutoryNode
+postponedNode.end = makeDate(2026, 12, 22, hour: 15, minute: 37, calendar: snapCal)
+check("22.7 指纹：同输入稳定；改名或改期后指纹改变",
+      CalendarSyncMapping.fingerprint(for: timedStatutoryNode, project: syncProject)
+        == CalendarSyncMapping.fingerprint(for: timedStatutoryNode, project: syncProject)
+      && CalendarSyncMapping.fingerprint(for: renamedNode, project: syncProject)
+        != CalendarSyncMapping.fingerprint(for: timedStatutoryNode, project: syncProject)
+      && CalendarSyncMapping.fingerprint(for: postponedNode, project: syncProject)
+        != CalendarSyncMapping.fingerprint(for: timedStatutoryNode, project: syncProject))
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

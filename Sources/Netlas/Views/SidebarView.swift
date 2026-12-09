@@ -89,12 +89,12 @@ struct SidebarView: View {
             bottomBar
         }
         .onAppear {
-            if currentView != .inbox {
+            if AppView.workspaceViews.contains(currentView) {
                 lastNonInboxView = currentView
             }
         }
         .onChange(of: currentView) { _, newValue in
-            if newValue != .inbox {
+            if AppView.workspaceViews.contains(newValue) {
                 lastNonInboxView = newValue
             }
         }
@@ -332,7 +332,7 @@ struct SidebarView: View {
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
             store.focusedProjectID = nil
-            if currentView == .inbox {
+            if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
         }
@@ -464,7 +464,7 @@ struct SidebarView: View {
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture {
             store.focusedProjectID = project.id
-            if currentView == .inbox {
+            if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
         }
@@ -534,7 +534,7 @@ struct SidebarView: View {
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
             store.focusedProjectID = project.id
-            if currentView == .inbox {
+            if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
         }

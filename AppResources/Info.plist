@@ -26,6 +26,10 @@
 	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Netlas 会将法定死线节点写入系统日历「Netlas」，改期与删除会自动同步，方便你在日历中掌握硬死线。</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Netlas 会将法定死线节点写入系统日历「Netlas」。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

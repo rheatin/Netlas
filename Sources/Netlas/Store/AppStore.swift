@@ -55,6 +55,14 @@ final class AppStore: ObservableObject {
     private let store: DataStore
     private let useSeedOnly: Bool
     let reminderScheduler = ReminderScheduler()
+    let calendarSync = CalendarSyncService()
+    /// 日历同步状态镜像（供设置页展示；服务本身在后台队列工作）。
+    @Published private(set) var calendarAuthState: CalendarSyncService.Authorization = .notDetermined
+    @Published private(set) var calendarLastSyncError: String?
+    @Published private(set) var calendarLastSyncDate: Date?
+    @Published private(set) var calendarSyncedCount: Int = 0
+    /// 正在回写日历事件标识时置位，避免回写触发的落盘再次进入同步。
+    private var isApplyingCalendarIdentifiers = false
     private var lastUndoCoalescingKey: String?
     private var lastUndoTime: Date = .distantPast
     private var acknowledgedAlarmKeys: Set<String> = []
@@ -107,6 +115,7 @@ final class AppStore: ObservableObject {
                 }
             }
         }
+        self.calendarAuthState = calendarSync.authorization
         configureReminderScheduler()
         syncRemindersAndBadge()
     }
@@ -522,7 +531,68 @@ final class AppStore: ObservableObject {
             lastError = nil
         } catch {
             lastError = "保存失败：\(error.localizedDescription)"
+            return
         }
+        syncCalendarAfterSave()
+    }
+
+    // MARK: - 日历同步（EventKit 直写）
+
+    /// 数据落盘成功后增量同步法定死线到系统日历（未授权时服务内部直接跳过，不打扰主流程）。
+    private func syncCalendarAfterSave() {
+        guard !isApplyingCalendarIdentifiers else { return }
+        calendarSync.reconcile(nodes: data.nodes, projects: data.projects) { [weak self] outcome in
+            Task { @MainActor in
+                guard let self else { return }
+                self.applyCalendarIdentifiers(outcome.identifierChanges)
+                self.calendarLastSyncError = outcome.error
+                self.calendarLastSyncDate = outcome.syncDate
+                self.calendarSyncedCount = outcome.syncedEventCount
+            }
+        }
+    }
+
+    /// 把同步服务回写的事件标识落进节点并直接落盘（不走 save()，避免递归同步）。
+    private func applyCalendarIdentifiers(_ changes: [UUID: String?]) {
+        guard !changes.isEmpty else { return }
+        isApplyingCalendarIdentifiers = true
+        defer { isApplyingCalendarIdentifiers = false }
+        var touched = false
+        for (nodeID, identifier) in changes {
+            if let index = data.nodes.firstIndex(where: { $0.id == nodeID }),
+               data.nodes[index].calendarEventIdentifier != identifier {
+                data.nodes[index].calendarEventIdentifier = identifier
+                touched = true
+            }
+        }
+        guard touched else { return }
+        dataRevision &+= 1
+        try? store.save(data)
+    }
+
+    /// 设置页入口：请求日历完全访问授权（系统弹窗由用户点）；获批后立即做一次对账同步。
+    func requestCalendarAccess() {
+        Task { @MainActor in
+            _ = await calendarSync.requestFullAccess()
+            calendarAuthState = calendarSync.authorization
+            if calendarAuthState == .fullAccess {
+                syncCalendarAfterSave()
+            }
+        }
+    }
+
+    /// 设置页入口：手动立即同步一次。
+    func syncCalendarNow() {
+        calendarAuthState = calendarSync.authorization
+        syncCalendarAfterSave()
+    }
+
+    /// 设置页展示时刷新授权与同步状态。
+    func refreshCalendarStatus() {
+        calendarAuthState = calendarSync.authorization
+        calendarLastSyncError = calendarSync.lastError
+        calendarLastSyncDate = calendarSync.lastSyncDate
+        calendarSyncedCount = calendarSync.syncedEventCount
     }
 
     func unlockSafetyWriteProtection() {

@@ -7,6 +7,7 @@ struct WorkspaceSettingsSheet: View {
     @ObservedObject private var scheduler: ReminderScheduler
     @EnvironmentObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var selectedTab = 0
     @State private var showDemoConfirm = false
@@ -432,6 +433,62 @@ struct WorkspaceSettingsSheet: View {
                     }
                 }
 
+                settingsCard(title: "日历同步（系统日历）", systemImage: "calendar.badge.checkmark") {
+                    Text("将法定死线节点直接写入系统日历「Netlas」：改期、改名自动同步更新；删除节点或取消法定死线时自动删除对应事件。上方 .ics 导出仍保留，适合一次性分享。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    switch store.calendarAuthState {
+                    case .fullAccess:
+                        HStack(spacing: 8) {
+                            Label("已授权完全访问，同步已启用", systemImage: "checkmark.circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("立即同步") {
+                                store.syncCalendarNow()
+                            }
+                        }
+                        if let syncDate = store.calendarLastSyncDate {
+                            Text("上次同步：\(syncDate.formatted(date: .abbreviated, time: .shortened)) · 日历「Netlas」中共 \(store.calendarSyncedCount) 个事件")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    case .notDetermined:
+                        Text("尚未授权日历访问。点击下方按钮后系统会弹出授权询问；允许后同步自动启用。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("请求授权并启用同步") {
+                            store.requestCalendarAccess()
+                        }
+                    case .denied, .restricted:
+                        Text("日历访问未开启，同步已暂停。请在「系统设置 → 隐私与安全性 → 日历」中允许 Netlas 完全访问。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("打开系统设置") {
+                            openCalendarPrivacySettings()
+                        }
+                    case .writeOnly:
+                        Text("当前为「仅添加事件」权限，无法更新或删除已同步的事件。请在「系统设置 → 隐私与安全性 → 日历」中改为完全访问。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("打开系统设置") {
+                            openCalendarPrivacySettings()
+                        }
+                    }
+
+                    if let syncError = store.calendarLastSyncError {
+                        Label(syncError, systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 if let backupStatus {
                     Label(backupStatus, systemImage: "checkmark.circle")
                         .font(.system(size: 11))
@@ -439,6 +496,15 @@ struct WorkspaceSettingsSheet: View {
                 }
             }
             .padding(20)
+        }
+        .onAppear {
+            store.refreshCalendarStatus()
+        }
+    }
+
+    private func openCalendarPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
+            openURL(url)
         }
     }
 

@@ -24,6 +24,9 @@ struct Node: Identifiable, Codable, Hashable {
     var reminders: [ReminderRule]
     /// 原地引用的卷宗文档（macOS Bookmark）。
     var attachments: [DocumentAttachment]
+    /// 已同步到系统日历「Netlas」的事件标识（EKEvent.eventIdentifier）；未同步为 nil。
+    /// 旧数据无此字段，解码为 nil。
+    var calendarEventIdentifier: String?
     /// 预留/扩展字段
     var notes: String?
     var tags: [String]?
@@ -46,6 +49,7 @@ struct Node: Identifiable, Codable, Hashable {
         checklist: [ChecklistItem] = [],
         reminders: [ReminderRule] = [],
         attachments: [DocumentAttachment] = [],
+        calendarEventIdentifier: String? = nil,
         notes: String? = nil,
         tags: [String]? = nil,
         progress: Double? = nil,
@@ -65,6 +69,7 @@ struct Node: Identifiable, Codable, Hashable {
         self.checklist = checklist
         self.reminders = reminders
         self.attachments = attachments
+        self.calendarEventIdentifier = calendarEventIdentifier
         self.notes = notes
         self.tags = tags
         self.progress = progress
@@ -74,7 +79,7 @@ struct Node: Identifiable, Codable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, title, projectID, kind, status, start, end
         case includesTime, deadlineKind, parentID, scopeSummary
-        case checklist, reminders, attachments, notes, tags, progress, customFields
+        case checklist, reminders, attachments, calendarEventIdentifier, notes, tags, progress, customFields
     }
 
     init(from decoder: Decoder) throws {
@@ -97,6 +102,7 @@ struct Node: Identifiable, Codable, Hashable {
         self.checklist = try container.decodeIfPresent([ChecklistItem].self, forKey: .checklist) ?? []
         self.reminders = try container.decodeIfPresent([ReminderRule].self, forKey: .reminders) ?? []
         self.attachments = try container.decodeIfPresent([DocumentAttachment].self, forKey: .attachments) ?? []
+        self.calendarEventIdentifier = try container.decodeIfPresent(String.self, forKey: .calendarEventIdentifier)
         self.notes = try container.decodeIfPresent(String.self, forKey: .notes)
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags)
         self.progress = try container.decodeIfPresent(Double.self, forKey: .progress)

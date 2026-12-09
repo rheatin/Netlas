@@ -658,6 +658,10 @@ private struct InspectorDateRow: View {
     let title: String
     @Binding var openDateField: InspectorDateField?
 
+    @State private var timeText: String = ""
+    @State private var timeTextInvalid = false
+    @FocusState private var timeFieldFocused: Bool
+
     var body: some View {
         let date = field == .start ? node.start : node.end
         let text = node.includesTime
@@ -748,29 +752,127 @@ private struct InspectorDateRow: View {
         return field == .start ? current.start : current.end
     }
 
-    /// 1 分钟步进（完整精度 00–59）的时/分选择器（系统 field 控件不支持自定义分钟步进，故自绘；
-    /// 样式与提醒编排器的时/分 Picker 保持一致）。
+    /// 时间行（2026-12-09 重做）：像日历 app 一样给常用时刻预设 chips，时刻可直接
+    /// 键入编辑（HH:MM，回车/失焦生效，非法回退并标红），另保留时/分菜单（分钟只列
+    /// 疏密档位 + 当前值）。三种入口都经 setTime 回写同一绑定，改一处其余同步刷新。
     private var timeEditor: some View {
-        HStack(spacing: 8) {
-            Text("时间")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Picker("时", selection: hourBinding) {
-                ForEach(0..<24, id: \.self) { hour in
-                    Text(String(format: "%02d时", hour)).tag(hour)
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: freshDate)
+        let currentHour = comps.hour ?? 0
+        let currentMinute = comps.minute ?? 0
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("时间")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                if timeTextInvalid {
+                    Text("格式无效，已还原")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
                 }
+                Spacer()
+                timeTextField
             }
-            .labelsHidden()
-            .frame(width: 74)
 
-            Picker("分", selection: minuteBinding) {
-                ForEach(Array(stride(from: 0, to: 60, by: TimeGrid.stepMinutes)), id: \.self) { minute in
-                    Text(String(format: "%02d分", minute)).tag(minute)
+            presetChips(currentHour: currentHour, currentMinute: currentMinute)
+
+            HStack(spacing: 8) {
+                Spacer()
+                Picker("时", selection: hourBinding) {
+                    ForEach(0..<24, id: \.self) { hour in
+                        Text(String(format: "%02d时", hour)).tag(hour)
+                    }
                 }
+                .labelsHidden()
+                .frame(width: 74)
+
+                Picker("分", selection: minuteBinding) {
+                    ForEach(TimeSelection.minuteMenuOptions(currentMinute: currentMinute), id: \.self) { minute in
+                        Text(String(format: "%02d分", minute)).tag(minute)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 74)
             }
-            .labelsHidden()
-            .frame(width: 74)
+        }
+        .onAppear { syncTimeText() }
+        .onChange(of: freshDate) { _, _ in
+            // 预设/菜单改动后同步文本框；正在键入时不覆盖用户输入。
+            if !timeFieldFocused { syncTimeText() }
+        }
+    }
+
+    private var timeTextField: some View {
+        TextField("09:00", text: $timeText)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5, design: .monospaced))
+            .monospacedDigit()
+            .multilineTextAlignment(.center)
+            .frame(width: 58)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(
+                        timeTextInvalid ? Color.red.opacity(0.65) : Color.secondary.opacity(0.16),
+                        lineWidth: 1
+                    )
+            }
+            .focused($timeFieldFocused)
+            .onSubmit { commitTimeText() }
+            .onChange(of: timeFieldFocused) { _, focused in
+                if !focused { commitTimeText() }
+            }
+            .onChange(of: timeText) { _, _ in
+                if timeTextInvalid { timeTextInvalid = false }
+            }
+            .help("直接输入时刻，如 9:37，回车生效")
+    }
+
+    private func presetChips(currentHour: Int, currentMinute: Int) -> some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+            spacing: 6
+        ) {
+            ForEach(Array(TimeSelection.presets.enumerated()), id: \.offset) { _, preset in
+                let isSelected = preset.hour == currentHour && preset.minute == currentMinute
+                Button {
+                    setTime(hour: preset.hour, minute: preset.minute)
+                } label: {
+                    Text(TimeSelection.presetLabel(preset))
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(
+                            isSelected
+                                ? AnyShapeStyle(Color.accentColor)
+                                : AnyShapeStyle(Color.primary.opacity(0.055)),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func syncTimeText() {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: freshDate)
+        timeText = TimeSelection.format(hour: comps.hour ?? 0, minute: comps.minute ?? 0)
+        timeTextInvalid = false
+    }
+
+    private func commitTimeText() {
+        if let parsed = TimeSelection.parse(timeText) {
+            timeTextInvalid = false
+            setTime(hour: parsed.hour, minute: parsed.minute)
+            timeText = TimeSelection.format(hour: parsed.hour, minute: parsed.minute)
+        } else {
+            // 非法输入：标红提示并回退到当前值，节点时间不改动。
+            timeTextInvalid = true
+            let comps = Calendar.current.dateComponents([.hour, .minute], from: freshDate)
+            timeText = TimeSelection.format(hour: comps.hour ?? 0, minute: comps.minute ?? 0)
         }
     }
 
@@ -1129,7 +1231,7 @@ private struct InspectorRemindersCard: View {
                 .frame(width: 74)
 
                 Picker("分", selection: $newReminderMinute) {
-                    ForEach(Array(stride(from: 0, to: 60, by: TimeGrid.stepMinutes)), id: \.self) { minute in
+                    ForEach(TimeSelection.minuteMenuOptions(currentMinute: newReminderMinute), id: \.self) { minute in
                         Text(String(format: "%02d分", minute)).tag(minute)
                     }
                 }
@@ -1317,16 +1419,19 @@ private struct InspectorDocumentsCard: View {
     let node: Node
     let nodeID: UUID
 
+    @Environment(\.openURL) private var openURL
     @State private var resolvedDocs: [UUID: ResolvedDocumentState] = [:]
     @State private var showDocumentManager = false
     @State private var documentDropTargeted = false
+    @State private var showLinkEditor = false
+    @State private var editingLink: DocumentLink?
 
     var body: some View {
         InspectorCard(
             "关联文档与卷宗",
-            trailing: node.attachments.isEmpty
+            trailing: (node.attachments.count + node.documentLinks.count) == 0
                 ? nil
-                : AnyView(InspectorCountBadge(text: "\(node.attachments.count)"))
+                : AnyView(InspectorCountBadge(text: "\(node.attachments.count + node.documentLinks.count)"))
         ) {
             if node.attachments.isEmpty {
                 Text("尚未关联文档。可直接把文件或文件夹拖到此区域。")
@@ -1364,6 +1469,35 @@ private struct InspectorDocumentsCard: View {
             Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+
+            Divider()
+
+            // 文档外链（WPS 金山文档等）：链接式接入，点击用默认浏览器打开。
+            HStack(spacing: 6) {
+                Text("文档链接")
+                    .font(.system(size: 12, weight: .semibold))
+                if !node.documentLinks.isEmpty {
+                    InspectorCountBadge(text: "\(node.documentLinks.count)")
+                }
+                Spacer()
+                Button {
+                    editingLink = nil
+                    showLinkEditor = true
+                } label: {
+                    Label("添加链接", systemImage: "link.badge.plus")
+                        .font(.caption)
+                }
+            }
+
+            if node.documentLinks.isEmpty {
+                Text("还没有文档链接。可把 WPS 金山文档的分享链接贴到这里，点开直达。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(node.documentLinks) { link in
+                    documentLinkRow(link)
+                }
+            }
         }
         .onDrop(of: [.fileURL], isTargeted: $documentDropTargeted) { providers in
             handleDocumentDrop(providers)
@@ -1383,11 +1517,64 @@ private struct InspectorDocumentsCard: View {
         .sheet(isPresented: $showDocumentManager) {
             DocumentManagerSheet(store: store, nodeID: nodeID)
         }
+        .sheet(isPresented: $showLinkEditor) {
+            DocumentLinkEditorSheet(store: store, nodeID: nodeID, link: editingLink)
+        }
         .onChange(of: nodeID) { _, _ in
             resolvedDocs = [:]
             showDocumentManager = false
             documentDropTargeted = false
+            showLinkEditor = false
+            editingLink = nil
         }
+    }
+
+    private func documentLinkRow(_ link: DocumentLink) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "link")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.teal)
+                .frame(width: 17)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(link.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                if !link.host.isEmpty {
+                    Text(link.host)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Image(systemName: "arrow.up.forward.square")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if let url = link.url {
+                openURL(url)
+            }
+        }
+        .contextMenu {
+            Button("在浏览器打开") {
+                if let url = link.url {
+                    openURL(url)
+                }
+            }
+            Button("编辑") {
+                editingLink = link
+                showLinkEditor = true
+            }
+            Button("删除链接", role: .destructive) {
+                store.deleteDocumentLink(nodeID: nodeID, linkID: link.id)
+            }
+        }
+        .help("点击在浏览器打开；右键可编辑或删除")
     }
 
     private var documentTaskKey: InspectorDocumentTaskKey {

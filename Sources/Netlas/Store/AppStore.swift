@@ -975,6 +975,48 @@ final class AppStore: ObservableObject {
         save()
     }
 
+    // MARK: 文档外链（WPS 金山文档等云文档，链接式接入）
+
+    /// 添加文档外链：名称为空或 URL 非法（非 http/https、无主机名）直接拒绝，不落盘。
+    @discardableResult
+    func addDocumentLink(nodeID: UUID, name: String, urlString: String) -> Bool {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, DocumentLink.isValid(trimmedURL) else { return false }
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return false }
+        recordUndoSnapshot()
+        data.nodes[nodeIndex].documentLinks.append(
+            DocumentLink(name: trimmedName, urlString: trimmedURL)
+        )
+        save()
+        return true
+    }
+
+    @discardableResult
+    func updateDocumentLink(nodeID: UUID, link: DocumentLink) -> Bool {
+        let trimmedName = link.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = link.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, DocumentLink.isValid(trimmedURL) else { return false }
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
+              let linkIndex = data.nodes[nodeIndex].documentLinks.firstIndex(where: { $0.id == link.id })
+        else { return false }
+        recordUndoSnapshot(coalescingKey: "doclink-\(link.id.uuidString)")
+        var updated = link
+        updated.name = trimmedName
+        updated.urlString = trimmedURL
+        data.nodes[nodeIndex].documentLinks[linkIndex] = updated
+        save()
+        return true
+    }
+
+    func deleteDocumentLink(nodeID: UUID, linkID: UUID) {
+        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        guard data.nodes[nodeIndex].documentLinks.contains(where: { $0.id == linkID }) else { return }
+        recordUndoSnapshot()
+        data.nodes[nodeIndex].documentLinks.removeAll { $0.id == linkID }
+        save()
+    }
+
     func relocateAttachment(nodeID: UUID, attachmentID: UUID, newURL: URL) {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
               let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachmentID })
@@ -1049,6 +1091,14 @@ final class AppStore: ObservableObject {
         guard let index = data.projects.firstIndex(where: { $0.id == project.id }) else { return }
         recordUndoSnapshot(coalescingKey: "project-\(project.id.uuidString)")
         data.projects[index] = project
+        save()
+    }
+
+    /// 记录最近使用的自定义标识颜色（取色区「最近用过」的数据源）；无变化时不落盘。
+    func recordRecentCustomColor(_ hex: String) {
+        let updated = RecentCustomColors.recording(hex, into: data.recentCustomColors)
+        guard updated != data.recentCustomColors else { return }
+        data.recentCustomColors = updated
         save()
     }
 

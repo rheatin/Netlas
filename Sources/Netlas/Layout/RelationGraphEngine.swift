@@ -165,6 +165,7 @@ enum RelationGraphEngine {
         now: Date
     ) -> RelationSubgraph {
         let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
+        let personNameMap = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
         let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
 
         guard let centerNode = nodeByID[centerID] else {
@@ -716,7 +717,7 @@ enum RelationGraphEngine {
             if !includeArchived && project.isArchived { continue }
             let year = projectYearLabel(project: project, nodes: nodesByProject[project.id] ?? [], fallback: now)
             let subtitleParts = [project.caseNumber, project.court].compactMap { $0 }.filter { !$0.isEmpty }
-            let subtitle = subtitleParts.isEmpty ? (project.clientDisplayText ?? "案件") : subtitleParts.joined(separator: " · ")
+            let subtitle = subtitleParts.isEmpty ? (project.partyDisplayText(personNames: personNameMap) ?? "案件") : subtitleParts.joined(separator: " · ")
 
             var bestScore = 0
             var bestReason = ""
@@ -727,14 +728,22 @@ enum RelationGraphEngine {
             if let s = matchScore(text: project.name, needle: needle, exact: 980, prefix: 920, contains: 820) {
                 if s > bestScore { bestScore = s; bestReason = "匹配案件" }
             }
-            if let client = project.clientName, let s = matchScore(text: client, needle: needle, exact: 840, prefix: 760, contains: 700) {
-                if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+            // 当事人：遍历引用（人员姓名/地位/归属都可命中）；无引用时回退旧字段。
+            var partyTexts: [String] = []
+            for reference in project.parties {
+                if let name = personNameMap[reference.personId] { partyTexts.append(name) }
+                if let role = reference.role { partyTexts.append(role.label) }
+                if let side = reference.side { partyTexts.append(side.label) }
             }
-            if let role = project.partyRole, let s = matchScore(text: role.label, needle: needle, exact: 840, prefix: 760, contains: 700) {
-                if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+            if partyTexts.isEmpty {
+                if let client = project.clientName { partyTexts.append(client) }
+                if let role = project.partyRole { partyTexts.append(role.label) }
+                if let side = project.partySide { partyTexts.append(side.label) }
             }
-            if let side = project.partySide, let s = matchScore(text: side.label, needle: needle, exact: 840, prefix: 760, contains: 700) {
-                if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+            for text in partyTexts {
+                if let s = matchScore(text: text, needle: needle, exact: 840, prefix: 760, contains: 700) {
+                    if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+                }
             }
             if let court = project.court, let s = matchScore(text: court, needle: needle, exact: 740, prefix: 660, contains: 600) {
                 if s > bestScore { bestScore = s; bestReason = "匹配法院" }

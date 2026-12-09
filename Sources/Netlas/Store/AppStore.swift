@@ -662,18 +662,24 @@ final class AppStore: ObservableObject {
         clientName: String? = nil,
         partyRole: PartyRole? = nil,
         partySide: PartySide? = nil,
+        parties: [PartyReference] = [],
         court: String? = nil,
         blueprintID: String? = nil
     ) -> Project {
         recordUndoSnapshot()
+        var resolvedParties = parties
+        // 兼容旧调用：只给了当事人姓名时，现场建 Person 并生成引用（不与库内同名者合并）。
+        if resolvedParties.isEmpty, let clientName, !clientName.isEmpty {
+            let person = Person(name: clientName, kind: Person.inferredKind(forName: clientName))
+            data.persons.append(person)
+            resolvedParties = [PartyReference(personId: person.id, role: partyRole, side: partySide)]
+        }
         let project = Project(
             name: name,
             color: color,
             customColorHex: customColorHex,
             caseNumber: caseNumber,
-            clientName: clientName,
-            partyRole: partyRole,
-            partySide: partySide,
+            parties: resolvedParties,
             court: court,
             isArchived: false
         )
@@ -1095,6 +1101,91 @@ final class AppStore: ObservableObject {
         guard let index = data.projects.firstIndex(where: { $0.id == project.id }) else { return }
         recordUndoSnapshot(coalescingKey: "project-\(project.id.uuidString)")
         data.projects[index] = project
+        save()
+    }
+
+    // MARK: - 人员库（Person / 当事人引用 / 人员关系）
+
+    /// 人员 id → 姓名，供各视图把当事人引用解析为文本。
+    var personNameMap: [UUID: String] {
+        Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
+    }
+
+    func person(id: UUID) -> Person? {
+        data.persons.first { $0.id == id }
+    }
+
+    /// 某人参与的全部案件（项目 + 该案的引用），按项目顺序。
+    func participations(forPerson id: UUID) -> [(project: Project, reference: PartyReference)] {
+        data.projects.compactMap { project in
+            guard let reference = project.parties.first(where: { $0.personId == id }) else { return nil }
+            return (project, reference)
+        }
+    }
+
+    func caseCount(forPerson id: UUID) -> Int {
+        data.projects.reduce(0) { $0 + ($1.parties.contains { $0.personId == id } ? 1 : 0) }
+    }
+
+    /// 视图统一入口：项目的当事人展示文本（人员库解析）。
+    func partyDisplayText(for project: Project) -> String? {
+        project.partyDisplayText(personNames: personNameMap)
+    }
+
+    @discardableResult
+    func addPerson(name: String, kind: PersonKind = .natural, phone: String? = nil, note: String? = nil) -> Person {
+        recordUndoSnapshot()
+        let person = Person(name: name, kind: kind, phone: phone, note: note)
+        data.persons.append(person)
+        save()
+        return person
+    }
+
+    func updatePerson(_ person: Person) {
+        guard let index = data.persons.firstIndex(where: { $0.id == person.id }) else { return }
+        recordUndoSnapshot(coalescingKey: "person-\(person.id.uuidString)")
+        data.persons[index] = person
+        save()
+    }
+
+    /// 删除人员：连同其在各项目的当事人引用、以及涉及他的人员关系一并移除。
+    /// 调用方（UI）须先向用户列出受影响案件并取得确认。
+    func deletePerson(id: UUID) {
+        recordUndoSnapshot()
+        data.persons.removeAll { $0.id == id }
+        for index in data.projects.indices {
+            data.projects[index].parties.removeAll { $0.personId == id }
+        }
+        data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
+        save()
+    }
+
+    /// 整体替换某项目的当事人引用列表（编辑器保存路径）。
+    func setParties(projectId: UUID, parties: [PartyReference]) {
+        guard let index = data.projects.firstIndex(where: { $0.id == projectId }) else { return }
+        recordUndoSnapshot(coalescingKey: "parties-\(projectId.uuidString)")
+        data.projects[index].parties = parties
+        save()
+    }
+
+    /// 涉及某人的全部关系（出入两个方向）。
+    func relations(forPerson id: UUID) -> [PersonRelation] {
+        data.personRelations.filter { $0.fromId == id || $0.toId == id }
+    }
+
+    @discardableResult
+    func addRelation(fromId: UUID, toId: UUID, type: PersonRelationType, note: String? = nil) -> PersonRelation? {
+        guard fromId != toId else { return nil }
+        recordUndoSnapshot()
+        let relation = PersonRelation(fromId: fromId, toId: toId, type: type, note: note)
+        data.personRelations.append(relation)
+        save()
+        return relation
+    }
+
+    func deleteRelation(id: UUID) {
+        recordUndoSnapshot()
+        data.personRelations.removeAll { $0.id == id }
         save()
     }
 

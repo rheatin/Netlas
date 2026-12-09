@@ -139,14 +139,21 @@ struct InlineColorPicker: View {
                 Text("#")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("RRGGBB", text: $hexText)
-                    .textFieldStyle(.plain)
+                TextField(text: $hexText, prompt: Text("RRGGBB")) {
+                    EmptyView()
+                }
+                .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .frame(width: 62)
                     .focused($hexFocused)
                     .onSubmit { commitHex() }
-                    .onChange(of: hexText) { _, _ in
+                    .onChange(of: hexText) { _, newText in
                         if hexInvalid { hexInvalid = false }
+                        // 焦点在输入框内且内容已成合法 hex 时即时生效：这样回车
+                        // 即使先触发 sheet 的默认保存动作，存的也是新颜色。
+                        if hexFocused, let parsed = HSBColor(hex: newText), parsed != hsb {
+                            hsb = parsed
+                        }
                     }
                     .onChange(of: hexFocused) { _, focused in
                         // 失焦时若文本不是合法色值，回滚到当前颜色，避免残留错值。

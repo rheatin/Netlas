@@ -12,8 +12,12 @@ struct AppData: Codable {
     /// 最近使用的自定义标识颜色（"#RRGGBB"，最近优先，最多 6 个）。
     /// 旧数据无此字段，解码为空数组。
     var recentCustomColors: [String]
+    /// 全局人员库（v3 起）。v2 及更旧数据无此字段，解码时由项目旧当事人字段迁移生成。
+    var persons: [Person]
+    /// 人员之间的关系（v3 起）。
+    var personRelations: [PersonRelation]
 
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
     /// 全新空工作区（首次启动不自动灌入示范数据）。
     static func empty(template: WorkspaceTemplate = .general) -> AppData {
@@ -34,7 +38,9 @@ struct AppData: Codable {
         links: [NodeLink] = [],
         triggeredAlerts: [TriggeredAlert] = [],
         workspaceTemplate: WorkspaceTemplate = .legal,
-        recentCustomColors: [String] = []
+        recentCustomColors: [String] = [],
+        persons: [Person] = [],
+        personRelations: [PersonRelation] = []
     ) {
         self.schemaVersion = schemaVersion
         self.projects = projects
@@ -43,10 +49,12 @@ struct AppData: Codable {
         self.triggeredAlerts = triggeredAlerts
         self.workspaceTemplate = workspaceTemplate
         self.recentCustomColors = recentCustomColors
+        self.persons = persons
+        self.personRelations = personRelations
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors
+        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors, persons, personRelations
     }
 
     init(from decoder: Decoder) throws {
@@ -62,6 +70,44 @@ struct AppData: Codable {
             default: .general
         )
         self.recentCustomColors = try container.decodeIfPresent([String].self, forKey: .recentCustomColors) ?? []
+        self.personRelations = try container.decodeIfPresent([PersonRelation].self, forKey: .personRelations) ?? []
+        if let decodedPersons = try container.decodeIfPresent([Person].self, forKey: .persons) {
+            self.persons = decodedPersons
+            // 已有当事人引用的项目，旧单当事人字段一律作废，防止双写漂移。
+            for index in self.projects.indices where !self.projects[index].parties.isEmpty {
+                self.projects[index].clientName = nil
+                self.projects[index].partyRole = nil
+                self.projects[index].partySide = nil
+            }
+        } else {
+            // v2 及更旧：把项目旧当事人字段迁移为 Person + 引用。
+            self.persons = []
+            self.migrateLegacyParties()
+        }
+    }
+
+    /// v2 → v3 当事人迁移：每个项目的旧 clientName 各生成一个 Person 与一条引用
+    /// （地位/归属随引用带过去），**不按姓名合并**——同名可能是不同人。
+    /// 类型按名称机构后缀推断（公司/集团等→法人，其余→自然人），用户可在人员库修改。
+    mutating func migrateLegacyParties() {
+        for index in projects.indices {
+            if !projects[index].parties.isEmpty {
+                projects[index].clientName = nil
+                projects[index].partyRole = nil
+                projects[index].partySide = nil
+                continue
+            }
+            guard let rawName = projects[index].clientName?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty else { continue }
+            let person = Person(name: rawName, kind: Person.inferredKind(forName: rawName))
+            persons.append(person)
+            projects[index].parties = [
+                PartyReference(personId: person.id, role: projects[index].partyRole, side: projects[index].partySide)
+            ]
+            projects[index].clientName = nil
+            projects[index].partyRole = nil
+            projects[index].partySide = nil
+        }
     }
 
     // MARK: - 边界解码与版本迁移（v0 / v1 → v2）
@@ -99,10 +145,13 @@ struct AppData: Codable {
 
         let probe = try decoder.decode(VersionProbe.self, from: data)
         let sourceVersion = probe.schemaVersion ?? 0
-        if let version = probe.schemaVersion, version >= currentSchemaVersion {
+        if let version = probe.schemaVersion, version >= 2 {
+            // v2 → v3 的当事人迁移在 AppData 解码内完成（persons 缺失时触发），此处直接解码并盖新版本号。
             var decoded = try decoder.decode(AppData.self, from: data)
             if version > currentSchemaVersion {
                 decoded.schemaVersion = version
+            } else if version < currentSchemaVersion {
+                decoded.schemaVersion = currentSchemaVersion
             }
             return (decoded, sourceVersion)
         }
@@ -175,6 +224,9 @@ struct AppData: Codable {
     static let dingtaiProjectID  = UUID(uuidString: "A2000000-0000-0000-0000-000000000002")!
     static let xingheProjectID   = UUID(uuidString: "A3000000-0000-0000-0000-000000000003")!
     static let huashengArchive2024ProjectID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+    static let huashengPersonID = UUID(uuidString: "B1000000-0000-0000-0000-000000000001")!
+    static let xinghePersonID = UUID(uuidString: "B1000000-0000-0000-0000-000000000002")!
+    static let wangJianguoPersonID = UUID(uuidString: "B1000000-0000-0000-0000-000000000003")!
 
     enum SeedIDs {
         // 案件一：华盛建设工程施工合同纠纷
@@ -414,9 +466,7 @@ struct AppData: Codable {
                 name: "华盛建设工程施工合同纠纷",
                 color: .blue,
                 caseNumber: "(2026)京0105民初12890号",
-                clientName: "华盛建工集团",
-                partyRole: .plaintiff,
-                partySide: .ours,
+                parties: [PartyReference(personId: huashengPersonID, role: .plaintiff, side: .ours)],
                 court: "北京市朝阳区人民法院",
                 isArchived: false
             ),
@@ -425,9 +475,7 @@ struct AppData: Codable {
                 name: "鼎泰担保追偿权纠纷",
                 color: .purple,
                 caseNumber: "(2026)京0108民初8841号",
-                clientName: "华盛建工集团",
-                partyRole: .plaintiff,
-                partySide: .ours,
+                parties: [PartyReference(personId: huashengPersonID, role: .plaintiff, side: .ours)],
                 court: "北京市海淀区人民法院",
                 isArchived: false
             ),
@@ -436,9 +484,7 @@ struct AppData: Codable {
                 name: "星河科技股权转让仲裁案",
                 color: .teal,
                 caseNumber: "(2026)京仲案字第0419号",
-                clientName: "星河科技有限公司",
-                partyRole: .respondent,
-                partySide: .ours,
+                parties: [PartyReference(personId: xinghePersonID, role: .respondent, side: .ours)],
                 court: "北京仲裁委员会",
                 isArchived: false
             ),
@@ -447,9 +493,7 @@ struct AppData: Codable {
                 name: "华盛2024诉前财产保全案",
                 color: .orange,
                 caseNumber: "(2024)京0105财保1128号",
-                clientName: "华盛建工集团",
-                partyRole: .applicant,
-                partySide: .ours,
+                parties: [PartyReference(personId: huashengPersonID, role: .applicant, side: .ours)],
                 court: "北京市朝阳区人民法院",
                 isArchived: true
             ),
@@ -795,12 +839,28 @@ struct AppData: Codable {
             ),
         ]
 
+        let persons: [Person] = [
+            Person(id: huashengPersonID, name: "华盛建工集团", kind: .legalEntity),
+            Person(id: xinghePersonID, name: "星河科技有限公司", kind: .legalEntity),
+            Person(id: wangJianguoPersonID, name: "王建国", kind: .natural),
+        ]
+        let personRelations: [PersonRelation] = [
+            PersonRelation(
+                id: UUID(uuidString: "B2000000-0000-0000-0000-000000000001")!,
+                fromId: wangJianguoPersonID,
+                toId: huashengPersonID,
+                type: .legalRepresentative
+            ),
+        ]
+
         return AppData(
             schemaVersion: currentSchemaVersion,
             projects: projects,
             nodes: nodes,
             links: links,
-            triggeredAlerts: triggeredAlerts
+            triggeredAlerts: triggeredAlerts,
+            persons: persons,
+            personRelations: personRelations
         )
     }
 }

@@ -136,6 +136,9 @@ struct Project: Identifiable, Codable, Hashable {
     var partyRole: PartyRole?
     /// 当事人的归属（我方/对方/其他）；旧数据无此字段，解码为 nil（未定）。
     var partySide: PartySide?
+    /// 当事人引用列表（指向全局人员库 Person）。clientName/partyRole/partySide 为
+    /// 旧版单当事人字段，仅作解码输入：AppData 解码时迁移为 Person + 引用并清空。
+    var parties: [PartyReference]
     var court: String?
     var isArchived: Bool
     /// 绑定的本地案件卷宗文件夹路径。
@@ -154,6 +157,7 @@ struct Project: Identifiable, Codable, Hashable {
         clientName: String? = nil,
         partyRole: PartyRole? = nil,
         partySide: PartySide? = nil,
+        parties: [PartyReference] = [],
         court: String? = nil,
         isArchived: Bool = false,
         folderPath: String? = nil,
@@ -168,6 +172,7 @@ struct Project: Identifiable, Codable, Hashable {
         self.clientName = clientName
         self.partyRole = partyRole
         self.partySide = partySide
+        self.parties = parties
         self.court = court
         self.isArchived = isArchived
         self.folderPath = folderPath
@@ -176,7 +181,7 @@ struct Project: Identifiable, Codable, Hashable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, color, customColorHex, caseNumber, clientName, partyRole, partySide, court, isArchived
+        case id, name, color, customColorHex, caseNumber, clientName, partyRole, partySide, parties, court, isArchived
         case folderPath, folderBookmarkData, customFields
     }
 
@@ -199,6 +204,7 @@ struct Project: Identifiable, Codable, Hashable {
         } else {
             self.partySide = nil
         }
+        self.parties = try container.decodeIfPresent([PartyReference].self, forKey: .parties) ?? []
         self.court = try container.decodeIfPresent(String.self, forKey: .court)
         self.isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         self.folderPath = try container.decodeIfPresent(String.self, forKey: .folderPath)
@@ -218,5 +224,25 @@ extension Project {
             return "\(partyRole.label) \(clientName)"
         }
         return clientName
+    }
+
+    /// 首要当事人引用（列表首个）；展示与徽章以它为准。
+    var primaryParty: PartyReference? { parties.first }
+
+    /// 生效的诉讼地位：优先引用上的，其次旧字段（迁移前构造的项目）。
+    var effectivePartyRole: PartyRole? { primaryParty?.role ?? partyRole }
+
+    /// 生效的归属：优先引用上的，其次旧字段。
+    var effectivePartySide: PartySide? { primaryParty?.side ?? partySide }
+
+    /// 人员库解析后的当事人展示文本：优先首要引用（地位前缀 + 人员姓名），无引用时回退旧字段文本。
+    func partyDisplayText(personNames: [UUID: String]) -> String? {
+        if let primary = primaryParty, let name = personNames[primary.personId], !name.isEmpty {
+            if let role = primary.role {
+                return "\(role.label) \(name)"
+            }
+            return name
+        }
+        return clientDisplayText
     }
 }

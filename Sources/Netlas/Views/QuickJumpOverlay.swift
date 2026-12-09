@@ -309,6 +309,10 @@ struct QuickJumpOverlay: View {
             return "briefcase.fill"
         case .node(let nodeID):
             return store.node(with: nodeID)?.kind.systemImage ?? "circle.fill"
+        case .person(let personID):
+            return store.person(id: personID)?.kind == .natural
+                ? "person.fill"
+                : "building.2.fill"
         }
     }
 

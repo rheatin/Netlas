@@ -5,6 +5,7 @@ import SwiftUI
 enum RelationFocus: Hashable {
     case node(UUID)
     case project(UUID)
+    case person(UUID)
 }
 
 /// 快速定位（⌘K）的跳转目标：关系图谱聚焦，或人员库中的某位人员。
@@ -28,19 +29,22 @@ struct RelationQuery: Hashable {
     var includeArchived: Bool
     var allowedLinkKinds: Set<LinkKind>
     var includeAllCasesInProjectMode: Bool
+    var includePartyLinks: Bool
 
     init(
         focus: RelationFocus,
         maxHops: Int? = nil,
         includeArchived: Bool = true,
         allowedLinkKinds: Set<LinkKind> = Set(LinkKind.allCases),
-        includeAllCasesInProjectMode: Bool = false
+        includeAllCasesInProjectMode: Bool = false,
+        includePartyLinks: Bool = true
     ) {
         self.focus = focus
         self.maxHops = maxHops
         self.includeArchived = includeArchived
         self.allowedLinkKinds = allowedLinkKinds
         self.includeAllCasesInProjectMode = includeAllCasesInProjectMode
+        self.includePartyLinks = includePartyLinks
     }
 }
 
@@ -62,6 +66,11 @@ struct RelationItem: Identifiable, Hashable {
     let parentHopItemID: UUID?
     let nodeCount: Int
     let attachmentCount: Int
+    /// 人员视角卡片（人员/机构）标记；节点/案件卡片为 false。
+    var isPerson: Bool = false
+    var personKind: PersonKind? = nil
+    /// 涉及该人员的利害冲突数量（仅人员卡片 > 0）。
+    var conflictCount: Int = 0
 
     /// 卡片展示色：与项目 displayColor 同一解析规则。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
@@ -76,6 +85,10 @@ struct RelationEdge: Identifiable, Hashable {
     let note: String
     let linkCount: Int
     let isCrossProject: Bool
+    /// 合成语义边的可读标签（当事人参与 / 人员关系 / 共享当事人）。
+    var label: String = ""
+    /// 边是否参与利害冲突，用于红色高亮。
+    var isConflictHighlight: Bool = false
 }
 
 /// 提取出的无时间轴局部 ego-subgraph。
@@ -159,6 +172,15 @@ enum RelationGraphEngine {
                 includeArchived: query.includeArchived,
                 allowedLinkKinds: query.allowedLinkKinds,
                 includeAllCasesInProjectMode: query.includeAllCasesInProjectMode,
+                includePartyLinks: query.includePartyLinks,
+                data: data,
+                now: now
+            )
+        case .person(let centerPersonID):
+            return extractPersonSubgraph(
+                centerID: centerPersonID,
+                maxHops: query.maxHops,
+                includeArchived: query.includeArchived,
                 data: data,
                 now: now
             )
@@ -175,6 +197,8 @@ enum RelationGraphEngine {
         let note: String
         let linkCount: Int
         let isCrossProject: Bool
+        var label: String = ""
+        var isConflictHighlight: Bool = false
     }
 
     private static func extractNodeSubgraph(
@@ -379,6 +403,7 @@ enum RelationGraphEngine {
         includeArchived: Bool,
         allowedLinkKinds: Set<LinkKind>,
         includeAllCasesInProjectMode: Bool,
+        includePartyLinks: Bool,
         data: AppData,
         now: Date
     ) -> RelationSubgraph {
@@ -487,6 +512,123 @@ enum RelationGraphEngine {
                 linkCount: acc.count,
                 isCrossProject: true
             )
+        }
+
+        if includePartyLinks {
+            let personByID = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0) })
+            let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
+            let conflictProjectPairs = Set(conflicts.map {
+                canonicalProjectPair($0.ourProjectID, $0.opposingProjectID)
+            })
+
+            struct PartyPairAccumulator {
+                var sourceID: UUID
+                var targetID: UUID
+                var labels: [String]
+                var seenLabels: Set<String>
+                var isConflict: Bool
+            }
+            var partyPairs: [String: PartyPairAccumulator] = [:]
+
+            func addPartyPair(_ first: UUID, _ second: UUID, label: String) {
+                guard first != second else { return }
+                let pairKey = canonicalProjectPair(first, second)
+                let sourceID = first.uuidString < second.uuidString ? first : second
+                let targetID = first.uuidString < second.uuidString ? second : first
+                var accumulator = partyPairs[pairKey] ?? PartyPairAccumulator(
+                    sourceID: sourceID,
+                    targetID: targetID,
+                    labels: [],
+                    seenLabels: [],
+                    isConflict: conflictProjectPairs.contains(pairKey)
+                )
+                if accumulator.seenLabels.insert(label).inserted {
+                    accumulator.labels.append(label)
+                }
+                accumulator.isConflict = accumulator.isConflict
+                    || conflictProjectPairs.contains(pairKey)
+                partyPairs[pairKey] = accumulator
+            }
+
+            var projectIDsByPerson: [UUID: [UUID]] = [:]
+            for project in data.projects {
+                for reference in project.parties {
+                    if let existing = projectIDsByPerson[reference.personId],
+                       existing.contains(project.id) {
+                        continue
+                    }
+                    projectIDsByPerson[reference.personId, default: []].append(project.id)
+                }
+            }
+
+            for personID in projectIDsByPerson.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+                let projectIDs = (projectIDsByPerson[personID] ?? [])
+                    .sorted { $0.uuidString < $1.uuidString }
+                guard projectIDs.count > 1 else { continue }
+                let personName = personByID[personID]?.name ?? "当事人"
+                for i in 0..<projectIDs.count {
+                    for j in (i + 1)..<projectIDs.count {
+                        addPartyPair(projectIDs[i], projectIDs[j], label: "共享当事人：\(personName)")
+                    }
+                }
+            }
+
+            for relation in data.personRelations.sorted(by: { $0.id.uuidString < $1.id.uuidString })
+            where relation.fromId != relation.toId {
+                let fromProjects = (projectIDsByPerson[relation.fromId] ?? [])
+                    .sorted { $0.uuidString < $1.uuidString }
+                let toProjects = (projectIDsByPerson[relation.toId] ?? [])
+                    .sorted { $0.uuidString < $1.uuidString }
+                for fromProject in fromProjects {
+                    for toProject in toProjects where fromProject != toProject {
+                        addPartyPair(
+                            fromProject,
+                            toProject,
+                            label: "\(relation.type.label)关联"
+                        )
+                    }
+                }
+            }
+
+            for pairKey in partyPairs.keys.sorted() {
+                guard let accumulator = partyPairs[pairKey] else { continue }
+                let note = accumulator.labels.joined(separator: "；")
+                let label = accumulator.labels.first ?? ""
+                if let existingIndex = rawEdges.firstIndex(where: { edge in
+                    (edge.sourceID == accumulator.sourceID && edge.targetID == accumulator.targetID)
+                        || (edge.sourceID == accumulator.targetID && edge.targetID == accumulator.sourceID)
+                }) {
+                    let existing = rawEdges[existingIndex]
+                    let mergedNote = existing.note.isEmpty ? note : "\(existing.note)；\(note)"
+                    let mergedLabel = existing.label.isEmpty ? label : "\(existing.label)；\(label)"
+                    let mergedKind: LinkKind = (accumulator.isConflict && existing.kind != .dependency)
+                        ? .conflict
+                        : existing.kind
+                    rawEdges[existingIndex] = RawEdge(
+                        id: existing.id,
+                        sourceID: existing.sourceID,
+                        targetID: existing.targetID,
+                        kind: mergedKind,
+                        note: mergedNote,
+                        linkCount: existing.linkCount,
+                        isCrossProject: true,
+                        label: mergedLabel,
+                        isConflictHighlight: existing.isConflictHighlight || accumulator.isConflict
+                    )
+                    continue
+                }
+                rawEdges.append(RawEdge(
+                    id: "party-\(accumulator.sourceID.uuidString)-\(accumulator.targetID.uuidString)",
+                    sourceID: accumulator.sourceID,
+                    targetID: accumulator.targetID,
+                    kind: accumulator.isConflict ? .conflict : .reference,
+                    note: note,
+                    linkCount: 1,
+                    isCrossProject: true,
+                    label: label,
+                    isConflictHighlight: accumulator.isConflict
+                ))
+            }
         }
 
         rawEdges.sort { lhs, rhs in
@@ -602,12 +744,266 @@ enum RelationGraphEngine {
                     kind: $0.kind,
                     note: $0.note,
                     linkCount: $0.linkCount,
-                    isCrossProject: $0.isCrossProject
+                    isCrossProject: $0.isCrossProject,
+                    label: $0.label,
+                    isConflictHighlight: $0.isConflictHighlight
                 )
             }
 
         return RelationSubgraph(
             focus: .project(centerID),
+            centerID: centerID,
+            items: items,
+            edges: edges,
+            hiddenArchivedCount: hiddenArchivedCount
+        )
+    }
+
+    // MARK: - Person (Unified People) Mode Extraction
+
+    private static func extractPersonSubgraph(
+        centerID: UUID,
+        maxHops: Int?,
+        includeArchived: Bool,
+        data: AppData,
+        now: Date
+    ) -> RelationSubgraph {
+        let personByID = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0) })
+        guard personByID[centerID] != nil else {
+            return RelationSubgraph(
+                focus: .person(centerID),
+                centerID: centerID,
+                items: [],
+                edges: [],
+                hiddenArchivedCount: 0
+            )
+        }
+
+        let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
+        let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
+        let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
+
+        var conflictPersonProjectPairs: Set<String> = []
+        var conflictRelationPairs: Set<String> = []
+        var conflictCountByPerson: [UUID: Int] = [:]
+        for conflict in conflicts {
+            conflictPersonProjectPairs.insert(
+                personProjectKey(conflict.ourPersonID, conflict.ourProjectID)
+            )
+            conflictPersonProjectPairs.insert(
+                personProjectKey(conflict.opposingPersonID, conflict.opposingProjectID)
+            )
+            conflictCountByPerson[conflict.ourPersonID, default: 0] += 1
+            if conflict.opposingPersonID != conflict.ourPersonID {
+                conflictCountByPerson[conflict.opposingPersonID, default: 0] += 1
+            }
+            if let relationType = conflict.relationType {
+                conflictRelationPairs.insert(
+                    personPairKey(
+                        conflict.ourPersonID,
+                        conflict.opposingPersonID,
+                        relationType
+                    )
+                )
+            }
+        }
+
+        var projectsByPerson: [UUID: Set<UUID>] = [:]
+        var rawEdges: [RawEdge] = []
+        var seenEdgeIDs: Set<String> = []
+
+        for project in data.projects {
+            for reference in project.parties where personByID[reference.personId] != nil {
+                projectsByPerson[reference.personId, default: []].insert(project.id)
+                let edgeID = "party-\(reference.personId.uuidString)-\(project.id.uuidString)"
+                guard seenEdgeIDs.insert(edgeID).inserted else { continue }
+                let roleText = reference.role?.label ?? "当事人"
+                let sideText = reference.side?.label ?? "未定"
+                let label = "\(roleText)·\(sideText)"
+                rawEdges.append(RawEdge(
+                    id: edgeID,
+                    sourceID: reference.personId,
+                    targetID: project.id,
+                    kind: .reference,
+                    note: label,
+                    linkCount: 1,
+                    isCrossProject: false,
+                    label: label,
+                    isConflictHighlight: conflictPersonProjectPairs.contains(
+                        personProjectKey(reference.personId, project.id)
+                    )
+                ))
+            }
+        }
+
+        for relation in data.personRelations
+        where relation.fromId != relation.toId
+            && personByID[relation.fromId] != nil
+            && personByID[relation.toId] != nil {
+            let edgeID = "personrel-\(relation.id.uuidString)"
+            guard seenEdgeIDs.insert(edgeID).inserted else { continue }
+            let label = relation.type.outgoingLabel
+            let trimmedNote = relation.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            rawEdges.append(RawEdge(
+                id: edgeID,
+                sourceID: relation.fromId,
+                targetID: relation.toId,
+                kind: .reference,
+                note: trimmedNote.isEmpty ? label : trimmedNote,
+                linkCount: 1,
+                isCrossProject: false,
+                label: label,
+                isConflictHighlight: conflictRelationPairs.contains(
+                    personPairKey(relation.fromId, relation.toId, relation.type)
+                )
+            ))
+        }
+
+        rawEdges.sort { lhs, rhs in
+            let lPrio = linkKindSortPriority(lhs.kind)
+            let rPrio = linkKindSortPriority(rhs.kind)
+            if lPrio != rPrio { return lPrio < rPrio }
+            if lhs.sourceID.uuidString != rhs.sourceID.uuidString {
+                return lhs.sourceID.uuidString < rhs.sourceID.uuidString
+            }
+            if lhs.targetID.uuidString != rhs.targetID.uuidString {
+                return lhs.targetID.uuidString < rhs.targetID.uuidString
+            }
+            return lhs.id < rhs.id
+        }
+
+        var adjacency: [UUID: [RawEdge]] = [:]
+        for edge in rawEdges {
+            adjacency[edge.sourceID, default: []].append(edge)
+            adjacency[edge.targetID, default: []].append(edge)
+        }
+
+        func isArchivedID(_ id: UUID) -> Bool {
+            if personByID[id] != nil { return false }
+            return projectByID[id]?.isArchived ?? false
+        }
+
+        let (hopOf, sideOf, parentOf) = runBFS(
+            centerID: centerID,
+            maxHops: maxHops,
+            adjacency: adjacency,
+            includeArchived: includeArchived,
+            isArchived: isArchivedID,
+            sortKey: { id in
+                if let person = personByID[id] {
+                    return ("人员", person.name, id.uuidString)
+                }
+                if let project = projectByID[id] {
+                    let year = projectYearLabel(
+                        project: project,
+                        nodes: nodesByProject[id] ?? [],
+                        fallback: now
+                    )
+                    return (year, project.name, id.uuidString)
+                }
+                return ("", "", id.uuidString)
+            }
+        )
+
+        let hiddenArchivedCount: Int
+        if includeArchived {
+            hiddenArchivedCount = 0
+        } else {
+            let (fullHopOf, _, _) = runBFS(
+                centerID: centerID,
+                maxHops: maxHops,
+                adjacency: adjacency,
+                includeArchived: true,
+                isArchived: isArchivedID,
+                sortKey: { id in ("", "", id.uuidString) }
+            )
+            hiddenArchivedCount = fullHopOf.keys.reduce(into: 0) { count, id in
+                if id != centerID && isArchivedID(id) {
+                    count += 1
+                }
+            }
+        }
+
+        var items: [RelationItem] = []
+        items.reserveCapacity(hopOf.count)
+        for (id, hop) in hopOf {
+            if let person = personByID[id] {
+                let caseCount = (projectsByPerson[id] ?? []).filter {
+                    includeArchived || !(projectByID[$0]?.isArchived ?? false)
+                }.count
+                items.append(RelationItem(
+                    id: id,
+                    hop: hop,
+                    side: sideOf[id] ?? .lateral,
+                    title: person.name,
+                    caseName: person.kind.label,
+                    caseNumber: nil,
+                    color: personColor(for: person.kind),
+                    customColorHex: nil,
+                    isArchived: false,
+                    yearLabel: "",
+                    status: nil,
+                    deadlineKind: nil,
+                    isOverdue: false,
+                    parentHopItemID: parentOf[id],
+                    nodeCount: caseCount,
+                    attachmentCount: 0,
+                    isPerson: true,
+                    personKind: person.kind,
+                    conflictCount: conflictCountByPerson[id] ?? 0
+                ))
+            } else if let project = projectByID[id] {
+                let projectNodes = nodesByProject[id] ?? []
+                let overdue = projectNodes.contains {
+                    $0.isOverdue(relativeTo: now, calendar: gregorianCalendar)
+                }
+                items.append(RelationItem(
+                    id: id,
+                    hop: hop,
+                    side: sideOf[id] ?? .lateral,
+                    title: project.name,
+                    caseName: project.name,
+                    caseNumber: project.caseNumber,
+                    color: project.color,
+                    customColorHex: project.customColorHex,
+                    isArchived: project.isArchived,
+                    yearLabel: projectYearLabel(
+                        project: project,
+                        nodes: projectNodes,
+                        fallback: now
+                    ),
+                    status: nil,
+                    deadlineKind: nil,
+                    isOverdue: overdue,
+                    parentHopItemID: parentOf[id],
+                    nodeCount: projectNodes.count,
+                    attachmentCount: projectNodes.reduce(0) {
+                        $0 + $1.attachments.count + $1.documentLinks.count
+                    }
+                ))
+            }
+        }
+        items.sort(by: itemDeterministicOrder)
+
+        let includedIDs = Set(items.map(\.id))
+        let edges: [RelationEdge] = rawEdges
+            .filter { includedIDs.contains($0.sourceID) && includedIDs.contains($0.targetID) }
+            .map {
+                RelationEdge(
+                    id: $0.id,
+                    sourceID: $0.sourceID,
+                    targetID: $0.targetID,
+                    kind: $0.kind,
+                    note: $0.note,
+                    linkCount: $0.linkCount,
+                    isCrossProject: $0.isCrossProject,
+                    label: $0.label,
+                    isConflictHighlight: $0.isConflictHighlight
+                )
+            }
+
+        return RelationSubgraph(
+            focus: .person(centerID),
             centerID: centerID,
             items: items,
             edges: edges,
@@ -1007,6 +1403,38 @@ enum RelationGraphEngine {
         if lower.hasPrefix(needle) { return prefix }
         if lower.contains(needle) { return contains }
         return nil
+    }
+
+    private static func canonicalProjectPair(_ first: UUID, _ second: UUID) -> String {
+        first.uuidString < second.uuidString
+            ? "\(first.uuidString)|\(second.uuidString)"
+            : "\(second.uuidString)|\(first.uuidString)"
+    }
+
+    private static func personProjectKey(_ personID: UUID, _ projectID: UUID) -> String {
+        "\(personID.uuidString)|\(projectID.uuidString)"
+    }
+
+    private static func personPairKey(
+        _ first: UUID,
+        _ second: UUID,
+        _ type: PersonRelationType?
+    ) -> String {
+        let low = first.uuidString < second.uuidString
+            ? first.uuidString
+            : second.uuidString
+        let high = first.uuidString < second.uuidString
+            ? second.uuidString
+            : first.uuidString
+        return type.map { "\(low)|\(high)|\($0.rawValue)" } ?? "\(low)|\(high)|*"
+    }
+
+    private static func personColor(for kind: PersonKind) -> ProjectColor {
+        switch kind {
+        case .natural: return .blue
+        case .legalEntity: return .teal
+        case .otherOrganization: return .orange
+        }
     }
 
     private static func linkKindSortPriority(_ kind: LinkKind) -> Int {

@@ -111,6 +111,13 @@ final class AppStore {
     @ObservationIgnored private var adjacencyCache: [UUID: [UUID]] = [:]
     @ObservationIgnored private var nodesByProjectIDCache: [UUID: [Node]] = [:]
 
+    // MARK: - 利害冲突派生缓存（按 dataRevision + includeArchived 懒刷新）
+
+    @ObservationIgnored private var conflictCacheRevision: UInt64 = .max
+    @ObservationIgnored private var conflictCacheIncludeArchived = true
+    @ObservationIgnored private var conflictCacheAll: [InterestConflict] = []
+    @ObservationIgnored private var conflictCacheByPersonID: [UUID: [InterestConflict]] = [:]
+
     // MARK: - 防抖后台落盘
 
     @ObservationIgnored private let saveQueue = DispatchQueue(
@@ -261,6 +268,8 @@ final class AppStore {
             relationFocus = nil
         case .some(.project(let id)) where project(with: id) == nil:
             relationFocus = nil
+        case .some(.person(let id)) where person(id: id) == nil:
+            relationFocus = nil
         default:
             break
         }
@@ -297,6 +306,13 @@ final class AppStore {
         if case .node(let id) = focus {
             selectedNodeID = id
         }
+        requestedView = .relation
+    }
+
+    /// 从人员库/提醒总览跳转到人员视角关系图谱。
+    func focusPersonInRelationGraph(_ personID: UUID) {
+        guard person(id: personID) != nil else { return }
+        relationFocus = .person(personID)
         requestedView = .relation
     }
 
@@ -1441,6 +1457,52 @@ final class AppStore {
         referenceCount(forPerson: id)
     }
 
+    // MARK: - 利害冲突（纯派生 + O(1) 缓存读取）
+
+    /// 全部利害冲突（默认纳入历史归档案；缓存按 dataRevision + includeArchived 失效）。
+    func interestConflicts(includeArchived: Bool = true) -> [InterestConflict] {
+        ensureConflictCache(includeArchived: includeArchived)
+        return conflictCacheAll
+    }
+
+    /// 涉及某人的冲突（直接冲突与关联方冲突的双向两端都计入）。
+    func interestConflicts(involvingPerson personID: UUID, includeArchived: Bool = true) -> [InterestConflict] {
+        ensureConflictCache(includeArchived: includeArchived)
+        return conflictCacheByPersonID[personID] ?? []
+    }
+
+    /// 保存前的草稿实时预检（不落盘、不影响撤销栈）。
+    func interestConflictsForDraft(
+        projectID: UUID?,
+        draftParties: [PartyReference],
+        draftName: String? = nil
+    ) -> [InterestConflict] {
+        InterestConflictEngine.detectForDraft(
+            projectID: projectID,
+            draftParties: draftParties,
+            draftName: draftName,
+            in: data
+        )
+    }
+
+    private func ensureConflictCache(includeArchived: Bool) {
+        guard conflictCacheRevision != dataRevision
+            || conflictCacheIncludeArchived != includeArchived else { return }
+
+        let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
+        var byPerson: [UUID: [InterestConflict]] = [:]
+        for conflict in conflicts {
+            byPerson[conflict.ourPersonID, default: []].append(conflict)
+            if conflict.opposingPersonID != conflict.ourPersonID {
+                byPerson[conflict.opposingPersonID, default: []].append(conflict)
+            }
+        }
+        conflictCacheAll = conflicts
+        conflictCacheByPersonID = byPerson
+        conflictCacheIncludeArchived = includeArchived
+        conflictCacheRevision = dataRevision
+    }
+
     /// 视图统一入口：项目的当事人展示文本（人员库解析）。
     func partyDisplayText(for project: Project) -> String? {
         project.partyDisplayText(personNames: personNameMap)
@@ -1471,6 +1533,10 @@ final class AppStore {
             data.projects[index].parties.removeAll { $0.personId == id }
         }
         data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
+        if selectedPersonID == id { selectedPersonID = nil }
+        if case .some(.person(let focusedID)) = relationFocus, focusedID == id {
+            relationFocus = nil
+        }
         save()
     }
 

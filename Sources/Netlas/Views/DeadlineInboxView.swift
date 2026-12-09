@@ -18,7 +18,7 @@ struct DeadlineInboxView: View {
             case .all: return "全部"
             case .overdue: return "已逾期"
             case .alerts: return "跨案联动"
-            case .conflicts: return "排期撞车"
+            case .conflicts: return "冲突预警"
             case .upcoming7: return "7日内死线"
             case .waiting: return "等待外部"
             }
@@ -36,6 +36,7 @@ struct DeadlineInboxView: View {
     private struct InboxSnapshot {
         let alerts: [TriggeredAlert]
         let conflicts: [ScheduleConflict]
+        let interestConflicts: [InterestConflict]
         let overdue: [Node]
         let reminders7: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)]
         let upcoming7: [Node]
@@ -65,6 +66,7 @@ struct DeadlineInboxView: View {
         }
         let alerts = snapshot.alerts
         let conflicts = snapshot.conflicts
+        let interestConflicts = snapshot.interestConflicts
         let overdue = snapshot.overdue
         let reminders7 = snapshot.reminders7
         let upcoming7 = snapshot.upcoming7
@@ -74,6 +76,7 @@ struct DeadlineInboxView: View {
 
         let allEmpty = alerts.isEmpty
             && conflicts.isEmpty
+            && interestConflicts.isEmpty
             && overdue.isEmpty
             && reminders7.isEmpty
             && upcoming7.isEmpty
@@ -103,7 +106,8 @@ struct DeadlineInboxView: View {
                         alertsCount: alerts.count,
                         upcoming7Count: upcoming7.count,
                         waitingCount: waiting.count,
-                        conflictsCount: conflicts.count
+                        conflictsCount: conflicts.count,
+                        interestConflictsCount: interestConflicts.count
                     )
 
                     if activeFilter != .all {
@@ -125,13 +129,16 @@ struct DeadlineInboxView: View {
                         let showAlerts = !alerts.isEmpty && (activeFilter == .all || activeFilter == .alerts)
                         let showConflicts = !conflicts.isEmpty
                             && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
+                        let showInterestConflicts = !interestConflicts.isEmpty
+                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
                         let showOverdue = !overdue.isEmpty && (activeFilter == .all || activeFilter == .overdue)
                         let showReminders = !reminders7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming7 = !upcoming7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming30 = !upcoming30.isEmpty && activeFilter == .all
                         let showWaiting = !waiting.isEmpty && (activeFilter == .all || activeFilter == .waiting)
 
-                        if !showAlerts && !showConflicts && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
+                        if !showAlerts && !showConflicts && !showInterestConflicts && !showOverdue
+                            && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
                             filteredEmptyCard
                         } else {
                             if showAlerts {
@@ -139,6 +146,9 @@ struct DeadlineInboxView: View {
                             }
                             if showConflicts {
                                 conflictsSection(conflicts)
+                            }
+                            if showInterestConflicts {
+                                interestConflictsSection(interestConflicts)
                             }
                             if showOverdue {
                                 overdueSection(overdue, now: now)
@@ -209,6 +219,11 @@ struct DeadlineInboxView: View {
             return store.node(with: conflict.nodeAID)?.projectID == focusedID
                 || store.node(with: conflict.nodeBID)?.projectID == focusedID
         }
+        let interestConflicts = store.interestConflicts(includeArchived: true).filter { conflict in
+            guard let focusedID else { return true }
+            return conflict.ourProjectID == focusedID
+                || conflict.opposingProjectID == focusedID
+        }
         let urgentCount: Int = {
             guard let focusedID else { return store.urgentBadgeCount(now: now) }
             let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter { $0.node.projectID == focusedID }.count
@@ -218,6 +233,7 @@ struct DeadlineInboxView: View {
         return InboxSnapshot(
             alerts: alerts,
             conflicts: conflicts,
+            interestConflicts: interestConflicts,
             overdue: overdue,
             reminders7: reminders7,
             upcoming7: upcoming7,
@@ -315,7 +331,8 @@ struct DeadlineInboxView: View {
         alertsCount: Int,
         upcoming7Count: Int,
         waitingCount: Int,
-        conflictsCount: Int
+        conflictsCount: Int,
+        interestConflictsCount: Int
     ) -> some View {
         HStack(spacing: 12) {
             kpiCard(
@@ -341,10 +358,10 @@ struct DeadlineInboxView: View {
             )
             kpiCard(
                 filter: .conflicts,
-                title: "排期撞车",
-                count: conflictsCount,
-                systemImage: "calendar.badge.exclamationmark",
-                accent: conflictsCount > 0 ? .red : .secondary
+                title: "冲突预警",
+                count: conflictsCount + interestConflictsCount,
+                systemImage: "exclamationmark.triangle.fill",
+                accent: conflictsCount + interestConflictsCount > 0 ? .red : .secondary
             )
             kpiCard(
                 filter: .waiting,
@@ -722,6 +739,133 @@ struct DeadlineInboxView: View {
             }
             .buttonStyle(.plain)
             .help("在 Inspector 中查看「\(node.title)」")
+        }
+    }
+
+    // MARK: - Section 1.6: 利害冲突预警
+
+    private func interestConflictsSection(_ conflicts: [InterestConflict]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(
+                "利害冲突预警",
+                count: conflicts.count,
+                systemImage: "exclamationmark.shield.fill",
+                tint: .red
+            )
+
+            VStack(spacing: 10) {
+                ForEach(conflicts) { conflict in
+                    interestConflictCard(conflict)
+                }
+            }
+        }
+    }
+
+    private func interestConflictCard(_ conflict: InterestConflict) -> some View {
+        let tint: Color = conflict.kind == .direct ? .red : .orange
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+
+                Text(conflict.kind.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(tint.opacity(0.14), in: Capsule())
+
+                if conflict.involvesArchivedProject {
+                    Text("含归档案")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.secondary.opacity(0.11), in: Capsule())
+                }
+
+                Spacer(minLength: 8)
+
+                Button("查看人员") {
+                    store.openPerson(conflict.ourPersonID)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("关系图谱") {
+                    store.focusPersonInRelationGraph(conflict.ourPersonID)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(tint)
+                .controlSize(.small)
+            }
+
+            Text(conflict.summary)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                interestConflictProjectPill(conflict.ourProjectID)
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                interestConflictProjectPill(conflict.opposingProjectID)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardSurfaceColor)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(tint)
+                .frame(width: 4)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(tint.opacity(0.30), lineWidth: 1)
+        }
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
+    }
+
+    @ViewBuilder
+    private func interestConflictProjectPill(_ projectID: UUID) -> some View {
+        if let project = store.project(with: projectID) {
+            Button {
+                store.focusedProjectID = project.id
+                store.selectedProjectID = project.id
+                store.requestedView = .list
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(project.displayColor)
+                        .frame(width: 7, height: 7)
+                    Text(project.name)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if project.isArchived {
+                        Text("已归档")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("打开「\(project.name)」")
         }
     }
 

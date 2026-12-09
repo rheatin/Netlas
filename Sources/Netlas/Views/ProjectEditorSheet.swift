@@ -83,6 +83,21 @@ struct ProjectEditorSheet: View {
         DocumentStoreService.resolveFolder(path: folderPath, bookmarkData: folderBookmarkData)
     }
 
+    private var resolvedDraftPartiesForCheck: [PartyReference] {
+        partyDrafts.compactMap { draft in
+            guard !draft.isNew, let personID = draft.personId else { return nil }
+            return PartyReference(personId: personID, role: draft.role, side: draft.side)
+        }
+    }
+
+    private var liveConflicts: [InterestConflict] {
+        store.interestConflictsForDraft(
+            projectID: project?.id,
+            draftParties: resolvedDraftPartiesForCheck,
+            draftName: name
+        )
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -146,6 +161,39 @@ struct ProjectEditorSheet: View {
                         }
                     } label: {
                         Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
+                    }
+                    if !liveConflicts.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label(
+                                "检测到 \(liveConflicts.count) 项利害冲突",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.red)
+
+                            ForEach(Array(liveConflicts.prefix(3))) { conflict in
+                                Text(conflict.summary)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            if liveConflicts.count > 3 {
+                                Text("另有 \(liveConflicts.count - 3) 项冲突，保存前请复核")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            Color.red.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
+                        }
                     }
                     TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
                 }

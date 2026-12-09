@@ -3,6 +3,7 @@ import SwiftUI
 private enum RelationPerspective: String, CaseIterable, Identifiable, Hashable {
     case node
     case project
+    case person
 
     var id: String { rawValue }
 
@@ -10,6 +11,7 @@ private enum RelationPerspective: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .node: return "节点"
         case .project: return "案件"
+        case .person: return "人员"
         }
     }
 }
@@ -48,6 +50,7 @@ struct RelationGraphView: View {
     @State private var layoutMode: RelationLayoutMode = .flow
     @State private var includeArchived = true
     @State private var includeAllCasesInProjectMode = false
+    @State private var includePartyLinks = true
     @State private var allowedLinkKinds = Set(LinkKind.allCases)
     @State private var zoom: CGFloat = 1
     @State private var pinchBaseZoom: CGFloat?
@@ -67,6 +70,7 @@ struct RelationGraphView: View {
         let includeArchived: Bool
         let allowedLinkKinds: Set<LinkKind>
         let includeAllCasesInProjectMode: Bool
+        let includePartyLinks: Bool
     }
 
     private struct ColumnHeader: Identifiable {
@@ -149,8 +153,24 @@ struct RelationGraphView: View {
         }
     }
 
+    private var isPersonMode: Bool {
+        switch effectiveFocus {
+        case .some(.person):
+            return true
+        default:
+            return false
+        }
+    }
+
     private var perspective: RelationPerspective {
-        isCaseMode ? .project : .node
+        switch effectiveFocus {
+        case .some(.project):
+            return .project
+        case .some(.person):
+            return .person
+        default:
+            return .node
+        }
     }
 
     private var perspectiveBinding: Binding<RelationPerspective> {
@@ -166,6 +186,13 @@ struct RelationGraphView: View {
                         if let nodeID = representativeNodeID(in: projectID) {
                             store.focusInRelationGraph(.node(nodeID))
                         }
+                    case .some(.person(let personID)):
+                        if let projectID = store.participations(forPerson: personID).first?.project.id,
+                           let nodeID = representativeNodeID(in: projectID) {
+                            store.focusInRelationGraph(.node(nodeID))
+                        } else if let focus = defaultFocus {
+                            store.relationFocus = focus
+                        }
                     case .none:
                         if let focus = defaultFocus {
                             store.relationFocus = focus
@@ -179,14 +206,74 @@ struct RelationGraphView: View {
                         }
                     case .some(.project):
                         break
+                    case .some(.person(let personID)):
+                        if let projectID = store.participations(forPerson: personID).first?.project.id {
+                            store.focusInRelationGraph(.project(projectID))
+                        } else if let projectID = store.data.projects.first?.id {
+                            store.relationFocus = .project(projectID)
+                        }
                     case .none:
                         if let projectID = store.data.projects.first?.id {
                             store.relationFocus = .project(projectID)
                         }
                     }
+                case .person:
+                    switch effectiveFocus {
+                    case .some(.person):
+                        break
+                    case .some(.node(let nodeID)):
+                        let projectID = store.node(with: nodeID)?.projectID
+                        if let focus = defaultPersonFocus(preferringProject: projectID) {
+                            store.focusInRelationGraph(focus)
+                        }
+                    case .some(.project(let projectID)):
+                        if let focus = defaultPersonFocus(preferringProject: projectID) {
+                            store.focusInRelationGraph(focus)
+                        }
+                    case .none:
+                        if let focus = defaultPersonFocus() {
+                            store.focusInRelationGraph(focus)
+                        }
+                    }
                 }
             }
         )
+    }
+
+    private func defaultPersonFocus(preferringProject projectID: UUID? = nil) -> RelationFocus? {
+        guard !store.data.persons.isEmpty else { return nil }
+        if let selectedPersonID = store.selectedPersonID,
+           store.person(id: selectedPersonID) != nil {
+            return .person(selectedPersonID)
+        }
+
+        func conflictCount(for personID: UUID) -> Int {
+            store.interestConflicts(involvingPerson: personID).count
+        }
+
+        let candidates: [Person]
+        if let projectID {
+            let inProject = store.data.persons.filter { person in
+                store.participations(forPerson: person.id).contains { $0.project.id == projectID }
+            }
+            candidates = inProject.isEmpty ? store.data.persons : inProject
+        } else {
+            candidates = store.data.persons
+        }
+
+        let list = candidates.isEmpty ? store.data.persons : candidates
+        guard let first = list.sorted(by: { lhs, rhs in
+            let lhsConflicts = conflictCount(for: lhs.id)
+            let rhsConflicts = conflictCount(for: rhs.id)
+            if lhsConflicts != rhsConflicts { return lhsConflicts > rhsConflicts }
+            let lhsCases = store.caseCount(forPerson: lhs.id)
+            let rhsCases = store.caseCount(forPerson: rhs.id)
+            if lhsCases != rhsCases { return lhsCases > rhsCases }
+            if lhs.name != rhs.name { return lhs.name < rhs.name }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }).first else { return nil }
+
+        return .person(first.id)
     }
 
     private func representativeNodeID(in projectID: UUID) -> UUID? {
@@ -214,6 +301,7 @@ struct RelationGraphView: View {
         hasher.combine(includeArchived)
         hasher.combine(isCaseMode)
         hasher.combine(includeAllCasesInProjectMode)
+        hasher.combine(includePartyLinks)
         for kind in allowedLinkKinds.sorted(by: { $0.rawValue < $1.rawValue }) {
             hasher.combine(kind.rawValue)
         }
@@ -230,7 +318,8 @@ struct RelationGraphView: View {
                     maxHops: nil,
                     includeArchived: includeArchived,
                     allowedLinkKinds: allowedLinkKinds,
-                    includeAllCasesInProjectMode: isCaseMode && includeAllCasesInProjectMode
+                    includeAllCasesInProjectMode: isCaseMode && includeAllCasesInProjectMode,
+                    includePartyLinks: includePartyLinks
                 ),
                 data: store.data
             )
@@ -258,7 +347,8 @@ struct RelationGraphView: View {
             layoutMode: layoutMode,
             includeArchived: includeArchived,
             allowedLinkKinds: allowedLinkKinds,
-            includeAllCasesInProjectMode: includeAllCasesInProjectMode
+            includeAllCasesInProjectMode: includeAllCasesInProjectMode,
+            includePartyLinks: includePartyLinks
         )
     }
 
@@ -285,6 +375,9 @@ struct RelationGraphView: View {
             }
             layoutPicker
             archiveToggle
+            if isCaseMode {
+                partyLinksToggle
+            }
             linkKindMenu
             Spacer(minLength: 8)
             if showSummary {
@@ -303,7 +396,7 @@ struct RelationGraphView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .controlSize(.small)
-        .frame(width: 112)
+        .frame(width: 168)
         .fixedSize()
     }
 
@@ -359,6 +452,35 @@ struct RelationGraphView: View {
         .buttonStyle(.plain)
         .fixedSize()
         .help(includeArchived ? "当前会穿透显示历史归档关联项" : "当前隐藏历史归档关联项")
+    }
+
+    private var partyLinksToggle: some View {
+        Button {
+            includePartyLinks.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.2.fill")
+                    .foregroundStyle(includePartyLinks ? Color.teal : Color.secondary)
+                Text("含当事人关联")
+                    .foregroundStyle(includePartyLinks ? Color.primary : Color.secondary)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                includePartyLinks ? Color.teal.opacity(0.12) : Color.clear,
+                in: Capsule()
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    Color.teal.opacity(includePartyLinks ? 0.22 : 0.12),
+                    lineWidth: 1
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(includePartyLinks ? "当前显示共享当事人与 1 跳人员关系合成的跨案连线" : "当前隐藏共享当事人与人员关系合成连线")
     }
 
     private var linkKindMenu: some View {
@@ -604,6 +726,7 @@ struct RelationGraphView: View {
                     RelationCardView(
                         placed: placed,
                         isCaseMode: isCaseMode,
+                        isPersonMode: isPersonMode,
                         isHighlighted: highlightedItemID == placed.item.id,
                         lod: lod,
                         projectNoun: store.vocabulary.projectNoun,
@@ -611,7 +734,8 @@ struct RelationGraphView: View {
                         onSelect: { select(placed.item) },
                         onRecenter: { recenter(placed.item) },
                         onShowNode: { showNode(placed.item) },
-                        onSwitchCase: { switchToCase(placed.item) }
+                        onSwitchCase: { switchToCase(placed.item) },
+                        onOpenPerson: { store.openPerson(placed.item.id) }
                     )
                     .position(x: placed.rect.midX, y: placed.rect.midY)
                 }
@@ -956,6 +1080,9 @@ struct RelationGraphView: View {
     }
 
     private func edgeStyle(for edge: RelationEdge) -> (color: Color, stroke: StrokeStyle) {
+        if edge.isConflictHighlight {
+            return (.red, StrokeStyle(lineWidth: 2.6, lineCap: .round, dash: [4, 3]))
+        }
         switch edge.kind {
         case .dependency:
             return (
@@ -1063,7 +1190,11 @@ struct RelationGraphView: View {
                 Rectangle()
                     .fill(Color.secondary.opacity(0.18))
                     .frame(height: 1)
-                Text("跨\(store.vocabulary.projectNoun)共用证据 · 冲突 · 参考")
+                Text(
+                    isPersonMode
+                        ? "当事人参与 · 人员关系 · 利害冲突"
+                        : "跨\(store.vocabulary.projectNoun)共用证据 · 冲突 · 参考"
+                )
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -1145,7 +1276,9 @@ struct RelationGraphView: View {
     }
 
     private func shouldShowPill(for edge: RelationEdge) -> Bool {
-        !edge.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || edge.linkCount > 1
+        !edge.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !edge.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || edge.linkCount > 1
     }
 
     private func pillText(for edge: RelationEdge) -> String {
@@ -1156,10 +1289,17 @@ struct RelationGraphView: View {
         if !note.isEmpty {
             return note
         }
+        let label = edge.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty {
+            return label
+        }
         return "\(edge.linkCount) 处交集"
     }
 
     private func pillAccent(for edge: RelationEdge) -> Color {
+        if edge.isConflictHighlight {
+            return .red
+        }
         switch edge.kind {
         case .dependency:
             return .secondary
@@ -1178,13 +1318,19 @@ struct RelationGraphView: View {
 
     private func select(_ item: RelationItem) {
         highlightedItemID = item.id
-        if !isCaseMode {
+        if !isCaseMode && !isPersonMode {
             store.selectedNodeID = item.id
         }
     }
 
     private func recenter(_ item: RelationItem) {
-        if isCaseMode {
+        if isPersonMode {
+            if item.isPerson {
+                store.focusInRelationGraph(.person(item.id))
+            } else {
+                store.focusInRelationGraph(.project(item.id))
+            }
+        } else if isCaseMode {
             store.focusInRelationGraph(.project(item.id))
         } else {
             store.focusInRelationGraph(.node(item.id))
@@ -1192,12 +1338,20 @@ struct RelationGraphView: View {
     }
 
     private func showNode(_ item: RelationItem) {
-        guard !isCaseMode else { return }
+        guard !isCaseMode, !isPersonMode else { return }
         store.selectedNodeID = item.id
     }
 
     private func switchToCase(_ item: RelationItem) {
-        if isCaseMode {
+        if isPersonMode {
+            if item.isPerson {
+                if let projectID = store.participations(forPerson: item.id).first?.project.id {
+                    store.focusInRelationGraph(.project(projectID))
+                }
+            } else {
+                store.focusInRelationGraph(.project(item.id))
+            }
+        } else if isCaseMode {
             store.focusInRelationGraph(.project(item.id))
         } else if let node = store.node(with: item.id) {
             store.focusInRelationGraph(.project(node.projectID))
@@ -1210,7 +1364,7 @@ struct RelationGraphView: View {
         ContentUnavailableView {
             Label("没有可显示的关系", systemImage: "network")
         } description: {
-            Text("选择一个节点或\(store.vocabulary.projectNoun)，或调整关系类型与归档筛选。")
+            Text("选择一个节点、\(store.vocabulary.projectNoun)或人员，或调整关系类型与归档筛选。")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WarmCanvasBackground())
@@ -1221,7 +1375,11 @@ struct RelationGraphView: View {
             Label("当前焦点暂无更多关联", systemImage: "circle.dashed")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
-            Text("可尝试打开穿透归档、切换\(store.vocabulary.projectNoun)视角或全盘\(store.vocabulary.projectNoun)范围。")
+            Text(
+                isPersonMode
+                    ? "可尝试打开穿透归档或切换人员/\(store.vocabulary.projectNoun)视角。"
+                    : "可尝试打开穿透归档、切换\(store.vocabulary.projectNoun)视角或全盘\(store.vocabulary.projectNoun)范围。"
+            )
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }
@@ -1244,6 +1402,7 @@ struct RelationGraphView: View {
 private struct RelationCardView: View {
     let placed: PlacedRelationItem
     let isCaseMode: Bool
+    let isPersonMode: Bool
     let isHighlighted: Bool
     let lod: RelationLOD
     let projectNoun: String
@@ -1252,6 +1411,7 @@ private struct RelationCardView: View {
     let onRecenter: () -> Void
     let onShowNode: () -> Void
     let onSwitchCase: () -> Void
+    let onOpenPerson: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
@@ -1289,7 +1449,11 @@ private struct RelationCardView: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture(count: 2) {
-            onRecenter()
+            if isPersonMode && item.isPerson {
+                onOpenPerson()
+            } else {
+                onRecenter()
+            }
         }
         .onTapGesture {
             onSelect()
@@ -1304,11 +1468,19 @@ private struct RelationCardView: View {
                 Label("设为图谱中心", systemImage: "scope")
             }
 
-            if !isCaseMode {
+            if !isCaseMode && !isPersonMode {
                 Button {
                     onShowNode()
                 } label: {
                     Label("查看节点详情", systemImage: "sidebar.right")
+                }
+            }
+
+            if isPersonMode && item.isPerson {
+                Button {
+                    onOpenPerson()
+                } label: {
+                    Label("在人员库查看", systemImage: "person.crop.circle")
                 }
             }
 
@@ -1372,7 +1544,12 @@ private struct RelationCardView: View {
                     .truncationMode(.tail)
 
                 HStack(spacing: 4) {
-                    if let kind = primaryLinkKind {
+                    if item.isPerson {
+                        compactPersonBadge
+                        if item.conflictCount > 0 {
+                            conflictBadge
+                        }
+                    } else if let kind = primaryLinkKind {
                         compactKindBadge(kind)
                     }
                     Spacer(minLength: 0)
@@ -1397,6 +1574,15 @@ private struct RelationCardView: View {
 
                 Spacer(minLength: 0)
 
+                if item.isPerson {
+                    indicator(
+                        systemImage: item.personKind == .natural ? "person.fill" : "building.2.fill",
+                        color: accent
+                    )
+                    if item.conflictCount > 0 {
+                        indicator(systemImage: "exclamationmark.triangle.fill", color: .red)
+                    }
+                }
                 if item.isArchived {
                     indicator(systemImage: "archivebox.fill", color: archivedTint)
                 }
@@ -1441,7 +1627,13 @@ private struct RelationCardView: View {
             }
 
             HStack(spacing: 5) {
-                if isCaseMode {
+                if item.isPerson {
+                    personKindBadge
+                    personCaseBadge
+                    if item.conflictCount > 0 {
+                        conflictBadge
+                    }
+                } else if isCaseMode {
                     nodeCountBadge
                 } else if let status = item.status {
                     statusBadge(status)
@@ -1468,11 +1660,21 @@ private struct RelationCardView: View {
 
     private var headerRow: some View {
         HStack(spacing: 5) {
-            Circle()
-                .fill(accent)
-                .frame(width: 6, height: 6)
+            if item.isPerson {
+                Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+            } else {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 6, height: 6)
+            }
 
-            Text(isCaseMode ? (item.caseNumber ?? item.caseName) : item.caseName)
+            Text(
+                item.isPerson
+                    ? (item.personKind?.label ?? "人员")
+                    : (isCaseMode ? (item.caseNumber ?? item.caseName) : item.caseName)
+            )
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -1480,12 +1682,72 @@ private struct RelationCardView: View {
 
             Spacer(minLength: 3)
 
-            if !item.isArchived {
+            if item.isPerson {
+                Text("\(item.nodeCount) 案")
+                    .font(.system(size: 9, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            } else if !item.isArchived {
                 Text(item.yearLabel)
                     .font(.system(size: 9, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
             }
+        }
+    }
+
+    private var personKindBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
+                .font(.system(size: 8.5))
+            Text(item.personKind?.label ?? "人员")
+                .font(.system(size: 9.5, weight: .semibold))
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(accent.opacity(0.12), in: Capsule())
+    }
+
+    private var compactPersonBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
+                .font(.system(size: 8.5))
+            Text(item.personKind?.label ?? "人员")
+                .font(.system(size: 9.5, weight: .medium))
+        }
+        .foregroundStyle(accent)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(accent.opacity(0.10), in: Capsule())
+    }
+
+    private var personCaseBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "briefcase.fill")
+                .font(.system(size: 8.5))
+            Text("\(item.nodeCount) 案")
+                .font(.system(size: 9.5, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(Color.secondary.opacity(0.10), in: Capsule())
+    }
+
+    private var conflictBadge: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 8.5))
+            Text("冲突 \(item.conflictCount)")
+                .font(.system(size: 9.5, weight: .bold))
+        }
+        .foregroundStyle(.red)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(Color.red.opacity(0.13), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.red.opacity(0.24), lineWidth: 0.75)
         }
     }
 

@@ -35,6 +35,12 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .navigationTitle("人员库")
+        .onAppear {
+            if store.selectedPersonID == nil, let first = filteredPersons.first {
+                store.selectedPersonID = first.id
+            }
+        }
         .onChange(of: store.selectedPersonID, initial: true) { _, _ in loadEditor() }
     }
 
@@ -83,6 +89,7 @@ struct PersonLibraryView: View {
 
     private func personRow(_ person: Person) -> some View {
         let isSelected = store.selectedPersonID == person.id
+        let conflictCount = store.interestConflicts(involvingPerson: person.id).count
         return HStack(spacing: 9) {
             Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
                 .font(.system(size: 13, weight: .semibold))
@@ -104,6 +111,15 @@ struct PersonLibraryView: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
+            if conflictCount > 0 {
+                Text("冲突")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.red, in: Capsule())
+                    .help("涉及 \(conflictCount) 项利害冲突")
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
@@ -124,7 +140,9 @@ struct PersonLibraryView: View {
         if let person = selectedPerson {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    personHeader(person)
                     infoSection(person)
+                    conflictsSection(person)
                     casesSection(person)
                     relationsSection(person)
                     dangerSection(person)
@@ -149,6 +167,103 @@ struct PersonLibraryView: View {
         Text(title)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
+    }
+
+    private func personHeader(_ person: Person) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(person.name)
+                    .font(.system(size: 18, weight: .bold))
+                Text(person.kind.label)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.focusPersonInRelationGraph(person.id)
+            } label: {
+                Label("在关系图谱查看", systemImage: "network")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.bottom, 2)
+    }
+
+    @ViewBuilder
+    private func conflictsSection(_ person: Person) -> some View {
+        let conflicts = store.interestConflicts(involvingPerson: person.id)
+        if !conflicts.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle("利害冲突预警（\(conflicts.count)）")
+                VStack(spacing: 8) {
+                    ForEach(conflicts) { conflict in
+                        conflictRow(conflict, person: person)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.red.opacity(0.07),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
+            }
+        }
+    }
+
+    private func conflictRow(_ conflict: InterestConflict, person: Person) -> some View {
+        let isOurs = conflict.ourPersonID == person.id
+        let otherProjectID = isOurs ? conflict.opposingProjectID : conflict.ourProjectID
+        let otherProject = store.project(with: otherProjectID)
+        let tint: Color = conflict.kind == .direct ? .red : .orange
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(conflict.kind.label)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(tint.opacity(0.13), in: Capsule())
+
+                if conflict.involvesArchivedProject {
+                    Text("含归档案")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 6)
+
+                if let otherProject {
+                    Button {
+                        store.focusedProjectID = otherProject.id
+                        store.selectedProjectID = otherProject.id
+                        store.requestedView = .list
+                    } label: {
+                        Text("跳转「\(otherProject.name)」")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.link)
+                    .lineLimit(1)
+                    .help("跳转到冲突案件「\(otherProject.name)」")
+                }
+            }
+
+            Text(conflict.summary)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func infoSection(_ person: Person) -> some View {

@@ -2039,6 +2039,377 @@ let latestReload = try! debounceFileStore.load()!
 check("30.3 save() 取消待写防抖且不回退更新的状态",
       latestReload.nodes.first { $0.id == debounceNodeID }?.title == "同步新快照")
 
+// 31. v0.4.0：利害冲突引擎 + 统一人员/跨案关系图谱
+let m3ConflictPersonID = UUID()
+let m3OtherPersonID = UUID()
+let m3ThirdPersonID = UUID()
+let m3DirectProjectA = UUID()
+let m3DirectProjectB = UUID()
+let m3ThirdPartyProject = UUID()
+let m3SameSideProject = UUID()
+let m3UnrelatedProject = UUID()
+let m3DirectData = AppData(
+    schemaVersion: AppData.currentSchemaVersion,
+    projects: [
+        Project(
+            id: m3DirectProjectA,
+            name: "直接冲突案A",
+            color: .blue,
+            parties: [PartyReference(
+                personId: m3ConflictPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+        Project(
+            id: m3DirectProjectB,
+            name: "直接冲突案B",
+            color: .purple,
+            parties: [PartyReference(
+                personId: m3ConflictPersonID,
+                role: .defendant,
+                side: .opposing
+            )]
+        ),
+        Project(
+            id: m3ThirdPartyProject,
+            name: "第三人案",
+            color: .green,
+            parties: [PartyReference(
+                personId: m3ConflictPersonID,
+                role: .thirdParty,
+                side: .other
+            )]
+        ),
+        Project(
+            id: m3SameSideProject,
+            name: "同侧案",
+            color: .teal,
+            parties: [PartyReference(
+                personId: m3ConflictPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+        Project(
+            id: m3UnrelatedProject,
+            name: "无关案",
+            color: .orange,
+            parties: [
+                PartyReference(personId: m3OtherPersonID, role: .plaintiff, side: .ours),
+                PartyReference(personId: m3ThirdPersonID, role: .defendant, side: .opposing),
+            ]
+        ),
+    ],
+    nodes: [],
+    persons: [
+        Person(id: m3ConflictPersonID, name: "冲突当事人"),
+        Person(id: m3OtherPersonID, name: "无关人员"),
+        Person(id: m3ThirdPersonID, name: "另一人员"),
+    ]
+)
+let m3DirectConflicts = InterestConflictEngine.detect(in: m3DirectData)
+check("31.1a 同一人分居两案我方/对方时检出直接利害冲突",
+      m3DirectConflicts.count == 2
+      && m3DirectConflicts.allSatisfy {
+          $0.kind == .direct && $0.opposingProjectID == m3DirectProjectB
+      }
+      && Set(m3DirectConflicts.map(\.ourProjectID)) == Set([m3DirectProjectA, m3SameSideProject])
+      && m3DirectConflicts.contains { $0.summary.contains("直接冲突案A") }
+      && m3DirectConflicts.contains { $0.summary.contains("直接冲突案B") })
+check("31.1b 第三人/同侧/无关人员不产生利害冲突误报",
+      m3DirectConflicts.allSatisfy {
+          $0.ourPersonID == m3ConflictPersonID
+              && $0.opposingPersonID == m3ConflictPersonID
+      })
+let m3DirectPersonGraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .person(m3ConflictPersonID),
+        maxHops: 1,
+        includeArchived: true
+    ),
+    data: m3DirectData,
+    now: anchorNow
+)
+check("31.1c 人员卡片冲突计数按冲突条数统计，直接冲突不重复计数",
+      m3DirectPersonGraph.items.first { $0.id == m3ConflictPersonID }?.conflictCount == 2
+      && m3DirectPersonGraph.items.first { $0.id == m3ConflictPersonID }?.nodeCount == 4)
+
+let m3RelatedOurPersonID = UUID()
+let m3RelatedOppPersonID = UUID()
+let m3RelatedProjectA = UUID()
+let m3RelatedProjectB = UUID()
+var m3RelatedData = AppData(
+    schemaVersion: AppData.currentSchemaVersion,
+    projects: [
+        Project(
+            id: m3RelatedProjectA,
+            name: "关联方我方案",
+            color: .blue,
+            parties: [PartyReference(
+                personId: m3RelatedOurPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+        Project(
+            id: m3RelatedProjectB,
+            name: "关联方对方案",
+            color: .pink,
+            parties: [PartyReference(
+                personId: m3RelatedOppPersonID,
+                role: .defendant,
+                side: .opposing
+            )]
+        ),
+    ],
+    nodes: [],
+    persons: [
+        Person(id: m3RelatedOurPersonID, name: "关联我方人员"),
+        Person(id: m3RelatedOppPersonID, name: "关联对方人员"),
+    ],
+    personRelations: [
+        PersonRelation(
+            fromId: m3RelatedOurPersonID,
+            toId: m3RelatedOppPersonID,
+            type: .legalRepresentative
+        ),
+    ]
+)
+let m3RelatedConflicts = InterestConflictEngine.detect(in: m3RelatedData)
+check("31.2a 1 跳人员关系串联我方与对方时检出关联方冲突",
+      m3RelatedConflicts.count == 1
+      && m3RelatedConflicts[0].kind == .relatedParty
+      && m3RelatedConflicts[0].relationType == .legalRepresentative
+      && m3RelatedConflicts[0].summary.contains("法定代表人"))
+m3RelatedData.personRelations = []
+check("31.2b 移除人员关系后关联方冲突消失",
+      InterestConflictEngine.detect(in: m3RelatedData).isEmpty)
+
+let m3HistoryPersonID = UUID()
+let m3ActiveHistoryProject = UUID()
+let m3ArchivedHistoryProject = UUID()
+let m3HistoryData = AppData(
+    schemaVersion: AppData.currentSchemaVersion,
+    projects: [
+        Project(
+            id: m3ActiveHistoryProject,
+            name: "当前我方案",
+            color: .blue,
+            parties: [PartyReference(
+                personId: m3HistoryPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+        Project(
+            id: m3ArchivedHistoryProject,
+            name: "历史归档对方案",
+            color: .orange,
+            parties: [PartyReference(
+                personId: m3HistoryPersonID,
+                role: .defendant,
+                side: .opposing
+            )],
+            isArchived: true
+        ),
+    ],
+    nodes: [],
+    persons: [Person(id: m3HistoryPersonID, name: "历史当事人")]
+)
+check("31.3a includeArchived=false 排除仅涉及归档案的历史冲突",
+      InterestConflictEngine.detect(in: m3HistoryData, includeArchived: false).isEmpty)
+let m3AllHistoryConflicts = InterestConflictEngine.detect(
+    in: m3HistoryData,
+    includeArchived: true
+)
+check("31.3b includeArchived=true 捕获历史归档冲突并标记包含归档案",
+      m3AllHistoryConflicts.count == 1
+      && m3AllHistoryConflicts[0].kind == .direct
+      && m3AllHistoryConflicts[0].ourProjectID == m3ActiveHistoryProject
+      && m3AllHistoryConflicts[0].opposingProjectID == m3ArchivedHistoryProject
+      && m3AllHistoryConflicts[0].involvesArchivedProject)
+
+let m3DraftStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("m3-draft-conflicts.json")),
+    initialDataOverride: m3HistoryData
+)
+let m3DraftParties = [PartyReference(
+    personId: m3HistoryPersonID,
+    role: .plaintiff,
+    side: .ours
+)]
+let m3DraftConflicts = m3DraftStore.interestConflictsForDraft(
+    projectID: nil,
+    draftParties: m3DraftParties
+)
+check("31.3c 保存前草稿预检即检出与归档案件的冲突",
+      m3DraftConflicts.count == 1
+      && m3DraftConflicts[0].kind == .direct
+      && m3DraftConflicts[0].opposingProjectID == m3ArchivedHistoryProject
+      && m3DraftConflicts[0].ourProjectID != m3ActiveHistoryProject
+      && m3DraftConflicts[0].involvesArchivedProject
+      && m3DraftConflicts[0].summary.contains("历史归档对方案"))
+let m3EditDraftConflicts = m3DraftStore.interestConflictsForDraft(
+    projectID: m3ActiveHistoryProject,
+    draftParties: m3DraftParties
+)
+check("31.3d 编辑已有案件草稿预检同样返回仅涉及该案的冲突",
+      m3EditDraftConflicts.count == 1
+      && m3EditDraftConflicts[0].ourProjectID == m3ActiveHistoryProject
+      && m3EditDraftConflicts[0].opposingProjectID == m3ArchivedHistoryProject)
+check("31.3e AppStore 冲突缓存区分 includeArchived",
+      m3DraftStore.interestConflicts(includeArchived: false).isEmpty
+      && m3DraftStore.interestConflicts(includeArchived: true).count == 1
+      && m3DraftStore.interestConflicts(involvingPerson: m3HistoryPersonID).count == 1)
+
+let m3PersonSeed = AppData.seed()
+let m3PersonGraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .person(AppData.wangJianguoPersonID),
+        maxHops: nil,
+        includeArchived: true
+    ),
+    data: m3PersonSeed,
+    now: anchorNow
+)
+let m3PersonCaseIDs = Set(
+    m3PersonGraph.items.filter { !$0.isPerson }.map(\.id)
+)
+let m3ExpectedHuashengCaseIDs: Set<UUID> = [
+    AppData.huashengProjectID,
+    AppData.dingtaiProjectID,
+    AppData.huashengArchive2024ProjectID,
+]
+check("31.4a 人员视角以王建国为中心，穿透到华盛建工集团与 3 件华盛案件",
+      m3PersonGraph.centerID == AppData.wangJianguoPersonID
+      && m3PersonGraph.items.contains { $0.id == AppData.wangJianguoPersonID && $0.isPerson && $0.hop == 0 }
+      && m3PersonGraph.items.contains { $0.id == AppData.huashengPersonID && $0.isPerson }
+      && m3PersonCaseIDs == m3ExpectedHuashengCaseIDs
+      && m3PersonGraph.edges.contains {
+          $0.sourceID == AppData.wangJianguoPersonID
+              && $0.targetID == AppData.huashengPersonID
+              && $0.label == PersonRelationType.legalRepresentative.outgoingLabel
+      })
+let m3PersonGraphWithoutArchive = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .person(AppData.wangJianguoPersonID),
+        maxHops: nil,
+        includeArchived: false
+    ),
+    data: m3PersonSeed,
+    now: anchorNow
+)
+check("31.4b 人员视角关闭归档穿透时隐藏 2024 归档案并报告隐藏数量",
+      !m3PersonGraphWithoutArchive.items.contains { $0.id == AppData.huashengArchive2024ProjectID }
+      && m3PersonGraphWithoutArchive.hiddenArchivedCount > 0
+      && m3PersonGraphWithoutArchive.items.contains { $0.id == AppData.huashengPersonID })
+
+let m3FocusStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("m3-person-focus.json")),
+    initialDataOverride: m3PersonSeed
+)
+m3FocusStore.selectedNodeID = nil
+m3FocusStore.focusPersonInRelationGraph(AppData.huashengPersonID)
+check("31.4c focusPersonInRelationGraph 设置人员焦点并请求关系图谱视图",
+      m3FocusStore.relationFocus == .person(AppData.huashengPersonID)
+      && m3FocusStore.requestedView == .relation
+      && m3FocusStore.selectedNodeID == nil)
+
+let m3PartyLinkPersonID = UUID()
+let m3PartyLinkRelatedPersonID = UUID()
+let m3PartyProjectA = UUID()
+let m3PartyProjectB = UUID()
+let m3PartyProjectC = UUID()
+let m3PartyLinkData = AppData(
+    schemaVersion: AppData.currentSchemaVersion,
+    projects: [
+        Project(
+            id: m3PartyProjectA,
+            name: "共享案A",
+            color: .blue,
+            parties: [PartyReference(
+                personId: m3PartyLinkPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+        Project(
+            id: m3PartyProjectB,
+            name: "共享案B",
+            color: .purple,
+            parties: [PartyReference(
+                personId: m3PartyLinkPersonID,
+                role: .defendant,
+                side: .opposing
+            )]
+        ),
+        Project(
+            id: m3PartyProjectC,
+            name: "关联案C",
+            color: .green,
+            parties: [PartyReference(
+                personId: m3PartyLinkRelatedPersonID,
+                role: .plaintiff,
+                side: .ours
+            )]
+        ),
+    ],
+    nodes: [],
+    persons: [
+        Person(id: m3PartyLinkPersonID, name: "共享当事人"),
+        Person(id: m3PartyLinkRelatedPersonID, name: "关联当事人"),
+    ],
+    personRelations: [
+        PersonRelation(
+            fromId: m3PartyLinkPersonID,
+            toId: m3PartyLinkRelatedPersonID,
+            type: .legalRepresentative
+        ),
+    ]
+)
+let m3PartyLinkGraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .project(m3PartyProjectA),
+        maxHops: nil,
+        includeArchived: true,
+        includePartyLinks: true
+    ),
+    data: m3PartyLinkData,
+    now: anchorNow
+)
+let m3SharedPartyEdge = m3PartyLinkGraph.edges.first {
+    ($0.sourceID == m3PartyProjectA && $0.targetID == m3PartyProjectB)
+        || ($0.sourceID == m3PartyProjectB && $0.targetID == m3PartyProjectA)
+}
+let m3RelatedPartyEdge = m3PartyLinkGraph.edges.first {
+    ($0.sourceID == m3PartyProjectA && $0.targetID == m3PartyProjectC)
+        || ($0.sourceID == m3PartyProjectC && $0.targetID == m3PartyProjectA)
+}
+check("31.5a 案件视角合成共享当事人跨案边并标记冲突",
+      m3PartyLinkGraph.items.contains { $0.id == m3PartyProjectB }
+      && m3SharedPartyEdge?.label.contains("共享当事人") == true
+      && m3SharedPartyEdge?.kind == .conflict
+      && m3SharedPartyEdge?.isConflictHighlight == true
+      && m3SharedPartyEdge?.isCrossProject == true)
+check("31.5b 案件视角合成 1 跳人员关系跨案边",
+      m3PartyLinkGraph.items.contains { $0.id == m3PartyProjectC }
+      && m3RelatedPartyEdge?.label.contains("法定代表人关联") == true)
+let m3PartyLinkGraphOff = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .project(m3PartyProjectA),
+        maxHops: nil,
+        includeArchived: true,
+        includePartyLinks: false
+    ),
+    data: m3PartyLinkData,
+    now: anchorNow
+)
+check("31.5c 关闭含当事人关联后不再合成共享当事人/人员关系跨案边",
+      !m3PartyLinkGraphOff.items.contains { $0.id == m3PartyProjectB }
+      && !m3PartyLinkGraphOff.items.contains { $0.id == m3PartyProjectC }
+      && m3PartyLinkGraphOff.edges.isEmpty)
+
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

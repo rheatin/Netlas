@@ -37,7 +37,7 @@ check("1. 空文件返回 nil", (try? fileStore.load()) == nil)
 
 // 2. 法律种子数据结构校验（4 案件、15 节点、连线、初始联动提醒、schemaVersion=2）
 let seed = AppData.seed()
-check("2.1 schemaVersion == 2", seed.schemaVersion == 2)
+check("2.1 schemaVersion == 3", seed.schemaVersion == 3)
 check("2.2 种子包含 4 个案件", seed.projects.count == 4)
 check("2.3 种子包含 15 个节点", seed.nodes.count == 15)
 check("2.4 种子包含跨案与案内部连线", seed.links.count == 11)
@@ -45,13 +45,14 @@ check("2.5 种子包含 1 条未处理的跨案初始提醒", seed.triggeredAler
 check("2.6 华盛案元数据完整",
       seed.projects.first { $0.id == AppData.huashengProjectID }?.caseNumber == "(2026)京0105民初12890号"
       && seed.projects.first { $0.id == AppData.huashengProjectID }?.court == "北京市朝阳区人民法院"
-      && seed.projects.first { $0.id == AppData.huashengProjectID }?.clientName == "华盛建工集团")
+      && seed.projects.first { $0.id == AppData.huashengProjectID }?.parties.first?.personId == AppData.huashengPersonID
+      && seed.persons.first { $0.id == AppData.huashengPersonID }?.name == "华盛建工集团")
 check("2.7 华盛案含两个条件分支子节点",
       seed.nodes.filter { $0.parentID == AppData.SeedIDs.huashengJudgment && $0.kind == .branch }.count == 2)
 check("2.8 2024 历史归档案件元数据完整",
       seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.name == "华盛2024诉前财产保全案"
       && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.caseNumber == "(2024)京0105财保1128号"
-      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.clientName == "华盛建工集团"
+      && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.parties.first?.personId == AppData.huashengPersonID
       && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.court == "北京市朝阳区人民法院"
       && seed.projects.first { $0.id == AppData.huashengArchive2024ProjectID }?.isArchived == true)
 
@@ -126,7 +127,7 @@ check("2.16 全盘案件模式关闭归档时仅含 3 个在办案件并报告 1
 // 3. 保存 → 重载完整往返（保留 caseNumber / deadlineKind / includesTime / checklist / reminders / links / triggeredAlerts）
 try! fileStore.save(seed)
 let loaded = try! fileStore.load()!
-check("3.1 重载 schemaVersion == 2", loaded.schemaVersion == 2)
+check("3.1 重载 schemaVersion == 3", loaded.schemaVersion == 3)
 check("3.2 重载保留案件案号与法院",
       loaded.projects.first { $0.id == AppData.xingheProjectID }?.caseNumber == "(2026)京仲案字第0419号"
       && loaded.projects.first { $0.id == AppData.xingheProjectID }?.court == "北京仲裁委员会")
@@ -178,7 +179,7 @@ let v0JSON = """
 """.data(using: .utf8)!
 try! v0JSON.write(to: url)
 let migratedV0 = try! fileStore.load()!
-check("5.1 v0 迁移到 schemaVersion == 2", migratedV0.schemaVersion == 2)
+check("5.1 v0 迁移到 schemaVersion == 3", migratedV0.schemaVersion == 3)
 check("5.2 v0 项目默认 isArchived == false 且元数据为 nil",
       migratedV0.projects.count == 1
       && migratedV0.projects[0].isArchived == false
@@ -239,7 +240,7 @@ let v1JSON = """
 """.data(using: .utf8)!
 try! v1JSON.write(to: url)
 let migratedV1 = try! fileStore.load()!
-check("6.1 v1 迁移到 schemaVersion == 2", migratedV1.schemaVersion == 2)
+check("6.1 v1 迁移到 schemaVersion == 3", migratedV1.schemaVersion == 3)
 check("6.2 v1 dependencyIDs 迁移为 NodeLink(.dependency)",
       migratedV1.links.count == 1
       && migratedV1.links[0].sourceNodeID == v1NodeA
@@ -771,7 +772,7 @@ check("14.2 旧版加载返回 migrated 且备份原始 v1 字节",
       migrationFromVersion == 1
       && migrationData?.schemaVersion == AppData.currentSchemaVersion
       && migrationBackupURL != nil
-      && migrationBackupURL?.lastPathComponent.hasPrefix("data-pre-v2-") == true
+      && migrationBackupURL?.lastPathComponent.hasPrefix("data-pre-v3-") == true
       && (try? Data(contentsOf: migrationBackupURL!)) == v1OriginalBytes)
 
 let newerProjectID = UUID()
@@ -1702,16 +1703,77 @@ check("27.5 未知枚举 raw 值容错解码为 nil，不整档拒读",
       unknownParty.partyRole == nil && unknownParty.partySide == nil)
 let seedForParty = AppData.seed()
 let seedByID = Dictionary(uniqueKeysWithValues: seedForParty.projects.map { ($0.id, $0) })
-check("27.6 种子定档：华盛主案 原告·我方 / 鼎泰追偿 原告·我方",
-      seedByID[AppData.huashengProjectID]?.partyRole == .plaintiff && seedByID[AppData.huashengProjectID]?.partySide == .ours
-      && seedByID[AppData.dingtaiProjectID]?.partyRole == .plaintiff && seedByID[AppData.dingtaiProjectID]?.partySide == .ours)
-check("27.7 种子定档：星河仲裁 被申请人·我方 / 华盛保全 申请人·我方",
-      seedByID[AppData.xingheProjectID]?.partyRole == .respondent && seedByID[AppData.xingheProjectID]?.partySide == .ours
-      && seedByID[AppData.huashengArchive2024ProjectID]?.partyRole == .applicant && seedByID[AppData.huashengArchive2024ProjectID]?.partySide == .ours)
-check("27.8 clientDisplayText：有地位时前缀标签、无地位时仅当事人名、无当事人为 nil",
+check("27.6 种子定档（引用）：华盛主案 原告·我方 / 鼎泰追偿 原告·我方",
+      seedByID[AppData.huashengProjectID]?.effectivePartyRole == .plaintiff && seedByID[AppData.huashengProjectID]?.effectivePartySide == .ours
+      && seedByID[AppData.dingtaiProjectID]?.effectivePartyRole == .plaintiff && seedByID[AppData.dingtaiProjectID]?.effectivePartySide == .ours)
+check("27.7 种子定档（引用）：星河仲裁 被申请人·我方 / 华盛保全 申请人·我方",
+      seedByID[AppData.xingheProjectID]?.effectivePartyRole == .respondent && seedByID[AppData.xingheProjectID]?.effectivePartySide == .ours
+      && seedByID[AppData.huashengArchive2024ProjectID]?.effectivePartyRole == .applicant && seedByID[AppData.huashengArchive2024ProjectID]?.effectivePartySide == .ours)
+check("27.8 展示文本：旧字段回退与引用解析都带地位前缀",
       partyProject.clientDisplayText == "被告 某公司"
       && Project(name: "无地位", color: .blue, clientName: "某公司").clientDisplayText == "某公司"
-      && Project(name: "无当事人", color: .blue).clientDisplayText == nil)
+      && Project(name: "无当事人", color: .blue).clientDisplayText == nil
+      && Project(name: "引用展示", color: .blue, parties: [PartyReference(personId: AppData.huashengPersonID, role: .plaintiff, side: .ours)])
+          .partyDisplayText(personNames: [AppData.huashengPersonID: "华盛建工集团"]) == "原告 华盛建工集团")
+
+// 28. 人员库：v2→v3 迁移（不按姓名合并）、种子人员/关系、Store 级 CRUD 与删人语义
+let legacyV2JSON = """
+{"schemaVersion":2,"projects":[
+{"id":"11111111-1111-1111-1111-111111111111","name":"甲案","color":"blue","clientName":"同名公司","partyRole":"plaintiff","partySide":"ours","isArchived":false},
+{"id":"22222222-2222-2222-2222-222222222222","name":"乙案","color":"purple","clientName":"同名公司","partyRole":"defendant","partySide":"opposing","isArchived":false},
+{"id":"33333333-3333-3333-3333-333333333333","name":"丙案","color":"teal","isArchived":false}
+],"nodes":[],"links":[],"triggeredAlerts":[],"workspaceTemplate":"legal","recentCustomColors":[]}
+"""
+let migratedV2 = try! AppData.decodeWithMeta(from: Data(legacyV2JSON.utf8))
+check("28.1 v2 迁移：同名当事人不合并，各生成一个 Person，版本号升至 3",
+      migratedV2.sourceVersion == 2 && migratedV2.data.persons.count == 2
+      && migratedV2.data.schemaVersion == 3
+      && Set(migratedV2.data.persons.map(\.name)) == ["同名公司"])
+check("28.2 迁移保留每案地位/归属、旧字段清空、无当事人案件不生成引用",
+      migratedV2.data.projects[0].parties.first?.role == .plaintiff && migratedV2.data.projects[0].parties.first?.side == .ours
+      && migratedV2.data.projects[1].parties.first?.role == .defendant && migratedV2.data.projects[1].parties.first?.side == .opposing
+      && migratedV2.data.projects.allSatisfy { $0.clientName == nil }
+      && migratedV2.data.projects[2].parties.isEmpty)
+let remigrated = try! AppData.decode(from: try! JSONEncoder().encode(migratedV2.data))
+check("28.3 迁移幂等：再存再读不重复生成 Person",
+      remigrated.persons.count == 2 && remigrated.projects[0].parties.count == 1)
+check("28.4 种子人员库：3 人，华盛建工集团被 3 案引用且为法人",
+      seedForParty.persons.count == 3
+      && seedForParty.projects.filter { $0.parties.contains { $0.personId == AppData.huashengPersonID } }.count == 3
+      && seedForParty.persons.first { $0.id == AppData.huashengPersonID }?.kind == .legalEntity)
+check("28.5 种子关系：王建国 → 华盛建工集团 法定代表人 1 条",
+      seedForParty.personRelations.count == 1
+      && seedForParty.personRelations[0].type == .legalRepresentative
+      && seedForParty.personRelations[0].fromId == AppData.wangJianguoPersonID
+      && seedForParty.personRelations[0].toId == AppData.huashengPersonID)
+check("28.6 关系类型枚举完整：6 个值且正反向称谓齐备",
+      PersonRelationType.allCases.count == 6
+      && PersonRelationType.agency.outgoingLabel == "代理" && PersonRelationType.agency.incomingLabel == "代理人"
+      && PersonRelationType.legalRepresentative.incomingLabel == "法定代表人")
+check("28.7 类型推断：机构后缀→法人，人名→自然人",
+      Person.inferredKind(forName: "某某有限公司") == .legalEntity
+      && Person.inferredKind(forName: "张三") == .natural)
+let personStore = AppStore(store: JSONFileStore(fileURL: tmp.appendingPathComponent("persons.json")), useSeedOnly: true)
+check("28.8 引用计数：华盛参与 3 案、王建国 0 案",
+      personStore.caseCount(forPerson: AppData.huashengPersonID) == 3
+      && personStore.caseCount(forPerson: AppData.wangJianguoPersonID) == 0)
+let addedRelation = personStore.addRelation(fromId: AppData.wangJianguoPersonID, toId: AppData.xinghePersonID, type: .agency, note: "仲裁代理")
+check("28.9 关系新增后双向可见",
+      addedRelation != nil
+      && personStore.relations(forPerson: AppData.wangJianguoPersonID).count == 2
+      && personStore.relations(forPerson: AppData.xinghePersonID).count == 1)
+check("28.10 关系禁止自连",
+      personStore.addRelation(fromId: AppData.huashengPersonID, toId: AppData.huashengPersonID, type: .other) == nil)
+personStore.deleteRelation(id: addedRelation!.id)
+check("28.11 关系删除", personStore.relations(forPerson: AppData.wangJianguoPersonID).count == 1)
+personStore.deletePerson(id: AppData.huashengPersonID)
+check("28.12 删人语义：本人移除、3 案引用清除、涉及关系清除，其余不动",
+      personStore.person(id: AppData.huashengPersonID) == nil
+      && personStore.data.projects.allSatisfy { !$0.parties.contains { $0.personId == AppData.huashengPersonID } }
+      && personStore.data.personRelations.isEmpty
+      && personStore.data.persons.count == 2
+      && personStore.data.projects.count == 4)
+
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

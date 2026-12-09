@@ -275,8 +275,9 @@ struct ProjectEditorSheet: View {
 
             footerBar
         }
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        // 高度只给上限不给理想值：内容过高（取色器展开、多名当事人）时 Form 内部滚动，
+        // 页脚（取消/保存）始终钉在 sheet 底部，不被撑出窗口。
+        .frame(width: 440, maxHeight: 680)
     }
 
     // MARK: - 标识颜色格

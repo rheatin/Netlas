@@ -660,6 +660,8 @@ private struct InspectorDateRow: View {
 
     @State private var timeText: String = ""
     @State private var timeTextInvalid = false
+    /// 非法提交回退后的文本快照：文本仍等于快照时保持标红，用户一改动即解除。
+    @State private var invalidTimeSnapshot: String = ""
     @FocusState private var timeFieldFocused: Bool
 
     var body: some View {
@@ -823,8 +825,12 @@ private struct InspectorDateRow: View {
             .onChange(of: timeFieldFocused) { _, focused in
                 if !focused { commitTimeText() }
             }
-            .onChange(of: timeText) { _, _ in
-                if timeTextInvalid { timeTextInvalid = false }
+            .onChange(of: timeText) { _, newText in
+                // 回退赋值本身也会触发 onChange：文本仍等于回退快照时不解除标红，
+                // 用户真正改动（或点预设同步了新值）才解除。
+                if timeTextInvalid, newText != invalidTimeSnapshot {
+                    timeTextInvalid = false
+                }
             }
             .help("直接输入时刻，如 9:37，回车生效")
     }
@@ -870,9 +876,11 @@ private struct InspectorDateRow: View {
             timeText = TimeSelection.format(hour: parsed.hour, minute: parsed.minute)
         } else {
             // 非法输入：标红提示并回退到当前值，节点时间不改动。
-            timeTextInvalid = true
             let comps = Calendar.current.dateComponents([.hour, .minute], from: freshDate)
-            timeText = TimeSelection.format(hour: comps.hour ?? 0, minute: comps.minute ?? 0)
+            let reverted = TimeSelection.format(hour: comps.hour ?? 0, minute: comps.minute ?? 0)
+            timeText = reverted
+            invalidTimeSnapshot = reverted
+            timeTextInvalid = true
         }
     }
 

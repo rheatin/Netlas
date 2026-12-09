@@ -124,7 +124,7 @@ struct ProjectEditorSheet: View {
 
                     if color == .custom {
                         // 内置取色区在当前区域原地展开，不打开系统取色面板。
-                        InlineColorPicker(hsb: $customHSB)
+                        InlineColorPicker(hsb: $customHSB, recentHexes: store.data.recentCustomColors)
                             .padding(.vertical, 2)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
@@ -385,6 +385,10 @@ struct ProjectEditorSheet: View {
             if let boundFolder {
                 store.setProjectFolder(projectID: created.id, folderURL: boundFolder)
             }
+        }
+        if color == .custom {
+            // 实际保存生效的自定义色才记入「最近用过」；取消编辑不记录。
+            store.recordRecentCustomColor(workingCustomHex)
         }
         dismiss()
     }

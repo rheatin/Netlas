@@ -78,3 +78,22 @@ struct HSBColor: Equatable {
 private extension Double {
     var clampedTo01: Double { min(max(self, 0), 1) }
 }
+
+/// 最近使用的自定义颜色：最近优先、同色去重、上限 6 个，存于 AppData。
+/// 纯逻辑收口于此，视图与存储层只负责调用。
+enum RecentCustomColors {
+    static let maxCount = 6
+
+    /// 归一化为标准 hex（"#RRGGBB" 大写，与 HSBColor.hex 同口径）；非法返回 nil。
+    static func normalized(_ hex: String) -> String? {
+        HSBColor(hex: hex)?.hex
+    }
+
+    /// 记录一次使用：新颜色置顶，旧同色移除，超出上限截断尾部；非法 hex 原样返回。
+    static func recording(_ hex: String, into list: [String]) -> [String] {
+        guard let canonical = normalized(hex) else { return list }
+        var result = list.filter { normalized($0) != canonical }
+        result.insert(canonical, at: 0)
+        return Array(result.prefix(maxCount))
+    }
+}

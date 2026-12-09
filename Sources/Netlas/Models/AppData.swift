@@ -9,6 +9,9 @@ struct AppData: Codable {
     var triggeredAlerts: [TriggeredAlert]
     /// 当前行业模板；仅影响词汇、提醒模板与新建流程，不改动既有数据。
     var workspaceTemplate: WorkspaceTemplate
+    /// 最近使用的自定义标识颜色（"#RRGGBB"，最近优先，最多 6 个）。
+    /// 旧数据无此字段，解码为空数组。
+    var recentCustomColors: [String]
 
     static let currentSchemaVersion = 2
 
@@ -30,7 +33,8 @@ struct AppData: Codable {
         nodes: [Node],
         links: [NodeLink] = [],
         triggeredAlerts: [TriggeredAlert] = [],
-        workspaceTemplate: WorkspaceTemplate = .legal
+        workspaceTemplate: WorkspaceTemplate = .legal,
+        recentCustomColors: [String] = []
     ) {
         self.schemaVersion = schemaVersion
         self.projects = projects
@@ -38,10 +42,11 @@ struct AppData: Codable {
         self.links = links
         self.triggeredAlerts = triggeredAlerts
         self.workspaceTemplate = workspaceTemplate
+        self.recentCustomColors = recentCustomColors
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate
+        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors
     }
 
     init(from decoder: Decoder) throws {
@@ -56,6 +61,7 @@ struct AppData: Codable {
             forKey: .workspaceTemplate,
             default: .general
         )
+        self.recentCustomColors = try container.decodeIfPresent([String].self, forKey: .recentCustomColors) ?? []
     }
 
     // MARK: - 边界解码与版本迁移（v0 / v1 → v2）

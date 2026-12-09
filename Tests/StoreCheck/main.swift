@@ -1536,6 +1536,144 @@ check("22.7 指纹：同输入稳定；改名或改期后指纹改变",
       && CalendarSyncMapping.fingerprint(for: postponedNode, project: syncProject)
         != CalendarSyncMapping.fingerprint(for: timedStatutoryNode, project: syncProject))
 
+// 23. 时间选择纯逻辑：预设表、分钟菜单疏密档、HH:MM 文本解析（合法/非法/全角兼容）
+check("23.1 预设表：6 个常用时刻，均在合法时分范围内且含 09:00 与 15:30",
+      TimeSelection.presets.count == 6
+      && TimeSelection.presets.allSatisfy { (0...23).contains($0.hour) && (0...59).contains($0.minute) }
+      && TimeSelection.isPreset(hour: 9, minute: 0)
+      && TimeSelection.isPreset(hour: 15, minute: 30)
+      && !TimeSelection.isPreset(hour: 9, minute: 37))
+check("23.2 分钟菜单：当前值在档位上时恰为 7 个疏密档（00/05/10/15/20/30/45）",
+      TimeSelection.minuteMenuOptions(currentMinute: 0) == [0, 5, 10, 15, 20, 30, 45]
+      && TimeSelection.minuteMenuOptions(currentMinute: 45) == [0, 5, 10, 15, 20, 30, 45])
+check("23.3 分钟菜单：当前值不在档位上（37）时并入且升序，菜单共 8 项",
+      TimeSelection.minuteMenuOptions(currentMinute: 37) == [0, 5, 10, 15, 20, 30, 37, 45])
+check("23.4 文本解析合法：09:37 / 9:37 / 9:5 / 00:00 / 23:59",
+      TimeSelection.parse("09:37")?.hour == 9 && TimeSelection.parse("09:37")?.minute == 37
+      && TimeSelection.parse("9:37")?.hour == 9 && TimeSelection.parse("9:37")?.minute == 37
+      && TimeSelection.parse("9:5")?.minute == 5
+      && TimeSelection.parse("00:00")?.hour == 0 && TimeSelection.parse("00:00")?.minute == 0
+      && TimeSelection.parse("23:59")?.hour == 23 && TimeSelection.parse("23:59")?.minute == 59
+      && TimeSelection.parse(" 14:00 ")?.hour == 14)
+check("23.5 文本解析全角兼容：全角冒号与全角数字",
+      TimeSelection.parse("9：37")?.hour == 9 && TimeSelection.parse("9：37")?.minute == 37
+      && TimeSelection.parse("０９：３７")?.hour == 9 && TimeSelection.parse("０９：３７")?.minute == 37)
+check("23.6 文本解析非法一律 nil：越界 / 缺段 / 多段 / 非数字 / 空串",
+      TimeSelection.parse("24:00") == nil
+      && TimeSelection.parse("9:60") == nil
+      && TimeSelection.parse("9:") == nil
+      && TimeSelection.parse(":30") == nil
+      && TimeSelection.parse("9:37:11") == nil
+      && TimeSelection.parse("abc") == nil
+      && TimeSelection.parse("") == nil
+      && TimeSelection.parse("937") == nil)
+check("23.7 格式化与预设标签：09:37 / 15:30 零填充",
+      TimeSelection.format(hour: 9, minute: 37) == "09:37"
+      && TimeSelection.presetLabel((hour: 15, minute: 30)) == "15:30")
+
+// 24. 列表 Excel 导出：中文表头、行组装口径、XLSX 字节结构、XML 转义、CRC32
+let exportNow = makeDate(2026, 12, 9, hour: 10, minute: 0, calendar: calendar)
+let exportGroups: [(project: Project, nodes: [Node])] = seed.projects.prefix(1).map { project in
+    (project: project, nodes: seed.nodes.filter { $0.projectID == project.id })
+}
+let exportRows = NodeListExport.rows(groups: exportGroups, linkCounts: [:], now: exportNow)
+check("24.1 表头恰 14 列，首尾为「案件名称」「范围说明」",
+      NodeListExport.headers.count == 14
+      && NodeListExport.headers.first == "案件名称"
+      && NodeListExport.headers.last == "范围说明")
+check("24.2 行数与分组节点数一致，每行 14 列",
+      exportRows.count == exportGroups[0].nodes.count
+      && exportRows.allSatisfy { $0.count == NodeListExport.headers.count })
+check("24.3 首行案件名与节点标题与种子一致",
+      exportRows.first?[0] == "华盛建设工程施工合同纠纷"
+      && exportRows.first?[2] == "诉前财产保全与立案")
+check("24.4 日期格式：无时分 yyyy-MM-dd、带时刻 yyyy-MM-dd HH:mm",
+      exportRows.first { $0[2] == "一审举证期限" }?[6] == "2026-12-09"
+      && exportRows.first { $0[2] == "一审开庭" }?[6] == "2026-12-15 09:30")
+let exportXLSX = NodeListExport.xlsxData(groups: exportGroups, linkCounts: [:], now: exportNow)
+let exportXLSXText = String(decoding: exportXLSX, as: UTF8.self)
+check("24.5 XLSX 字节：PK 签名、含部件名与中文表头/标题（Stored 条目原文可检）",
+      exportXLSX.starts(with: [0x50, 0x4B, 0x03, 0x04])
+      && exportXLSXText.contains("[Content_Types].xml")
+      && exportXLSXText.contains("xl/worksheets/sheet1.xml")
+      && exportXLSXText.contains("案件名称")
+      && exportXLSXText.contains("一审举证期限")
+      && exportXLSXText.contains("节点列表"))
+check("24.6 XML 转义：& < > \" ' 全部转义",
+      XlsxWriter.escapeXML("a<b>&'") == "a&lt;b&gt;&amp;&apos;"
+      && XlsxWriter.escapeXML("say \"hi\"") == "say &quot;hi&quot;")
+check("24.7 列字母换算：1→A、26→Z、27→AA、52→AZ",
+      XlsxWriter.columnLetters(1) == "A"
+      && XlsxWriter.columnLetters(26) == "Z"
+      && XlsxWriter.columnLetters(27) == "AA"
+      && XlsxWriter.columnLetters(52) == "AZ")
+check("24.8 CRC32 已知向量：空数据为 0、\"123456789\" 为标准校验值 0xCBF43926",
+      CRC32.checksum(Data()) == 0
+      && CRC32.checksum(Data("123456789".utf8)) == 0xCBF4_3926)
+
+// 25. 文档外链：URL 校验、节点存读往返、旧数据兼容、存储层增删与非法拒绝
+check("25.1 URL 校验合法：kdocs 分享链、带查询参数的 https、前后空白容忍",
+      DocumentLink.isValid("https://www.kdocs.cn/l/abc123")
+      && DocumentLink.isValid("http://example.com/a?b=1")
+      && DocumentLink.validatedURL(from: " https://www.kdocs.cn/l/x ")?.host == "www.kdocs.cn")
+check("25.2 URL 校验非法：无协议 / ftp / 无主机 / 空串 / 含空格",
+      !DocumentLink.isValid("www.kdocs.cn/l/x")
+      && !DocumentLink.isValid("ftp://example.com/x")
+      && !DocumentLink.isValid("https://")
+      && !DocumentLink.isValid("")
+      && !DocumentLink.isValid("https://exa mple.com"))
+var linkNode = seed.nodes[0]
+linkNode.documentLinks = [DocumentLink(name: "证据目录", urlString: "https://www.kdocs.cn/l/abc123")]
+let linkEncoded = try! JSONEncoder().encode(linkNode)
+let linkDecoded = try! JSONDecoder().decode(Node.self, from: linkEncoded)
+check("25.3 节点带链接 Codable 往返不丢失，host 解析正确",
+      linkDecoded.documentLinks.count == 1
+      && linkDecoded.documentLinks[0].name == "证据目录"
+      && linkDecoded.documentLinks[0].host == "www.kdocs.cn")
+var linkJSONObject = try! JSONSerialization.jsonObject(with: linkEncoded) as! [String: Any]
+linkJSONObject.removeValue(forKey: "documentLinks")
+let legacyNodeData = try! JSONSerialization.data(withJSONObject: linkJSONObject)
+let legacyNodeDecoded = try! JSONDecoder().decode(Node.self, from: legacyNodeData)
+check("25.4 旧数据无 documentLinks 字段时解码为空数组", legacyNodeDecoded.documentLinks.isEmpty)
+let linkStore = AppStore(store: JSONFileStore(fileURL: tmp.appendingPathComponent("links-data.json")), useSeedOnly: true)
+let linkNodeID = linkStore.data.nodes[0].id
+let addOK = linkStore.addDocumentLink(nodeID: linkNodeID, name: "WPS 证据目录", urlString: "https://www.kdocs.cn/l/abc123")
+let addBad = linkStore.addDocumentLink(nodeID: linkNodeID, name: "坏链", urlString: "notaurl")
+check("25.5 存储层：合法链接添加成功、非法被拒绝且未写入",
+      addOK && !addBad && linkStore.node(with: linkNodeID)?.documentLinks.count == 1)
+if let savedLink = linkStore.node(with: linkNodeID)?.documentLinks.first {
+    linkStore.deleteDocumentLink(nodeID: linkNodeID, linkID: savedLink.id)
+}
+check("25.6 存储层：删除后链接归零", linkStore.node(with: linkNodeID)?.documentLinks.isEmpty == true)
+
+// 26. 最近使用颜色：记录/去重/上限、AppData 存读往返与旧数据兼容
+check("26.1 记录：新色置顶、重复使用回到顶部且不重复",
+      RecentCustomColors.recording("#111111", into: []) == ["#111111"]
+      && RecentCustomColors.recording("#222222", into: ["#111111"]) == ["#222222", "#111111"]
+      && RecentCustomColors.recording("#111111", into: ["#222222", "#111111"]) == ["#111111", "#222222"])
+check("26.2 记录：归一化（小写、无 # 统一为大写带 #），非法 hex 忽略",
+      RecentCustomColors.recording("1e40af", into: []) == ["#1E40AF"]
+      && RecentCustomColors.recording("zzzzzz", into: ["#111111"]) == ["#111111"])
+check("26.3 记录：上限 6 个，超出截断尾部",
+      RecentCustomColors.recording(
+        "#FF8800",
+        into: ["#AA0000", "#00AA00", "#0000AA", "#AAAA00", "#AA00AA", "#00AAAA"]
+      ) == ["#FF8800", "#AA0000", "#00AA00", "#0000AA", "#AAAA00", "#AA00AA"])
+var recentData = AppData.seed()
+recentData.recentCustomColors = ["#1E40AF", "#92695A"]
+let recentFileStore = JSONFileStore(fileURL: tmp.appendingPathComponent("recent-data.json"))
+try! recentFileStore.save(recentData)
+let recentLoaded = (try? recentFileStore.load()) ?? nil
+check("26.4 AppData 存读往返：recentCustomColors 不丢失",
+      recentLoaded?.recentCustomColors == ["#1E40AF", "#92695A"])
+let recentRaw = try! Data(contentsOf: tmp.appendingPathComponent("recent-data.json"))
+var recentJSONObject = try! JSONSerialization.jsonObject(with: recentRaw) as! [String: Any]
+recentJSONObject.removeValue(forKey: "recentCustomColors")
+let strippedRecentData = try! JSONSerialization.data(withJSONObject: recentJSONObject)
+let strippedRecent = try! AppData.decode(from: strippedRecentData)
+check("26.5 旧数据无 recentCustomColors 字段时解码为空数组且节点数不变",
+      strippedRecent.recentCustomColors.isEmpty && strippedRecent.nodes.count == 15)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

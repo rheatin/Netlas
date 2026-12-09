@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import Observation
 
@@ -21,6 +22,22 @@ struct GanttView: View {
     let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
+    private struct ActiveBarDrag: Equatable {
+        let nodeID: UUID
+        let mode: GanttLayout.DragMode
+        var deltaDays: Int
+    }
+
+    private struct PendingStatutoryReschedule: Identifiable {
+        let id = UUID()
+        let nodeID: UUID
+        let title: String
+        let oldRange: String
+        let newStart: Date
+        let newEnd: Date
+        let deltaDays: Int
+    }
+
     /// 每天像素数 = 时间刻度。默认 22，范围 9–55（即 0.4–2.5 倍）。
     @State private var pxPerDay: CGFloat = 22
     @State private var scrollModel = GanttScrollModel()
@@ -34,6 +51,8 @@ struct GanttView: View {
     /// 待执行的锚点补偿（与 NetworkGraphView 同一套缩放数学）。
     @State private var pendingAnchor: ZoomAnchor?
     @State private var magnifyStart: (pxPerDay: CGFloat, anchor: ZoomAnchor)?
+    @State private var activeDrag: ActiveBarDrag?
+    @State private var pendingStatutoryReschedule: PendingStatutoryReschedule?
 
     struct ZoomAnchor {
         var viewportPoint: CGPoint
@@ -365,6 +384,35 @@ struct GanttView: View {
                         scrollProxy: scrollProxy
                     )
                 }
+                .confirmationDialog(
+                    "确认调整\(store.vocabulary.hardDeadlineLabel)？",
+                    isPresented: Binding(
+                        get: { pendingStatutoryReschedule != nil },
+                        set: { presented in
+                            if !presented { pendingStatutoryReschedule = nil }
+                        }
+                    ),
+                    titleVisibility: .visible,
+                    presenting: pendingStatutoryReschedule
+                ) { pending in
+                    Button("确认改期", role: .destructive) {
+                        store.rescheduleNode(
+                            pending.nodeID,
+                            start: pending.newStart,
+                            end: pending.newEnd
+                        )
+                        pendingStatutoryReschedule = nil
+                    }
+                    Button("取消", role: .cancel) {
+                        pendingStatutoryReschedule = nil
+                    }
+                } message: { pending in
+                    Text(
+                        "「\(pending.title)」原定 \(pending.oldRange)，将调整为 "
+                        + "\(DateFormats.range(pending.newStart, pending.newEnd))"
+                        + "（\(signedDaysLabel(pending.deltaDays))）。"
+                    )
+                }
             }
         }
     }
@@ -575,52 +623,175 @@ struct GanttView: View {
         let isOverdue = node.isOverdue(relativeTo: now)
         let isStatutoryActive = node.deadlineKind == .statutory && !node.status.isTerminal
         let isSkipped = node.status == .skipped
+        let drag = activeDrag?.nodeID == node.id ? activeDrag : nil
+        let delta = drag?.deltaDays ?? 0
+        let isResizing = drag?.mode == .resizeEnd
+        let previewWidth = isResizing
+            ? max(max(10, pxPerDay), row.barRect.width + CGFloat(delta) * pxPerDay)
+            : row.barRect.width
+        let moveOffset: CGFloat = drag?.mode == .move ? CGFloat(delta) * pxPerDay : 0
 
         return Group {
             if let center = row.milestoneCenter {
-                ZStack {
-                    DiamondShape()
-                        .fill(isOverdue ? Color.red : node.status.color)
-                        .frame(width: 18, height: 18)
-                    if isStatutoryActive {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(isOverdue ? .red : .orange)
-                            .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(-1))
-                            .offset(x: 9, y: -8)
+                ZStack(alignment: .top) {
+                    ZStack {
+                        DiamondShape()
+                            .fill(isOverdue ? Color.red : node.status.color)
+                            .frame(width: 18, height: 18)
+                        if isStatutoryActive {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(isOverdue ? .red : .orange)
+                                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(-1))
+                                .offset(x: 9, y: -8)
+                        }
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .frame(width: 26, height: 26)
+                        }
                     }
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
-                            .frame(width: 26, height: 26)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(barDragGesture(node: node, mode: .move))
+                }
+                .overlay(alignment: .top) {
+                    if let drag, drag.deltaDays != 0 {
+                        previewPill(node: node, drag: drag)
+                            .fixedSize()
+                            .offset(y: -24)
+                            .allowsHitTesting(false)
                     }
                 }
-                .frame(width: 28, height: 28)
+                .offset(x: moveOffset)
                 .position(x: GanttLayout.headerWidth + center.x, y: center.y)
             } else {
-                ZStack {
-                    barShape(
-                        node: node,
-                        width: row.barRect.width,
-                        isOverdue: isOverdue,
-                        isStatutoryActive: isStatutoryActive
-                    )
-                    .frame(width: row.barRect.width, height: row.barRect.height)
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
-                            .frame(width: row.barRect.width + 4, height: row.barRect.height + 4)
+                ZStack(alignment: .trailing) {
+                    ZStack {
+                        barShape(
+                            node: node,
+                            width: previewWidth,
+                            isOverdue: isOverdue,
+                            isStatutoryActive: isStatutoryActive
+                        )
+                        .frame(width: previewWidth, height: row.barRect.height)
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .frame(width: previewWidth + 4, height: row.barRect.height + 4)
+                        }
+                    }
+                    .frame(width: previewWidth + 4, height: row.barRect.height + 4)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(barDragGesture(node: node, mode: .move))
+
+                    if row.barRect.width >= 20 {
+                        GanttResizeHandle()
+                            .frame(width: 8, height: row.barRect.height)
+                            .contentShape(Rectangle())
+                            .highPriorityGesture(barDragGesture(node: node, mode: .resizeEnd))
+                            .help("拖动右缘调整截止日期")
                     }
                 }
-                .frame(width: row.barRect.width + 4, height: row.barRect.height + 4)
-                .position(x: GanttLayout.headerWidth + row.barRect.midX, y: row.y)
+                .overlay(alignment: .top) {
+                    if let drag, drag.deltaDays != 0 {
+                        previewPill(node: node, drag: drag)
+                            .fixedSize()
+                            .offset(y: -24)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: previewWidth + 4, height: row.barRect.height + 4)
+                .position(
+                    x: GanttLayout.headerWidth + row.barRect.minX + previewWidth / 2 + moveOffset,
+                    y: row.y
+                )
             }
         }
         .opacity(isDimmed ? 0.36 : (isSkipped ? 0.68 : 1))
+        .zIndex(drag == nil ? 0 : 5)
         .onTapGesture { store.selectedNodeID = node.id }
         .onTapGesture(count: 2) { store.selectedNodeID = node.id }
         .contextMenu { nodeContextMenu(for: node) }
         .help(tooltipText(for: node, now: now))
+    }
+
+    private func barDragGesture(node: Node, mode: GanttLayout.DragMode) -> some Gesture {
+        DragGesture(minimumDistance: mode == .move ? 5 : 4)
+            .onChanged { value in
+                let delta = GanttLayout.dayDelta(
+                    translationX: value.translation.width,
+                    pxPerDay: pxPerDay
+                )
+                let next = ActiveBarDrag(nodeID: node.id, mode: mode, deltaDays: delta)
+                if activeDrag != next {
+                    activeDrag = next
+                }
+            }
+            .onEnded { value in
+                let delta = GanttLayout.dayDelta(
+                    translationX: value.translation.width,
+                    pxPerDay: pxPerDay
+                )
+                activeDrag = nil
+                commitDrag(node: node, mode: mode, deltaDays: delta)
+            }
+    }
+
+    private func commitDrag(node: Node, mode: GanttLayout.DragMode, deltaDays: Int) {
+        guard deltaDays != 0 else { return }
+        let shifted = GanttLayout.shiftedDates(
+            for: node,
+            mode: mode,
+            deltaDays: deltaDays
+        )
+        guard shifted.start != node.start || shifted.end != node.end else { return }
+
+        if node.deadlineKind == .statutory && !node.status.isTerminal {
+            pendingStatutoryReschedule = PendingStatutoryReschedule(
+                nodeID: node.id,
+                title: node.title,
+                oldRange: DateFormats.nodeRange(node),
+                newStart: shifted.start,
+                newEnd: shifted.end,
+                deltaDays: deltaDays
+            )
+        } else {
+            store.rescheduleNode(node.id, start: shifted.start, end: shifted.end)
+        }
+    }
+
+    private func previewPill(node: Node, drag: ActiveBarDrag) -> some View {
+        let shifted = GanttLayout.shiftedDates(
+            for: node,
+            mode: drag.mode,
+            deltaDays: drag.deltaDays
+        )
+        let dateText: String
+        if drag.mode == .resizeEnd {
+            dateText = DateFormats.weekday.string(from: shifted.end)
+        } else if node.isMilestone {
+            dateText = DateFormats.weekday.string(from: shifted.start)
+        } else {
+            let startText = DateFormats.weekday.string(from: shifted.start)
+            let endText = DateFormats.weekday.string(from: shifted.end)
+            dateText = startText == endText ? startText : "\(startText) – \(endText)"
+        }
+        return Text("\(dateText) (\(signedDaysLabel(drag.deltaDays)))")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.regularMaterial, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+    }
+
+    private func signedDaysLabel(_ days: Int) -> String {
+        days >= 0 ? "+\(days)天" : "\(days)天"
     }
 
     /// 6 种状态语义条形 + 逾期绯红描边 + 法定死线右侧盾牌徽标。
@@ -786,6 +957,38 @@ struct GanttView: View {
             lines.append(scope)
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// 条形右缘 8pt 调长手柄：悬停切换左右箭头光标，按压拖动由父视图接入 `resizeEnd`。
+private struct GanttResizeHandle: View {
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.clear
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(Color.white.opacity(isHovering ? 0.95 : 0.6))
+                .frame(width: 2.5, height: 11)
+                .padding(.trailing, 2)
+                .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            guard isHovering != hovering else { return }
+            isHovering = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHovering {
+                isHovering = false
+                NSCursor.pop()
+            }
+        }
     }
 }
 

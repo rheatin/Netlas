@@ -2410,6 +2410,402 @@ check("31.5c 关闭含当事人关联后不再合成共享当事人/人员关系
       && !m3PartyLinkGraphOff.items.contains { $0.id == m3PartyProjectC }
       && m3PartyLinkGraphOff.edges.isEmpty)
 
+// 32. v0.3.4：甘特拖拽数学、列表原子批处理与分享链接智能解析
+let s32Calendar = Calendar.current
+let s32ProjectID = UUID()
+let s32Start = makeDate(2026, 12, 15, hour: 9, minute: 30, calendar: s32Calendar)
+let s32End = makeDate(2026, 12, 18, hour: 18, minute: 15, calendar: s32Calendar)
+let s32Task = Node(
+    title: "拖拽任务",
+    projectID: s32ProjectID,
+    kind: .task,
+    status: .inProgress,
+    start: s32Start,
+    end: s32End
+)
+let s32Milestone = Node(
+    title: "拖拽里程碑",
+    projectID: s32ProjectID,
+    kind: .milestone,
+    status: .notStarted,
+    start: s32Start,
+    end: s32Start
+)
+
+let s32Move = NodeScheduleMath.shiftedDates(
+    for: s32Task,
+    mode: .move,
+    deltaDays: 3,
+    calendar: s32Calendar
+)
+let s32MoveStart = makeDate(2026, 12, 18, hour: 9, minute: 30, calendar: s32Calendar)
+let s32MoveEnd = makeDate(2026, 12, 21, hour: 18, minute: 15, calendar: s32Calendar)
+check("32.1a NodeScheduleMath .move +3 天保留时分平移起止",
+      s32Move.start == s32MoveStart && s32Move.end == s32MoveEnd)
+
+let s32MilestoneMove = NodeScheduleMath.shiftedDates(
+    for: s32Milestone,
+    mode: .move,
+    deltaDays: 3,
+    calendar: s32Calendar
+)
+let s32MilestoneExpected = makeDate(2026, 12, 18, hour: 9, minute: 30, calendar: s32Calendar)
+check("32.1b 里程碑 .move 后 end == start",
+      s32MilestoneMove.start == s32MilestoneExpected
+      && s32MilestoneMove.end == s32MilestoneExpected)
+
+let s32Resize = NodeScheduleMath.shiftedDates(
+    for: s32Task,
+    mode: .resizeEnd,
+    deltaDays: 2,
+    calendar: s32Calendar
+)
+let s32ResizeEnd = makeDate(2026, 12, 20, hour: 18, minute: 15, calendar: s32Calendar)
+check("32.1c .resizeEnd +2 天只延长 end 且 start 不变",
+      s32Resize.start == s32Start && s32Resize.end == s32ResizeEnd)
+
+let s32Clamp = NodeScheduleMath.shiftedDates(
+    for: s32Task,
+    mode: .resizeEnd,
+    deltaDays: -100,
+    calendar: s32Calendar
+)
+check("32.1d .resizeEnd -100 天钳制为 end == start",
+      s32Clamp.start == s32Start && s32Clamp.end == s32Start)
+
+let s32MilestoneResize = NodeScheduleMath.shiftedDates(
+    for: s32Milestone,
+    mode: .resizeEnd,
+    deltaDays: 2,
+    calendar: s32Calendar
+)
+check("32.1e 里程碑 .resizeEnd 为 no-op",
+      s32MilestoneResize.start == s32Start
+      && s32MilestoneResize.end == s32Start)
+
+check("32.1f dayDelta 正负与不足半日取整",
+      NodeScheduleMath.dayDelta(translationX: 66, pxPerDay: 22) == 3
+      && NodeScheduleMath.dayDelta(translationX: -44, pxPerDay: 22) == -2
+      && NodeScheduleMath.dayDelta(translationX: -22.5, pxPerDay: 22) == -1
+      && NodeScheduleMath.dayDelta(translationX: 9, pxPerDay: 22) == 0)
+
+let s32RescheduleStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s32-reschedule.json")),
+    useSeedOnly: true
+)
+let s32RescheduleID = AppData.SeedIDs.huashengEvidence
+let s32Original = s32RescheduleStore.node(with: s32RescheduleID)!
+let s32NewStart = s32Calendar.date(byAdding: .day, value: 3, to: s32Original.start)!
+let s32NewEnd = s32Calendar.date(byAdding: .day, value: 3, to: s32Original.end)!
+check("32.2a rescheduleNode 修改前无撤销帧", s32RescheduleStore.undoStack.isEmpty)
+s32RescheduleStore.rescheduleNode(
+    s32RescheduleID,
+    start: s32NewStart,
+    end: s32NewEnd
+)
+let s32Rescheduled = s32RescheduleStore.node(with: s32RescheduleID)!
+check("32.2a rescheduleNode 单帧更新起止",
+      s32Rescheduled.start == s32NewStart
+      && s32Rescheduled.end == s32NewEnd
+      && s32RescheduleStore.undoStack.count == 1)
+s32RescheduleStore.rescheduleNode(
+    s32RescheduleID,
+    start: s32NewStart,
+    end: s32NewEnd
+)
+check("32.2b 相同日期不新增撤销帧",
+      s32RescheduleStore.undoStack.count == 1)
+s32RescheduleStore.undo()
+let s32RestoredReschedule = s32RescheduleStore.node(with: s32RescheduleID)!
+check("32.2c undo 恢复原始起止并清空撤销栈",
+      s32RestoredReschedule.start == s32Original.start
+      && s32RestoredReschedule.end == s32Original.end
+      && s32RescheduleStore.undoStack.isEmpty
+      && s32RescheduleStore.canRedo)
+
+let s32BatchProjectID = UUID()
+let s32BatchAID = UUID()
+let s32BatchBID = UUID()
+let s32BatchCID = UUID()
+let s32BatchTargetID = UUID()
+let s32BatchStart = makeDate(2026, 12, 15, hour: 9, minute: 0, calendar: s32Calendar)
+let s32BatchEnd = makeDate(2026, 12, 20, hour: 18, minute: 0, calendar: s32Calendar)
+let s32BatchNodes = [
+    Node(
+        id: s32BatchAID,
+        title: "批处理A",
+        projectID: s32BatchProjectID,
+        kind: .task,
+        status: .inProgress,
+        start: s32BatchStart,
+        end: s32BatchEnd
+    ),
+    Node(
+        id: s32BatchBID,
+        title: "批处理B",
+        projectID: s32BatchProjectID,
+        kind: .task,
+        status: .waiting,
+        start: s32BatchStart,
+        end: s32BatchEnd
+    ),
+    Node(
+        id: s32BatchCID,
+        title: "批处理C",
+        projectID: s32BatchProjectID,
+        kind: .task,
+        status: .blocked,
+        start: s32BatchStart,
+        end: s32BatchEnd
+    ),
+    Node(
+        id: s32BatchTargetID,
+        title: "下游目标",
+        projectID: s32BatchProjectID,
+        kind: .task,
+        status: .waiting,
+        start: s32BatchStart,
+        end: s32BatchEnd
+    ),
+]
+let s32BatchLink = NodeLink(
+    sourceNodeID: s32BatchAID,
+    targetNodeID: s32BatchTargetID,
+    kind: .dependency,
+    note: "完成后续办",
+    notifyOnSourceDone: true
+)
+let s32BatchData = AppData(
+    projects: [Project(id: s32BatchProjectID, name: "批处理案", color: .blue)],
+    nodes: s32BatchNodes,
+    links: [s32BatchLink]
+)
+let s32BatchStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s32-batch-status.json")),
+    useSeedOnly: true,
+    initialDataOverride: s32BatchData
+)
+check("32.3a batchSetStatus 修改前无撤销帧", s32BatchStore.undoStack.isEmpty)
+s32BatchStore.batchSetStatus(
+    [s32BatchAID, s32BatchBID, s32BatchCID],
+    status: .done
+)
+let s32DoneStatuses = [s32BatchAID, s32BatchBID, s32BatchCID].allSatisfy {
+    s32BatchStore.node(with: $0)?.status == .done
+}
+let s32BatchAlert = s32BatchStore.data.triggeredAlerts.first {
+    $0.linkID == s32BatchLink.id
+}
+check("32.3a 3 节点单帧完成并触发依赖告警",
+      s32DoneStatuses
+      && s32BatchAlert?.sourceNodeID == s32BatchAID
+      && s32BatchAlert?.targetNodeID == s32BatchTargetID
+      && !(s32BatchAlert?.isResolved ?? true)
+      && s32BatchStore.undoStack.count == 1)
+s32BatchStore.undo()
+check("32.3b undo 恢复 3 节点原状态并清空告警",
+      s32BatchStore.node(with: s32BatchAID)?.status == .inProgress
+      && s32BatchStore.node(with: s32BatchBID)?.status == .waiting
+      && s32BatchStore.node(with: s32BatchCID)?.status == .blocked
+      && s32BatchStore.data.triggeredAlerts.isEmpty
+      && s32BatchStore.undoStack.isEmpty)
+s32BatchStore.batchSetStatus([s32BatchAID], status: .inProgress)
+check("32.3c 全部已是目标状态时为 no-op",
+      s32BatchStore.node(with: s32BatchAID)?.status == .inProgress
+      && s32BatchStore.undoStack.isEmpty)
+
+let s32ShiftProjectID = UUID()
+let s32ShiftAID = UUID()
+let s32ShiftBID = UUID()
+let s32ShiftStartA = makeDate(2026, 12, 15, hour: 9, minute: 30, calendar: s32Calendar)
+let s32ShiftEndA = makeDate(2026, 12, 18, hour: 18, minute: 15, calendar: s32Calendar)
+let s32ShiftStartB = makeDate(2026, 12, 16, hour: 8, minute: 0, calendar: s32Calendar)
+let s32ShiftEndB = makeDate(2026, 12, 19, hour: 17, minute: 0, calendar: s32Calendar)
+let s32ShiftData = AppData(
+    projects: [Project(id: s32ShiftProjectID, name: "顺延案", color: .teal)],
+    nodes: [
+        Node(
+            id: s32ShiftAID,
+            title: "顺延A",
+            projectID: s32ShiftProjectID,
+            kind: .task,
+            status: .inProgress,
+            start: s32ShiftStartA,
+            end: s32ShiftEndA
+        ),
+        Node(
+            id: s32ShiftBID,
+            title: "顺延B",
+            projectID: s32ShiftProjectID,
+            kind: .task,
+            status: .waiting,
+            start: s32ShiftStartB,
+            end: s32ShiftEndB
+        ),
+    ]
+)
+let s32ShiftStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s32-batch-shift.json")),
+    useSeedOnly: true,
+    initialDataOverride: s32ShiftData
+)
+check("32.4a batchShiftDates 修改前无撤销帧", s32ShiftStore.undoStack.isEmpty)
+s32ShiftStore.batchShiftDates(
+    [s32ShiftAID, s32ShiftBID],
+    deltaDays: 5,
+    calendar: s32Calendar
+)
+let s32ShiftedA = s32ShiftStore.node(with: s32ShiftAID)!
+let s32ShiftedB = s32ShiftStore.node(with: s32ShiftBID)!
+let s32ShiftedAStart = makeDate(2026, 12, 20, hour: 9, minute: 30, calendar: s32Calendar)
+let s32ShiftedAEnd = makeDate(2026, 12, 23, hour: 18, minute: 15, calendar: s32Calendar)
+let s32ShiftedBStart = makeDate(2026, 12, 21, hour: 8, minute: 0, calendar: s32Calendar)
+let s32ShiftedBEnd = makeDate(2026, 12, 24, hour: 17, minute: 0, calendar: s32Calendar)
+check("32.4a 2 节点单帧顺延 +5 天且保留时分",
+      s32ShiftedA.start == s32ShiftedAStart
+      && s32ShiftedA.end == s32ShiftedAEnd
+      && s32ShiftedB.start == s32ShiftedBStart
+      && s32ShiftedB.end == s32ShiftedBEnd
+      && s32ShiftStore.undoStack.count == 1)
+s32ShiftStore.undo()
+check("32.4b undo 恢复两节点原始起止",
+      s32ShiftStore.node(with: s32ShiftAID)?.start == s32ShiftStartA
+      && s32ShiftStore.node(with: s32ShiftAID)?.end == s32ShiftEndA
+      && s32ShiftStore.node(with: s32ShiftBID)?.start == s32ShiftStartB
+      && s32ShiftStore.node(with: s32ShiftBID)?.end == s32ShiftEndB
+      && s32ShiftStore.undoStack.isEmpty)
+s32ShiftStore.batchShiftDates(
+    [s32ShiftAID, s32ShiftBID],
+    deltaDays: 0,
+    calendar: s32Calendar
+)
+check("32.4c deltaDays == 0 为 no-op",
+      s32ShiftStore.node(with: s32ShiftAID)?.start == s32ShiftStartA
+      && s32ShiftStore.node(with: s32ShiftBID)?.start == s32ShiftStartB
+      && s32ShiftStore.undoStack.isEmpty)
+
+let s32DeleteProjectID = UUID()
+let s32DeleteAID = UUID()
+let s32DeleteBID = UUID()
+let s32DeleteCID = UUID()
+let s32DeleteDID = UUID()
+let s32DeleteDate = makeDate(2026, 12, 15, hour: 10, minute: 0, calendar: s32Calendar)
+let s32DeleteNodes = [
+    Node(
+        id: s32DeleteAID,
+        title: "待删A",
+        projectID: s32DeleteProjectID,
+        kind: .task,
+        status: .inProgress,
+        start: s32DeleteDate,
+        end: s32DeleteDate
+    ),
+    Node(
+        id: s32DeleteBID,
+        title: "待删B",
+        projectID: s32DeleteProjectID,
+        kind: .task,
+        status: .waiting,
+        start: s32DeleteDate,
+        end: s32DeleteDate
+    ),
+    Node(
+        id: s32DeleteCID,
+        title: "存活子任务",
+        projectID: s32DeleteProjectID,
+        kind: .task,
+        status: .notStarted,
+        start: s32DeleteDate,
+        end: s32DeleteDate,
+        parentID: s32DeleteAID
+    ),
+    Node(
+        id: s32DeleteDID,
+        title: "存活节点D",
+        projectID: s32DeleteProjectID,
+        kind: .task,
+        status: .notStarted,
+        start: s32DeleteDate,
+        end: s32DeleteDate
+    ),
+]
+let s32DeleteLinkA = NodeLink(
+    sourceNodeID: s32DeleteAID,
+    targetNodeID: s32DeleteDID,
+    kind: .dependency
+)
+let s32DeleteLinkB = NodeLink(
+    sourceNodeID: s32DeleteBID,
+    targetNodeID: s32DeleteCID,
+    kind: .reference
+)
+let s32DeleteLinkSurvive = NodeLink(
+    sourceNodeID: s32DeleteCID,
+    targetNodeID: s32DeleteDID,
+    kind: .reference
+)
+let s32DeleteAlert = TriggeredAlert(
+    linkID: s32DeleteLinkA.id,
+    sourceNodeID: s32DeleteAID,
+    targetNodeID: s32DeleteDID,
+    message: "待清理告警"
+)
+let s32DeleteData = AppData(
+    projects: [Project(id: s32DeleteProjectID, name: "删除案", color: .orange)],
+    nodes: s32DeleteNodes,
+    links: [s32DeleteLinkA, s32DeleteLinkB, s32DeleteLinkSurvive],
+    triggeredAlerts: [s32DeleteAlert]
+)
+let s32DeleteStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s32-batch-delete.json")),
+    useSeedOnly: true,
+    initialDataOverride: s32DeleteData
+)
+s32DeleteStore.selectedNodeID = s32DeleteAID
+s32DeleteStore.batchDeleteNodes([s32DeleteAID, s32DeleteBID])
+check("32.5a 单帧删除 2 节点并级联清理连线/告警/父引用",
+      Set(s32DeleteStore.data.nodes.map(\.id)) == Set([s32DeleteCID, s32DeleteDID])
+      && s32DeleteStore.node(with: s32DeleteCID)?.parentID == nil
+      && s32DeleteStore.data.links.map(\.id) == [s32DeleteLinkSurvive.id]
+      && s32DeleteStore.data.triggeredAlerts.isEmpty
+      && s32DeleteStore.selectedNodeID == nil
+      && s32DeleteStore.undoStack.count == 1)
+s32DeleteStore.undo()
+check("32.5b undo 恢复节点、连线与子任务父引用",
+      s32DeleteStore.data.nodes.count == 4
+      && s32DeleteStore.node(with: s32DeleteCID)?.parentID == s32DeleteAID
+      && s32DeleteStore.data.links.count == 3
+      && s32DeleteStore.data.triggeredAlerts.count == 1
+      && s32DeleteStore.undoStack.isEmpty)
+
+let s32WPS = DocumentLink.extractFromSharedText(
+    "【金山文档 | WPS云文档】 证据目录清单 https://www.kdocs.cn/l/cpAbCdEf1234"
+)
+check("32.6a WPS 分享文本提取标题与干净链接",
+      s32WPS?.title == "证据目录清单"
+      && s32WPS?.urlString == "https://www.kdocs.cn/l/cpAbCdEf1234")
+let s32Feishu = DocumentLink.extractFromSharedText(
+    "「庭审提纲v2」https://acme.feishu.cn/docx/AbcDef123 邀请你一起协作"
+)
+check("32.6b 飞书分享文本剥离引号与邀请话术",
+      s32Feishu?.title == "庭审提纲v2"
+      && s32Feishu?.urlString == "https://acme.feishu.cn/docx/AbcDef123")
+let s32Tencent = DocumentLink.extractFromSharedText(
+    "点击链接查看文档：https://docs.qq.com/doc/D12345，密码：仅供测试"
+)
+check("32.6c 腾讯文档链接在中文逗号处截断",
+      s32Tencent?.urlString == "https://docs.qq.com/doc/D12345"
+      && s32Tencent?.title == nil)
+let s32PlainURL = DocumentLink.extractFromSharedText(
+    "https://www.kdocs.cn/l/plain123"
+)
+check("32.6d 纯链接无标题且链接原样保留",
+      s32PlainURL?.title == nil
+      && s32PlainURL?.urlString == "https://www.kdocs.cn/l/plain123")
+check("32.6e 无链接文本与 ftp 链接均返回 nil",
+      DocumentLink.extractFromSharedText("这里没有链接") == nil
+      && DocumentLink.extractFromSharedText("ftp://example.com/a") == nil)
+
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

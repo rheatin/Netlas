@@ -1145,31 +1145,7 @@ final class AppStore {
 
         // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
         if oldNode.status != .done && fixed.status == .done {
-            let triggerLinks = data.links.filter {
-                $0.sourceNodeID == fixed.id && $0.notifyOnSourceDone
-            }
-            for link in triggerLinks {
-                guard let target = self.node(with: link.targetNodeID),
-                      !target.status.isTerminal else { continue }
-                let alreadyExists = data.triggeredAlerts.contains {
-                    $0.linkID == link.id && !$0.isResolved
-                }
-                guard !alreadyExists else { continue }
-
-                let sourcePrefix = project(with: fixed.projectID).map { "\($0.name) · " } ?? ""
-                let notePart = link.note.isEmpty ? "" : "（\(link.note)）"
-                let message = "「\(sourcePrefix)\(fixed.title)」已完成，请推进「\(target.title)」\(notePart)"
-                data.triggeredAlerts.append(
-                    TriggeredAlert(
-                        linkID: link.id,
-                        sourceNodeID: fixed.id,
-                        targetNodeID: target.id,
-                        message: message,
-                        createdAt: Date(),
-                        isResolved: false
-                    )
-                )
-            }
+            triggerCompletionAlerts(for: fixed)
         }
 
         if debounced {
@@ -1183,6 +1159,111 @@ final class AppStore {
         guard var node = node(with: nodeID) else { return }
         node.status = status
         updateNode(node)
+    }
+
+    /// 甘特拖拽改期的原子入口：里程碑归并为单日，无变化不落撤销帧。
+    func rescheduleNode(_ id: UUID, start: Date, end: Date) {
+        guard let index = data.nodes.firstIndex(where: { $0.id == id }) else { return }
+        let existing = data.nodes[index]
+        let normalizedEnd = existing.isMilestone ? start : max(start, end)
+        guard existing.start != start || existing.end != normalizedEnd else { return }
+        recordUndoSnapshot()
+        data.nodes[index].start = start
+        data.nodes[index].end = normalizedEnd
+        save()
+    }
+
+    /// 批量改状态：至多一帧撤销、一次落盘；完成态仍按同一条 `notifyOnSourceDone` 逻辑触发联动告警。
+    func batchSetStatus(_ ids: Set<UUID>, status: NodeStatus) {
+        let indices = data.nodes.indices.filter {
+            ids.contains(data.nodes[$0].id) && data.nodes[$0].status != status
+        }
+        guard !indices.isEmpty else { return }
+        recordUndoSnapshot()
+        for index in indices {
+            data.nodes[index].status = status
+        }
+        if status == .done {
+            for index in indices {
+                triggerCompletionAlerts(for: data.nodes[index])
+            }
+        }
+        save()
+    }
+
+    /// 批量顺延：保留时分，里程碑保持单日；零天或无可改节点直接返回。
+    func batchShiftDates(_ ids: Set<UUID>, deltaDays: Int, calendar: Calendar = .current) {
+        guard deltaDays != 0 else { return }
+        let indices = data.nodes.indices.filter { ids.contains(data.nodes[$0].id) }
+        guard !indices.isEmpty else { return }
+        recordUndoSnapshot()
+        for index in indices {
+            let shifted = NodeScheduleMath.shiftedDates(
+                for: data.nodes[index],
+                mode: .move,
+                deltaDays: deltaDays,
+                calendar: calendar
+            )
+            data.nodes[index].start = shifted.start
+            data.nodes[index].end = shifted.end
+        }
+        save()
+    }
+
+    /// 批量删除：与 `deleteNode` 保持同一级联语义（不删磁盘原件），一帧撤销可整体恢复。
+    func batchDeleteNodes(_ ids: Set<UUID>) {
+        let existingIDs = Set(data.nodes.map(\.id))
+        let targetIDs = ids.intersection(existingIDs)
+        guard !targetIDs.isEmpty else { return }
+        recordUndoSnapshot()
+        data.nodes.removeAll { targetIDs.contains($0.id) }
+        for index in data.nodes.indices {
+            if let parentID = data.nodes[index].parentID, targetIDs.contains(parentID) {
+                data.nodes[index].parentID = nil
+            }
+        }
+        data.links.removeAll {
+            targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
+        }
+        data.triggeredAlerts.removeAll {
+            targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
+        }
+        if let selectedNodeID, targetIDs.contains(selectedNodeID) {
+            self.selectedNodeID = nil
+        }
+        if case .node(let focusedNodeID) = relationFocus, targetIDs.contains(focusedNodeID) {
+            relationFocus = nil
+        }
+        save()
+    }
+
+    /// 一个节点刚变为 `.done` 时的跨案/下游联动告警（幂等防重，批处理与单条编辑共用）。
+    private func triggerCompletionAlerts(for completedNode: Node) {
+        let triggerLinks = data.links.filter {
+            $0.sourceNodeID == completedNode.id && $0.notifyOnSourceDone
+        }
+        for link in triggerLinks {
+            guard let target = self.node(with: link.targetNodeID),
+                  !target.status.isTerminal else { continue }
+            let alreadyExists = data.triggeredAlerts.contains {
+                $0.linkID == link.id && !$0.isResolved
+            }
+            guard !alreadyExists else { continue }
+
+            let sourcePrefix = project(with: completedNode.projectID).map { "\($0.name) · " } ?? ""
+            let notePart = link.note.isEmpty ? "" : "（\(link.note)）"
+            let message = "「\(sourcePrefix)\(completedNode.title)」已完成，请推进「\(target.title)」\(notePart)"
+            data.triggeredAlerts.append(
+                TriggeredAlert(
+                    linkID: link.id,
+                    sourceNodeID: completedNode.id,
+                    targetNodeID: target.id,
+                    message: message,
+                    createdAt: Date(),
+                    isResolved: false
+                )
+            )
+        }
     }
 
     /// 新建节点。若当前有选中节点，默认将其设为新节点的先决依赖（写入 data.links）。

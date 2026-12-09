@@ -9,6 +9,8 @@ import SwiftUI
 /// - x 轴：日期 → 像素；周网格以周一为界，周末列淡底色
 /// - 关联线：覆盖全部 4 种 `LinkKind`，直角/贝塞尔走线绕开条形
 enum GanttLayout {
+    typealias DragMode = NodeScheduleMath.DragMode
+
     static let rowHeight: CGFloat = 36
     static let rowGap: CGFloat = 4
     static let groupHeaderHeight: CGFloat = 42
@@ -16,6 +18,27 @@ enum GanttLayout {
     static let weekHeaderHeight: CGFloat = 28
     static let barHeight: CGFloat = 20
     static let indentPerLevel: CGFloat = 20
+
+    /// 拖拽像素 → 整天数；实现委托给 Foundation-only 的 `NodeScheduleMath`
+    /// （StoreCheck 无需编译本文件即可测试同一套数学）。
+    static func dayDelta(translationX: CGFloat, pxPerDay: CGFloat) -> Int {
+        NodeScheduleMath.dayDelta(translationX: translationX, pxPerDay: pxPerDay)
+    }
+
+    /// 拖拽预览/提交用的日期偏移；规则见 `NodeScheduleMath.shiftedDates`。
+    static func shiftedDates(
+        for node: Node,
+        mode: DragMode,
+        deltaDays: Int,
+        calendar: Calendar = .current
+    ) -> (start: Date, end: Date) {
+        NodeScheduleMath.shiftedDates(
+            for: node,
+            mode: mode,
+            deltaDays: deltaDays,
+            calendar: calendar
+        )
+    }
 
     struct RowEntry {
         let node: Node

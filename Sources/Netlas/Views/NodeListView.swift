@@ -33,11 +33,34 @@ struct NodeListView: View {
         }
     }
 
+    enum SortOption: String, CaseIterable, Identifiable {
+        case startDate
+        case deadline
+        case status
+        case title
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .startDate: return "默认排序"
+            case .deadline: return "按截止日"
+            case .status: return "按状态"
+            case .title: return "按名称"
+            }
+        }
+    }
+
     @Bindable var store: AppStore
 
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool
     @State private var quickFilter: QuickFilter = .all
+    @State private var sortOption: SortOption = .startDate
+    @State private var isMultiSelectMode = false
+    @State private var selectedNodeIDs: Set<UUID> = []
+    @State private var pendingBatchDelete = false
+    @State private var pendingBatchShiftDays: Int?
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,6 +86,11 @@ struct NodeListView: View {
     private var populatedBody: some View {
         let now = Date()
         let grouped = currentGroups(now: now)
+        let visibleIDs = Set(grouped.flatMap { $0.nodes.map(\.id) })
+        let activeSelectedIDs = selectedNodeIDs.intersection(visibleIDs)
+        let selectedNodes = grouped.flatMap { $0.nodes }.filter {
+            activeSelectedIDs.contains($0.id)
+        }
 
         return VStack(spacing: 0) {
             filterToolbar(now: now)
@@ -95,42 +123,243 @@ struct NodeListView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(WarmCanvasBackground())
             } else {
-                List(selection: $store.selectedNodeID) {
-                    ForEach(grouped, id: \.project.id) { group in
-                        Section {
-                            ForEach(group.nodes) { node in
-                                nodeRow(node, now: now)
-                                    .tag(node.id)
-                                    .contextMenu {
-                                        Menu("设置状态") {
-                                            ForEach(NodeStatus.allCases) { status in
-                                                Button {
-                                                    store.setStatus(node.id, status)
-                                                } label: {
-                                                    Label(status.label, systemImage: status.systemImage)
-                                                }
-                                            }
-                                        }
-                                        Divider()
-                                        Button("在关系图谱中查看") {
-                                            store.focusInRelationGraph(.node(node.id))
-                                        }
-                                        Button("删除节点", role: .destructive) {
-                                            store.pendingDeleteNodeID = node.id
-                                        }
-                                    }
-                            }
-                        } header: {
-                            let overdueCount = group.nodes.filter { $0.isOverdue(relativeTo: now) }.count
-                            projectSectionHeader(group.project, count: group.nodes.count, overdueCount: overdueCount)
-                        }
-                    }
-                }
-                .scrollContentBackground(.hidden)
-                .background(WarmCanvasBackground())
+                groupedList(
+                    grouped: grouped,
+                    now: now,
+                    activeSelectedIDs: activeSelectedIDs
+                )
             }
         }
+        .overlay(alignment: .bottom) {
+            if isMultiSelectMode {
+                batchBar(
+                    visibleIDs: visibleIDs,
+                    activeSelectedIDs: activeSelectedIDs,
+                    selectedNodes: selectedNodes
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .onChange(of: visibleIDs) { _, newIDs in
+            selectedNodeIDs.formIntersection(newIDs)
+        }
+        .confirmationDialog(
+            "确认删除已选 \(activeSelectedIDs.count) 个节点？",
+            isPresented: $pendingBatchDelete,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                store.batchDeleteNodes(activeSelectedIDs)
+                selectedNodeIDs = []
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后可用 ⌘Z 整体撤销；关联连线、联动提醒与父级引用会一并清理。")
+        }
+        .confirmationDialog(
+            "确认顺延法定死线？",
+            isPresented: Binding(
+                get: { pendingBatchShiftDays != nil },
+                set: { presented in
+                    if !presented { pendingBatchShiftDays = nil }
+                }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingBatchShiftDays
+        ) { days in
+            Button("确认顺延", role: .destructive) {
+                store.batchShiftDates(activeSelectedIDs, deltaDays: days)
+                pendingBatchShiftDays = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingBatchShiftDays = nil
+            }
+        } message: { days in
+            Text("所选节点包含法定死线，顺延 \(days) 天可能影响程序期限，请确认后再改期。")
+        }
         .navigationTitle("列表")
+    }
+
+    @ViewBuilder
+    private func groupedList(
+        grouped: [(project: Project, nodes: [Node])],
+        now: Date,
+        activeSelectedIDs: Set<UUID>
+    ) -> some View {
+        if isMultiSelectMode {
+            List {
+                groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
+            }
+            .scrollContentBackground(.hidden)
+            .background(WarmCanvasBackground())
+        } else {
+            List(selection: $store.selectedNodeID) {
+                groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
+            }
+            .scrollContentBackground(.hidden)
+            .background(WarmCanvasBackground())
+        }
+    }
+
+    @ViewBuilder
+    private func groupedSections(
+        _ grouped: [(project: Project, nodes: [Node])],
+        now: Date,
+        activeSelectedIDs: Set<UUID>
+    ) -> some View {
+        ForEach(grouped, id: \.project.id) { group in
+            Section {
+                ForEach(group.nodes) { node in
+                    interactiveRow(node, now: now, activeSelectedIDs: activeSelectedIDs)
+                        .tag(node.id)
+                        .contextMenu { nodeContextMenu(for: node) }
+                }
+            } header: {
+                let overdueCount = group.nodes.filter { $0.isOverdue(relativeTo: now) }.count
+                projectSectionHeader(
+                    group.project,
+                    count: group.nodes.count,
+                    overdueCount: overdueCount
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func interactiveRow(
+        _ node: Node,
+        now: Date,
+        activeSelectedIDs: Set<UUID>
+    ) -> some View {
+        if isMultiSelectMode {
+            Button {
+                toggleSelection(node.id)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: activeSelectedIDs.contains(node.id)
+                        ? "checkmark.circle.fill"
+                        : "circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(
+                            activeSelectedIDs.contains(node.id)
+                                ? Color.accentColor
+                                : Color.secondary
+                        )
+                    nodeRow(node, now: now)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(
+                activeSelectedIDs.contains(node.id)
+                    ? Color.accentColor.opacity(0.08)
+                    : Color.clear
+            )
+        } else {
+            nodeRow(node, now: now)
+        }
+    }
+
+    @ViewBuilder
+    private func nodeContextMenu(for node: Node) -> some View {
+        Menu("设置状态") {
+            ForEach(NodeStatus.allCases) { status in
+                Button {
+                    store.setStatus(node.id, status)
+                } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                }
+            }
+        }
+        Divider()
+        Button("在关系图谱中查看") {
+            store.focusInRelationGraph(.node(node.id))
+        }
+        Button("删除节点", role: .destructive) {
+            store.pendingDeleteNodeID = node.id
+        }
+    }
+
+    private func batchBar(
+        visibleIDs: Set<UUID>,
+        activeSelectedIDs: Set<UUID>,
+        selectedNodes: [Node]
+    ) -> some View {
+        let allSelected = !visibleIDs.isEmpty
+            && activeSelectedIDs.count == visibleIDs.count
+
+        return HStack(spacing: 10) {
+            Text("已选 \(activeSelectedIDs.count) 项")
+                .font(.system(size: 12.5, weight: .semibold))
+                .monospacedDigit()
+
+            Button(allSelected ? "取消全选" : "全选") {
+                selectedNodeIDs = allSelected ? [] : visibleIDs
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+
+            Spacer(minLength: 8)
+
+            Menu("改状态") {
+                ForEach(NodeStatus.allCases) { status in
+                    Button {
+                        store.batchSetStatus(activeSelectedIDs, status: status)
+                    } label: {
+                        Label(status.label, systemImage: status.systemImage)
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(activeSelectedIDs.isEmpty)
+
+            Menu("顺延") {
+                ForEach([1, 3, 7, -1], id: \.self) { days in
+                    Button(days > 0 ? "+\(days) 天" : "\(days) 天") {
+                        requestBatchShift(days, nodes: selectedNodes)
+                    }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(activeSelectedIDs.isEmpty)
+
+            Button("删除", role: .destructive) {
+                pendingBatchDelete = true
+            }
+            .disabled(activeSelectedIDs.isEmpty)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+    }
+
+    private func toggleSelection(_ id: UUID) {
+        if selectedNodeIDs.contains(id) {
+            selectedNodeIDs.remove(id)
+        } else {
+            selectedNodeIDs.insert(id)
+        }
+    }
+
+    private func requestBatchShift(_ days: Int, nodes: [Node]) {
+        if nodes.contains(where: {
+            $0.deadlineKind == .statutory && !$0.status.isTerminal
+        }) {
+            pendingBatchShiftDays = days
+        } else {
+            store.batchShiftDates(Set(nodes.map(\.id)), deltaDays: days)
+        }
     }
 
     // MARK: - Top Filter Chrome
@@ -142,7 +371,7 @@ struct NodeListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 TextField(
-                    "搜索节点、\(store.vocabulary.codeLabel)、范围说明…",
+                    "搜索节点、\(store.vocabulary.codeLabel)、当事人、文档…",
                     text: $searchText
                 )
                     .textFieldStyle(.plain)
@@ -206,6 +435,56 @@ struct NodeListView: View {
             }
 
             Spacer(minLength: 0)
+
+            Menu {
+                ForEach(SortOption.allCases) { option in
+                    Button {
+                        sortOption = option
+                    } label: {
+                        if sortOption == option {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Text(option.title)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 12))
+                    Text(sortOption.title)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("按开始时间、截止日、状态或名称排序")
+
+            Button {
+                withAnimation(.snappy(duration: 0.18)) {
+                    isMultiSelectMode.toggle()
+                    if !isMultiSelectMode { selectedNodeIDs = [] }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isMultiSelectMode
+                        ? "checkmark.circle.fill"
+                        : "checkmark.circle")
+                        .font(.system(size: 12))
+                    Text(isMultiSelectMode ? "完成" : "多选")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(isMultiSelectMode ? Color.accentColor : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(isMultiSelectMode ? "退出多选模式" : "批量改状态、顺延或删除节点")
 
             Button {
                 exportExcel(now: now)
@@ -470,6 +749,7 @@ struct NodeListView: View {
             project.name.localizedCaseInsensitiveContains(query)
                 || (project.caseNumber?.localizedCaseInsensitiveContains(query) ?? false)
                 || (project.court?.localizedCaseInsensitiveContains(query) ?? false)
+                || partySearchText(for: project).localizedCaseInsensitiveContains(query)
         )
 
         let matched = store.nodes(in: project.id).filter { node in
@@ -479,8 +759,67 @@ struct NodeListView: View {
             return node.title.localizedCaseInsensitiveContains(query)
                 || (node.scopeSummary?.localizedCaseInsensitiveContains(query) ?? false)
                 || (node.notes?.localizedCaseInsensitiveContains(query) ?? false)
+                || node.documentLinks.contains {
+                    $0.name.localizedCaseInsensitiveContains(query)
+                        || ($0.note?.localizedCaseInsensitiveContains(query) ?? false)
+                        || $0.urlString.localizedCaseInsensitiveContains(query)
+                }
+                || node.attachments.contains {
+                    $0.displayName.localizedCaseInsensitiveContains(query)
+                }
         }
-        return orderedParentFirst(matched)
+        return sortedNodes(matched, now: now)
+    }
+
+    private func partySearchText(for project: Project) -> String {
+        var parts: [String] = []
+        if let clientName = project.clientName, !clientName.isEmpty {
+            parts.append(clientName)
+        }
+        for reference in project.parties {
+            if let person = store.person(id: reference.personId) {
+                parts.append(person.name)
+                if let phone = person.phone { parts.append(phone) }
+                if let note = person.note { parts.append(note) }
+            }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func sortedNodes(_ nodes: [Node], now: Date) -> [Node] {
+        switch sortOption {
+        case .startDate:
+            return orderedParentFirst(nodes)
+        case .deadline:
+            return nodes.sorted { lhs, rhs in
+                if lhs.end != rhs.end { return lhs.end < rhs.end }
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            }
+        case .status:
+            return nodes.sorted { lhs, rhs in
+                let leftRank = statusSortRank(lhs, now: now)
+                let rightRank = statusSortRank(rhs, now: now)
+                if leftRank != rightRank { return leftRank < rightRank }
+                if lhs.end != rhs.end { return lhs.end < rhs.end }
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            }
+        case .title:
+            return nodes.sorted {
+                $0.title.localizedStandardCompare($1.title) == .orderedAscending
+            }
+        }
+    }
+
+    private func statusSortRank(_ node: Node, now: Date) -> Int {
+        if node.isOverdue(relativeTo: now) { return 0 }
+        switch node.status {
+        case .blocked: return 1
+        case .inProgress: return 2
+        case .waiting: return 3
+        case .notStarted: return 4
+        case .skipped: return 5
+        case .done: return 6
+        }
     }
 
     private func orderedParentFirst(_ nodes: [Node]) -> [Node] {

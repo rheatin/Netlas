@@ -1674,6 +1674,45 @@ let strippedRecent = try! AppData.decode(from: strippedRecentData)
 check("26.5 旧数据无 recentCustomColors 字段时解码为空数组且节点数不变",
       strippedRecent.recentCustomColors.isEmpty && strippedRecent.nodes.count == 15)
 
+// 27. 当事人诉讼地位/归属：枚举完整性、存读往返、旧数据兼容、未知值容错、种子定档、展示文本
+check("27.1 诉讼地位枚举完整：9 个值且标签齐全",
+      PartyRole.allCases.count == 9
+      && Set(PartyRole.allCases.map(\.label)) == ["原告", "被告", "第三人", "申请人", "被申请人", "上诉人", "被上诉人", "申请执行人", "被执行人"])
+check("27.2 归属枚举完整：3 个值且标签齐全",
+      PartySide.allCases.count == 3
+      && Set(PartySide.allCases.map(\.label)) == ["我方", "对方", "其他"])
+let partyProject = Project(name: "角色往返", color: .blue, clientName: "某公司", partyRole: .defendant, partySide: .opposing)
+let partyEncoded = try! JSONEncoder().encode(partyProject)
+let partyDecoded = try! JSONDecoder().decode(Project.self, from: partyEncoded)
+check("27.3 存读往返：partyRole/partySide 不丢失",
+      partyDecoded.partyRole == .defendant && partyDecoded.partySide == .opposing)
+var partyJSONObject = try! JSONSerialization.jsonObject(with: partyEncoded) as! [String: Any]
+partyJSONObject.removeValue(forKey: "partyRole")
+partyJSONObject.removeValue(forKey: "partySide")
+let legacyPartyData = try! JSONSerialization.data(withJSONObject: partyJSONObject)
+let legacyParty = try! JSONDecoder().decode(Project.self, from: legacyPartyData)
+check("27.4 旧数据无 partyRole/partySide 时解码为 nil（未定）且当事人名保留",
+      legacyParty.partyRole == nil && legacyParty.partySide == nil && legacyParty.clientName == "某公司")
+var unknownJSONObject = partyJSONObject
+unknownJSONObject["partyRole"] = "不存在的地位"
+unknownJSONObject["partySide"] = "不存在的归属"
+let unknownPartyData = try! JSONSerialization.data(withJSONObject: unknownJSONObject)
+let unknownParty = try! JSONDecoder().decode(Project.self, from: unknownPartyData)
+check("27.5 未知枚举 raw 值容错解码为 nil，不整档拒读",
+      unknownParty.partyRole == nil && unknownParty.partySide == nil)
+let seedForParty = AppData.seed()
+let seedByID = Dictionary(uniqueKeysWithValues: seedForParty.projects.map { ($0.id, $0) })
+check("27.6 种子定档：华盛主案 原告·我方 / 鼎泰追偿 原告·我方",
+      seedByID[AppData.huashengProjectID]?.partyRole == .plaintiff && seedByID[AppData.huashengProjectID]?.partySide == .ours
+      && seedByID[AppData.dingtaiProjectID]?.partyRole == .plaintiff && seedByID[AppData.dingtaiProjectID]?.partySide == .ours)
+check("27.7 种子定档：星河仲裁 被申请人·我方 / 华盛保全 申请人·我方",
+      seedByID[AppData.xingheProjectID]?.partyRole == .respondent && seedByID[AppData.xingheProjectID]?.partySide == .ours
+      && seedByID[AppData.huashengArchive2024ProjectID]?.partyRole == .applicant && seedByID[AppData.huashengArchive2024ProjectID]?.partySide == .ours)
+check("27.8 clientDisplayText：有地位时前缀标签、无地位时仅当事人名、无当事人为 nil",
+      partyProject.clientDisplayText == "被告 某公司"
+      && Project(name: "无地位", color: .blue, clientName: "某公司").clientDisplayText == "某公司"
+      && Project(name: "无当事人", color: .blue).clientDisplayText == nil)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

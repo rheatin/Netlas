@@ -716,7 +716,7 @@ enum RelationGraphEngine {
             if !includeArchived && project.isArchived { continue }
             let year = projectYearLabel(project: project, nodes: nodesByProject[project.id] ?? [], fallback: now)
             let subtitleParts = [project.caseNumber, project.court].compactMap { $0 }.filter { !$0.isEmpty }
-            let subtitle = subtitleParts.isEmpty ? (project.clientName ?? "案件") : subtitleParts.joined(separator: " · ")
+            let subtitle = subtitleParts.isEmpty ? (project.clientDisplayText ?? "案件") : subtitleParts.joined(separator: " · ")
 
             var bestScore = 0
             var bestReason = ""
@@ -728,6 +728,12 @@ enum RelationGraphEngine {
                 if s > bestScore { bestScore = s; bestReason = "匹配案件" }
             }
             if let client = project.clientName, let s = matchScore(text: client, needle: needle, exact: 840, prefix: 760, contains: 700) {
+                if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+            }
+            if let role = project.partyRole, let s = matchScore(text: role.label, needle: needle, exact: 840, prefix: 760, contains: 700) {
+                if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
+            }
+            if let side = project.partySide, let s = matchScore(text: side.label, needle: needle, exact: 840, prefix: 760, contains: 700) {
                 if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
             }
             if let court = project.court, let s = matchScore(text: court, needle: needle, exact: 740, prefix: 660, contains: 600) {

@@ -12,6 +12,8 @@ struct ProjectEditorSheet: View {
     @State private var name: String
     @State private var caseNumber: String
     @State private var clientName: String
+    @State private var partyRole: PartyRole?
+    @State private var partySide: PartySide?
     @State private var court: String
     @State private var color: ProjectColor
     @State private var customHSB: HSBColor
@@ -27,6 +29,8 @@ struct ProjectEditorSheet: View {
         _name = State(initialValue: project?.name ?? "")
         _caseNumber = State(initialValue: project?.caseNumber ?? "")
         _clientName = State(initialValue: project?.clientName ?? "")
+        _partyRole = State(initialValue: project?.partyRole)
+        _partySide = State(initialValue: project?.partySide)
         _court = State(initialValue: project?.court ?? "")
         _color = State(initialValue: project?.color ?? .blue)
         if let hex = project?.customColorHex, let parsed = HSBColor(hex: hex) {
@@ -73,6 +77,20 @@ struct ProjectEditorSheet: View {
                     TextField("\(vocabulary.projectNoun)名称", text: $name, prompt: Text("例：\(vocabulary.projectNoun)名称"))
                     TextField(vocabulary.codeLabel, text: $caseNumber, prompt: Text(vocabulary.codePlaceholder))
                     TextField(vocabulary.stakeholderLabel, text: $clientName, prompt: Text(vocabulary.stakeholderPlaceholder))
+                    if store.data.workspaceTemplate == .legal {
+                        Picker("诉讼地位", selection: $partyRole) {
+                            Text("未定").tag(nil as PartyRole?)
+                            ForEach(PartyRole.allCases) { role in
+                                Text(role.label).tag(Optional(role))
+                            }
+                        }
+                        Picker("归属", selection: $partySide) {
+                            Text("未定").tag(nil as PartySide?)
+                            ForEach(PartySide.allCases) { side in
+                                Text(side.label).tag(Optional(side))
+                            }
+                        }
+                    }
                     TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
                 }
 
@@ -367,6 +385,8 @@ struct ProjectEditorSheet: View {
             }
             existing.caseNumber = normalizedOptional(caseNumber)
             existing.clientName = normalizedOptional(clientName)
+            existing.partyRole = partyRole
+            existing.partySide = partySide
             existing.court = normalizedOptional(court)
             existing.isArchived = isArchived
             existing.folderPath = folderPath
@@ -379,6 +399,8 @@ struct ProjectEditorSheet: View {
                 customColorHex: color == .custom ? workingCustomHex : nil,
                 caseNumber: normalizedOptional(caseNumber),
                 clientName: normalizedOptional(clientName),
+                partyRole: partyRole,
+                partySide: partySide,
                 court: normalizedOptional(court),
                 blueprintID: selectedBlueprintID
             )

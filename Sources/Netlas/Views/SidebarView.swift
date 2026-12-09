@@ -392,6 +392,16 @@ struct SidebarView: View {
                             .background(Color.red.opacity(0.14), in: Capsule())
                             .help("\(overdueCount) 个节点已逾期")
                     }
+
+                    if let role = project.partyRole {
+                        Text(role.label)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(partyBadgeColor(project))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(partyBadgeColor(project).opacity(0.14), in: Capsule())
+                            .help(project.partySide.map { "当事人归属：\($0.label)" } ?? "当事人诉讼地位")
+                    }
                 }
                 .padding(.top, 1)
             }
@@ -529,6 +539,8 @@ struct SidebarView: View {
         if project.name.localizedCaseInsensitiveContains(q) { return true }
         if let caseNumber = project.caseNumber, caseNumber.localizedCaseInsensitiveContains(q) { return true }
         if let client = project.clientName, client.localizedCaseInsensitiveContains(q) { return true }
+        if let role = project.partyRole, role.label.localizedCaseInsensitiveContains(q) { return true }
+        if let side = project.partySide, side.label.localizedCaseInsensitiveContains(q) { return true }
         if let court = project.court, court.localizedCaseInsensitiveContains(q) { return true }
         return false
     }
@@ -536,6 +548,15 @@ struct SidebarView: View {
     private func filteredProjects(from projects: [Project]) -> [Project] {
         guard !trimmedQuery.isEmpty else { return projects }
         return projects.filter(projectMatchesQuery)
+    }
+
+    /// 当事人地位胶囊的着色：我方跟随案件标识色，对方用红色（与逾期胶囊同语义），其他/未定用中性灰。
+    private func partyBadgeColor(_ project: Project) -> Color {
+        switch project.partySide {
+        case .ours: return project.displayColor
+        case .opposing: return .red
+        case .other, nil: return .secondary
+        }
     }
 
     private func nonEmpty(_ text: String?) -> String? {

@@ -14,7 +14,7 @@ struct PartyDraft: Identifiable {
 /// 新建 / 编辑案件（项目）弹窗。
 /// 传入 `project == nil` 时创建新案件；传入已有 `Project` 时进入编辑态，支持归档与删除。
 struct ProjectEditorSheet: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let project: Project?
 
     @Environment(\.dismiss) private var dismiss

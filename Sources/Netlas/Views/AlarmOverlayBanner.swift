@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 应用内常驻闹钟横幅：置顶显示最近一条到期闹钟，支持查看、推迟、标记处理与确认。
 struct AlarmOverlayBanner: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
 
     var body: some View {
         if let alarm = store.activeAlarms.first {

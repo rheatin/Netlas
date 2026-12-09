@@ -3,8 +3,14 @@ import AppKit
 
 /// 确保单主窗口应用关闭最后窗口即退出，且冷启动遇到系统空窗口恢复态时自动拉起主窗口。
 final class NetlasAppDelegate: NSObject, NSApplicationDelegate {
+    var onWillTerminate: (() -> Void)?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -24,7 +30,7 @@ final class NetlasAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct NetlasApp: App {
     @NSApplicationDelegateAdaptor(NetlasAppDelegate.self) private var appDelegate
-    @StateObject private var store = AppStore(
+    @State private var store = AppStore(
         useSeedOnly: ProcessInfo.processInfo.arguments.contains("-useSeed"),
         initialDataOverride: ProcessInfo.processInfo.arguments.contains("-stressTest200")
             ? AppData.stressTest()
@@ -35,7 +41,7 @@ struct NetlasApp: App {
     var body: some Scene {
         Window("Netlas", id: "main") {
             ContentView()
-                .environmentObject(store)
+                .environment(store)
                 .environmentObject(updater)
                 .environment(\.locale, Locale(identifier: "zh_CN"))
         }

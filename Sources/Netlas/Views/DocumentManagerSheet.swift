@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// 单节点完整卷宗管理弹窗：分类筛选、拖放、Quick Look、重新定位与原地引用说明。
 struct DocumentManagerSheet: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let nodeID: UUID
 
     @Environment(\.dismiss) private var dismiss

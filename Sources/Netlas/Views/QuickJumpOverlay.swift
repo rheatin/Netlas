@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 全局快速定位浮层：在办/归档案件、节点与跨案备注的统一检索入口。
 struct QuickJumpOverlay: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var query = ""

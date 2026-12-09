@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import Observation
 
 /// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
 struct ProjectEditorPartyInput {
@@ -28,72 +29,97 @@ struct ProjectEditorInput {
 /// 应用状态中心：持有全部数据，是视图的单一事实源。
 /// 视图只通过这里读写数据；持久化走 DataStore 协议。
 @MainActor
-final class AppStore: ObservableObject {
-    @Published private(set) var data: AppData
-    @Published var selectedNodeID: UUID?
-    @Published var selectedProjectID: UUID?
+@Observable
+final class AppStore {
+    private(set) var data: AppData {
+        didSet { dataRevision &+= 1 }
+    }
+    var selectedNodeID: UUID?
+    var selectedProjectID: UUID?
     /// 人员库当前选中的人员（⌘K 人员跳转与列表共用）。
-    @Published var selectedPersonID: UUID?
+    var selectedPersonID: UUID?
     /// 待确认删除的节点 id（由菜单/右键菜单发起，ContentView 弹确认框）。
-    @Published var pendingDeleteNodeID: UUID?
+    var pendingDeleteNodeID: UUID?
     /// 待确认载入律师示例数据（由菜单发起，ContentView 弹确认框）。
-    @Published var pendingResetToSeed: Bool = false
+    var pendingResetToSeed: Bool = false
     /// 是否显示已归档案件/项目。
-    @Published var showArchivedProjects: Bool = false
+    var showArchivedProjects: Bool = false
     /// 正在编辑的案件/项目 id（供项目编辑 sheet 使用）。
-    @Published var editingProjectID: UUID?
+    var editingProjectID: UUID?
     /// 当前在侧栏聚焦的单个案件 id；nil 表示查看「全部在办案件」。
-    @Published var focusedProjectID: UUID?
+    var focusedProjectID: UUID?
     /// 关系图谱当前聚焦的节点或案件；nil 时由 RelationGraphView 自动解析。
-    @Published var relationFocus: RelationFocus?
+    var relationFocus: RelationFocus?
     /// 是否显示全局快速定位浮层（⌘K）。
-    @Published var showQuickJump: Bool = false
+    var showQuickJump: Bool = false
     /// 菜单 ⌘⌥I 触发节点详情显隐；ContentView 消费后按工具栏同一逻辑切换。
-    @Published var toggleInspectorTrigger: UInt64 = 0
+    var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
-    @Published var showWorkspaceSettings: Bool = false
+    var showWorkspaceSettings: Bool = false
     /// 设置面板初始标签：0 行业模板 / 1 通知与闹钟 / 2 数据备份与导出 / 3 软件更新。
-    @Published var workspaceSettingsTab: Int = 0
+    var workspaceSettingsTab: Int = 0
     /// 新建项目弹窗（工具栏与空工作区欢迎页共用）。
-    @Published var showNewProjectSheet: Bool = false
+    var showNewProjectSheet: Bool = false
     /// 待确认载入当前行业示范数据。
-    @Published var pendingDemoReset: Bool = false
+    var pendingDemoReset: Bool = false
     /// 待确认清空当前工作区回到空白欢迎页。
-    @Published var pendingClearWorkspace: Bool = false
+    var pendingClearWorkspace: Bool = false
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
-    @Published var requestedView: AppView?
+    var requestedView: AppView?
     /// 撤销 / 重做快照（AppData 为纯值类型，最多保留 40 步）。
-    @Published private(set) var undoStack: [AppData] = []
-    @Published private(set) var redoStack: [AppData] = []
+    private(set) var undoStack: [AppData] = []
+    private(set) var redoStack: [AppData] = []
 
     /// 数据文件损坏时回退到种子数据，置位供界面/报告说明。
-    @Published private(set) var didFallbackToSeed = false
+    private(set) var didFallbackToSeed = false
     /// 数据内容版本号：任何写回数据的路径都会自增，供画布/总览缓存失效；
     /// 选中节点等纯 UI 状态绝不自增（v0.2.2 点击性能）。
-    @Published private(set) var dataRevision: UInt64 = 0
-    @Published private(set) var lastError: String?
+    private(set) var dataRevision: UInt64 = 0
+    private(set) var lastError: String?
     /// 未来版本数据或损坏文件回退时开启只读保护，绝不覆盖磁盘原文件。
-    @Published private(set) var isWriteProtectedForSafety: Bool = false
-    @Published private(set) var safetyBannerMessage: String? = nil
-    @Published private(set) var lastBackupURL: URL? = nil
+    private(set) var isWriteProtectedForSafety: Bool = false
+    private(set) var safetyBannerMessage: String? = nil
+    private(set) var lastBackupURL: URL? = nil
     /// 当前触发的应用内闹钟（需用户确认或推迟）。
-    @Published private(set) var activeAlarms: [ActiveAlarmItem] = []
+    private(set) var activeAlarms: [ActiveAlarmItem] = []
 
-    private let store: DataStore
-    private let useSeedOnly: Bool
+    @ObservationIgnored private let store: DataStore
+    @ObservationIgnored private let useSeedOnly: Bool
     let reminderScheduler = ReminderScheduler()
     let calendarSync = CalendarSyncService()
     /// 日历同步状态镜像（供设置页展示；服务本身在后台队列工作）。
-    @Published private(set) var calendarAuthState: CalendarSyncService.Authorization = .notDetermined
-    @Published private(set) var calendarLastSyncError: String?
-    @Published private(set) var calendarLastSyncDate: Date?
-    @Published private(set) var calendarSyncedCount: Int = 0
+    private(set) var calendarAuthState: CalendarSyncService.Authorization = .notDetermined
+    private(set) var calendarLastSyncError: String?
+    private(set) var calendarLastSyncDate: Date?
+    private(set) var calendarSyncedCount: Int = 0
     /// 正在回写日历事件标识时置位，避免回写触发的落盘再次进入同步。
-    private var isApplyingCalendarIdentifiers = false
-    private var lastUndoCoalescingKey: String?
-    private var lastUndoTime: Date = .distantPast
-    private var acknowledgedAlarmKeys: Set<String> = []
-    private var alarmTickerTask: Task<Void, Never>?
+    @ObservationIgnored private var isApplyingCalendarIdentifiers = false
+    @ObservationIgnored private var lastUndoCoalescingKey: String?
+    @ObservationIgnored private var lastUndoTime: Date = .distantPast
+    @ObservationIgnored private var acknowledgedAlarmKeys: Set<String> = []
+    @ObservationIgnored private var alarmTickerTask: Task<Void, Never>?
+
+    // MARK: - O(1) 索引缓存（按 dataRevision 懒刷新）
+
+    @ObservationIgnored private var indexCacheRevision: UInt64 = .max
+    @ObservationIgnored private var nodeByIDCache: [UUID: Node] = [:]
+    @ObservationIgnored private var projectByIDCache: [UUID: Project] = [:]
+    @ObservationIgnored private var personByIDCache: [UUID: Person] = [:]
+    @ObservationIgnored private var linksByNodeIDCache: [UUID: [NodeLink]] = [:]
+    @ObservationIgnored private var childrenByParentIDCache: [UUID: [Node]] = [:]
+    @ObservationIgnored private var referenceCountByPersonIDCache: [UUID: Int] = [:]
+    @ObservationIgnored private var adjacencyCache: [UUID: [UUID]] = [:]
+    @ObservationIgnored private var nodesByProjectIDCache: [UUID: [Node]] = [:]
+
+    // MARK: - 防抖后台落盘
+
+    @ObservationIgnored private let saveQueue = DispatchQueue(
+        label: "com.char.netlas.persist",
+        qos: .utility
+    )
+    @ObservationIgnored private var debouncedSaveWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var hasPendingDebouncedSave = false
+    @ObservationIgnored private var saveGeneration: UInt64 = 0
 
     init(
         store: DataStore = JSONFileStore(),
@@ -181,6 +207,7 @@ final class AppStore: ObservableObject {
     // MARK: - 撤销 / 重做
 
     func undo() {
+        flushPendingSave()
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(data)
         trimUndoStacks()
@@ -192,6 +219,7 @@ final class AppStore: ObservableObject {
     }
 
     func redo() {
+        flushPendingSave()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(data)
         trimUndoStacks()
@@ -308,51 +336,118 @@ final class AppStore: ObservableObject {
     }
 
     func project(with id: UUID) -> Project? {
-        data.projects.first { $0.id == id }
+        ensureIndexCache()
+        return projectByIDCache[id]
     }
 
     func node(with id: UUID) -> Node? {
-        data.nodes.first { $0.id == id }
+        ensureIndexCache()
+        return nodeByIDCache[id]
     }
 
     func nodes(in projectID: UUID) -> [Node] {
-        data.nodes.filter { $0.projectID == projectID }
+        ensureIndexCache()
+        return (nodesByProjectIDCache[projectID] ?? [])
             .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
     }
 
+    /// 按 `dataRevision` 懒重建全部 O(1) 索引；任何 `data` 变更都会让 revision 前进，
+    /// 因此本方法返回后缓存永不陈旧。
+    private func ensureIndexCache() {
+        guard indexCacheRevision != dataRevision else { return }
+
+        var nodeByID: [UUID: Node] = [:]
+        nodeByID.reserveCapacity(data.nodes.count)
+        var nodesByProjectID: [UUID: [Node]] = [:]
+        nodesByProjectID.reserveCapacity(data.projects.count)
+        var childrenByParentID: [UUID: [Node]] = [:]
+        var adjacency: [UUID: [UUID]] = [:]
+        adjacency.reserveCapacity(data.nodes.count)
+
+        for node in data.nodes {
+            nodeByID[node.id] = node
+            nodesByProjectID[node.projectID, default: []].append(node)
+            if let parentID = node.parentID {
+                childrenByParentID[parentID, default: []].append(node)
+                adjacency[node.id, default: []].append(parentID)
+                adjacency[parentID, default: []].append(node.id)
+            }
+        }
+
+        var projectByID: [UUID: Project] = [:]
+        projectByID.reserveCapacity(data.projects.count)
+        var referenceCountByPersonID: [UUID: Int] = [:]
+        for project in data.projects {
+            projectByID[project.id] = project
+            for reference in project.parties {
+                referenceCountByPersonID[reference.personId, default: 0] += 1
+            }
+        }
+
+        var personByID: [UUID: Person] = [:]
+        personByID.reserveCapacity(data.persons.count)
+        for person in data.persons {
+            personByID[person.id] = person
+        }
+
+        var linksByNodeID: [UUID: [NodeLink]] = [:]
+        linksByNodeID.reserveCapacity(data.nodes.count)
+        for link in data.links {
+            linksByNodeID[link.sourceNodeID, default: []].append(link)
+            linksByNodeID[link.targetNodeID, default: []].append(link)
+            adjacency[link.sourceNodeID, default: []].append(link.targetNodeID)
+            adjacency[link.targetNodeID, default: []].append(link.sourceNodeID)
+        }
+
+        nodeByIDCache = nodeByID
+        projectByIDCache = projectByID
+        personByIDCache = personByID
+        linksByNodeIDCache = linksByNodeID
+        childrenByParentIDCache = childrenByParentID
+        referenceCountByPersonIDCache = referenceCountByPersonID
+        adjacencyCache = adjacency
+        nodesByProjectIDCache = nodesByProjectID
+        indexCacheRevision = dataRevision
+    }
+
     func children(of nodeID: UUID) -> [Node] {
-        data.nodes.filter { $0.parentID == nodeID }
+        ensureIndexCache()
+        return (childrenByParentIDCache[nodeID] ?? [])
             .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
     }
 
     // MARK: - 关联查询（以 data.links 为单一事实源）
 
     func links(from nodeID: UUID) -> [NodeLink] {
-        data.links.filter { $0.sourceNodeID == nodeID }
+        ensureIndexCache()
+        return (linksByNodeIDCache[nodeID] ?? []).filter { $0.sourceNodeID == nodeID }
     }
 
     func links(to nodeID: UUID) -> [NodeLink] {
-        data.links.filter { $0.targetNodeID == nodeID }
+        ensureIndexCache()
+        return (linksByNodeIDCache[nodeID] ?? []).filter { $0.targetNodeID == nodeID }
     }
 
     func links(involving nodeID: UUID) -> [NodeLink] {
-        data.links.filter { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+        ensureIndexCache()
+        return linksByNodeIDCache[nodeID] ?? []
     }
 
     /// 该节点所有先决依赖的上游源节点 id 列表。
     func dependencySourceIDs(of nodeID: UUID) -> [UUID] {
-        data.links
-            .filter { $0.targetNodeID == nodeID && $0.kind == .dependency }
+        links(to: nodeID)
+            .filter { $0.kind == .dependency }
             .map(\.sourceNodeID)
     }
 
     /// 依赖于该节点的下游节点（反向先决依赖，Inspector「被依赖」区用）。
     func dependents(of nodeID: UUID) -> [Node] {
         let targetIDs = Set(
-            data.links
-                .filter { $0.sourceNodeID == nodeID && $0.kind == .dependency }
+            links(from: nodeID)
+                .filter { $0.kind == .dependency }
                 .map(\.targetNodeID)
         )
+        ensureIndexCache()
         return data.nodes.filter { targetIDs.contains($0.id) }
     }
 
@@ -381,8 +476,8 @@ final class AppStore: ObservableObject {
         while let current = stack.popLast() {
             if current == sourceID { return true }
             guard visited.insert(current).inserted else { continue }
-            let nextIDs = data.links
-                .filter { $0.id != ignoringLinkID && $0.kind == .dependency && $0.sourceNodeID == current }
+            let nextIDs = links(from: current)
+                .filter { $0.id != ignoringLinkID && $0.kind == .dependency }
                 .map(\.targetNodeID)
             stack.append(contentsOf: nextIDs)
         }
@@ -393,25 +488,12 @@ final class AppStore: ObservableObject {
     /// nil 表示无选中。
     func relatedNodeIDs(for selectedID: UUID?) -> Set<UUID>? {
         guard let selectedID else { return nil }
-        // 单次线性建邻接表（O(V + E)）：旧实现每访问一个节点都要全表扫 links/children，
-        // 200 节点压力下点击会退化为 O(V * E)（v0.2.2 性能）。
-        var adjacency: [UUID: [UUID]] = [:]
-        adjacency.reserveCapacity(data.nodes.count)
-        for node in data.nodes {
-            if let parentID = node.parentID {
-                adjacency[node.id, default: []].append(parentID)
-                adjacency[parentID, default: []].append(node.id)
-            }
-        }
-        for link in data.links {
-            adjacency[link.sourceNodeID, default: []].append(link.targetNodeID)
-            adjacency[link.targetNodeID, default: []].append(link.sourceNodeID)
-        }
+        ensureIndexCache()
 
         var related: Set<UUID> = [selectedID]
         var stack = [selectedID]
         while let current = stack.popLast() {
-            guard let neighbors = adjacency[current] else { continue }
+            guard let neighbors = adjacencyCache[current] else { continue }
             for neighbor in neighbors where related.insert(neighbor).inserted {
                 stack.append(neighbor)
             }
@@ -561,18 +643,78 @@ final class AppStore: ObservableObject {
     // MARK: - 持久化与演示数据重置
 
     func save() {
+        flushPendingSave()
         // 任何 save 路径都代表数据可能已改变；先自增再走种子/只读早退，保证内存态缓存也失效。
         dataRevision &+= 1
         syncRemindersAndBadge()
         guard !useSeedOnly else { return }
         guard !isWriteProtectedForSafety else { return }
         do {
-            try store.save(data)
+            try saveQueue.sync { try store.save(data) }
             lastError = nil
         } catch {
             lastError = "保存失败：\(error.localizedDescription)"
             return
         }
+        syncCalendarAfterSave()
+    }
+
+    /// 高频输入（Inspector 标题/备注、人员备注）用的防抖后台落盘：
+    /// 内存状态立即生效，磁盘写入在 0.25s 后于串行 I/O 队列执行。
+    func saveDebounced(delay: TimeInterval = 0.25) {
+        dataRevision &+= 1
+        syncRemindersAndBadge()
+        guard !useSeedOnly, !isWriteProtectedForSafety else { return }
+
+        hasPendingDebouncedSave = true
+        debouncedSaveWorkItem?.cancel()
+        saveGeneration &+= 1
+        let generation = saveGeneration
+        let snapshot = data
+        let store = self.store
+
+        let workItem = DispatchWorkItem { [weak self] in
+            let errorMessage: String?
+            do {
+                try store.save(snapshot)
+                errorMessage = nil
+            } catch {
+                errorMessage = "保存失败：\(error.localizedDescription)"
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.saveGeneration == generation {
+                    self.hasPendingDebouncedSave = false
+                    if let errorMessage { self.lastError = errorMessage }
+                }
+                self.syncRemindersAndBadge()
+                self.syncCalendarAfterSave()
+            }
+        }
+        debouncedSaveWorkItem = workItem
+        saveQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    /// 同步冲刷任何待写防抖快照；退出应用、撤销/导入/重置与显式 save 前调用。
+    func flushPendingSave() {
+        debouncedSaveWorkItem?.cancel()
+        debouncedSaveWorkItem = nil
+        saveGeneration &+= 1
+        guard hasPendingDebouncedSave else { return }
+        hasPendingDebouncedSave = false
+        guard !useSeedOnly, !isWriteProtectedForSafety else {
+            syncRemindersAndBadge()
+            return
+        }
+        do {
+            try saveQueue.sync { try store.save(data) }
+            lastError = nil
+        } catch {
+            lastError = "保存失败：\(error.localizedDescription)"
+            syncRemindersAndBadge()
+            return
+        }
+        syncRemindersAndBadge()
         syncCalendarAfterSave()
     }
 
@@ -607,7 +749,7 @@ final class AppStore: ObservableObject {
         }
         guard touched else { return }
         dataRevision &+= 1
-        try? store.save(data)
+        try? saveQueue.sync { try store.save(data) }
     }
 
     /// 设置页入口：请求日历完全访问授权（系统弹窗由用户点）；获批后立即做一次对账同步。
@@ -648,6 +790,7 @@ final class AppStore: ObservableObject {
     }
 
     func loadLegalSeed() {
+        flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
         data = AppData.seed()
@@ -667,6 +810,7 @@ final class AppStore: ObservableObject {
 
     /// 清空当前工作区回到全新空白欢迎页（保留所选行业模板，且支持 ⌘Z 撤销）。
     func resetToEmptyWorkspace() {
+        flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
         data = AppData.empty(template: data.workspaceTemplate)
@@ -851,6 +995,7 @@ final class AppStore: ObservableObject {
     }
 
     func loadDemoDataForCurrentTemplate() {
+        flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
         let template = data.workspaceTemplate
@@ -892,6 +1037,7 @@ final class AppStore: ObservableObject {
     }
 
     func importBackup(_ imported: AppData) {
+        flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
         data = imported
@@ -967,7 +1113,7 @@ final class AppStore: ObservableObject {
 
     // MARK: - 节点变更
 
-    func updateNode(_ node: Node) {
+    func updateNode(_ node: Node, debounced: Bool = false) {
         guard let index = data.nodes.firstIndex(where: { $0.id == node.id }) else { return }
         recordUndoSnapshot(coalescingKey: "node-\(node.id.uuidString)")
         let oldNode = data.nodes[index]
@@ -1010,7 +1156,11 @@ final class AppStore: ObservableObject {
             }
         }
 
-        save()
+        if debounced {
+            saveDebounced()
+        } else {
+            save()
+        }
     }
 
     func setStatus(_ nodeID: UUID, _ status: NodeStatus) {
@@ -1270,7 +1420,8 @@ final class AppStore: ObservableObject {
     }
 
     func person(id: UUID) -> Person? {
-        data.persons.first { $0.id == id }
+        ensureIndexCache()
+        return personByIDCache[id]
     }
 
     /// 某人参与的全部案件（项目 + 该案的引用），按项目顺序。
@@ -1281,8 +1432,13 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func referenceCount(forPerson id: UUID) -> Int {
+        ensureIndexCache()
+        return referenceCountByPersonIDCache[id] ?? 0
+    }
+
     func caseCount(forPerson id: UUID) -> Int {
-        data.projects.reduce(0) { $0 + ($1.parties.contains { $0.personId == id } ? 1 : 0) }
+        referenceCount(forPerson: id)
     }
 
     /// 视图统一入口：项目的当事人展示文本（人员库解析）。

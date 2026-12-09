@@ -235,7 +235,7 @@ struct InspectorSlideHost: NSViewRepresentable {
 }
 
 private struct InspectorDrawerContent: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @ObservedObject var panelModel: InspectorPanelModel
 
     var body: some View {

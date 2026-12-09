@@ -32,7 +32,7 @@ private struct InspectorDocumentTaskKey: Equatable {
 /// Inspector（右侧抽屉）：选中节点的完整编辑器。
 /// 各卡片均为独立 View 类型，避免一个巨型泛型 TupleView 在打开或切换节点时触发昂贵类型解析。
 struct InspectorView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let nodeID: UUID?
 
     @State private var titleDraft = ""
@@ -119,19 +119,19 @@ struct InspectorView: View {
         }
         .onChange(of: titleDraft) { _, newValue in
             guard !isSyncingDrafts, let current = store.node(with: nodeID), current.title != newValue else { return }
-            inspectorUpdateNode(store, nodeID: nodeID) { $0.title = newValue }
+            inspectorUpdateNode(store, nodeID: nodeID, debounced: true) { $0.title = newValue }
         }
         .onChange(of: scopeDraft) { _, newValue in
             guard !isSyncingDrafts else { return }
             let normalized: String? = newValue.isEmpty ? nil : newValue
             guard let current = store.node(with: nodeID), current.scopeSummary != normalized else { return }
-            inspectorUpdateNode(store, nodeID: nodeID) { $0.scopeSummary = normalized }
+            inspectorUpdateNode(store, nodeID: nodeID, debounced: true) { $0.scopeSummary = normalized }
         }
         .onChange(of: notesDraft) { _, newValue in
             guard !isSyncingDrafts else { return }
             let normalized: String? = newValue.isEmpty ? nil : newValue
             guard let current = store.node(with: nodeID), current.notes != normalized else { return }
-            inspectorUpdateNode(store, nodeID: nodeID) { $0.notes = normalized }
+            inspectorUpdateNode(store, nodeID: nodeID, debounced: true) { $0.notes = normalized }
         }
         .onChange(of: node.title) { _, newValue in
             if titleDraft != newValue { titleDraft = newValue }
@@ -205,7 +205,7 @@ private struct InspectorHeaderBar: View {
 }
 
 private struct InspectorDeadlineBanner: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let isOverdue: Bool
     let now: Date
@@ -406,7 +406,7 @@ private struct InspectorProgressBadge: View {
 }
 
 private struct InspectorBasicInfoCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
     @Binding var titleDraft: String
@@ -594,7 +594,7 @@ private struct InspectorBasicInfoCard: View {
 }
 
 private struct InspectorTimingCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
     @Binding var openDateField: InspectorDateField?
@@ -651,7 +651,7 @@ private struct InspectorTimingCard: View {
 }
 
 private struct InspectorDateRow: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
     let field: InspectorDateField
@@ -957,7 +957,7 @@ private struct InspectorDateRow: View {
 }
 
 private struct InspectorChecklistCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
 
@@ -1037,7 +1037,7 @@ private struct InspectorChecklistCard: View {
 }
 
 private struct InspectorRemindersCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
 
@@ -1274,7 +1274,7 @@ private struct InspectorRemindersCard: View {
 }
 
 private struct InspectorReminderRow: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let rule: ReminderRule
     let node: Node
     let nodeID: UUID
@@ -1423,7 +1423,7 @@ private struct InspectorReminderRow: View {
 }
 
 private struct InspectorDocumentsCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
 
@@ -1710,7 +1710,7 @@ private struct InspectorDocumentsCard: View {
 }
 
 private struct InspectorOrganizationCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
     let currentProject: Project?
@@ -1848,7 +1848,7 @@ private struct InspectorOrganizationCard: View {
 }
 
 private struct InspectorLinksCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
     let relatedLinks: [NodeLink]
@@ -1907,7 +1907,7 @@ private struct InspectorLinksCard: View {
 }
 
 private struct InspectorLinkRow: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let link: NodeLink
     let currentNodeID: UUID
     let onEdit: () -> Void
@@ -2010,7 +2010,7 @@ private struct InspectorLinkRow: View {
 }
 
 private struct InspectorDangerCard: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let node: Node
     let nodeID: UUID
 
@@ -2045,11 +2045,12 @@ private struct InspectorDangerCard: View {
 private func inspectorUpdateNode(
     _ store: AppStore,
     nodeID: UUID,
+    debounced: Bool = false,
     _ mutate: (inout Node) -> Void
 ) {
     guard var node = store.node(with: nodeID) else { return }
     mutate(&node)
-    store.updateNode(node)
+    store.updateNode(node, debounced: debounced)
 }
 
 @MainActor

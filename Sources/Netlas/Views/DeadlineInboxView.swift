@@ -25,7 +25,7 @@ struct DeadlineInboxView: View {
         }
     }
 
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeFilter: SectionFilter = .all

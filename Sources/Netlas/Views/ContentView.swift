@@ -4,7 +4,7 @@ import AppKit
 /// 主界面：NavigationSplitView（侧栏 + 内容区 + Inspector）。
 /// 视图切换用顶部工具栏 segmented control；上次视图与窗口大小用 @AppStorage 记住。
 struct ContentView: View {
-    @EnvironmentObject var store: AppStore
+    @Environment(AppStore.self) private var store
     @EnvironmentObject var updater: UpdateService
 
     @State private var currentView: AppView
@@ -12,7 +12,6 @@ struct ContentView: View {
     @State private var lastInspectorNodeID: UUID?
     @State private var safetyBannerDismissed = false
     @State private var dismissedUpdateVersion: String?
-    @AppStorage("netlas.inspectorWidth") private var inspectorWidth: Double = 344
     /// 窗口尺寸保存的防抖任务（拖动改尺寸时只在停稳后写一次，见 saveWindowSize）。
     @State private var windowSizeSaveTask: Task<Void, Never>?
     @AppStorage("netlas.windowWidth") private var storedWidth: Double = 1280
@@ -57,6 +56,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        @Bindable var bindableStore = store
         // 三栏最小宽度之和必须 ≤ 窗口最小宽度 1100，否则小窗口下必有栏被压裁：
         // 侧栏 230 + 正文 560 + Inspector 280 = 1070 ≤ 1100 ✓
         NavigationSplitView {
@@ -82,14 +82,7 @@ struct ContentView: View {
                     }
 
                 // 始终保持挂载在屏幕右侧外，开启/关闭仅走 Core Animation 层平移。
-                InspectorSlideHost(
-                    store: store,
-                    selectedNodeID: store.selectedNodeID,
-                    width: displayedDrawerWidth,
-                    onWidthCommit: { finalWidth in
-                        inspectorWidth = finalWidth
-                    }
-                )
+                InspectorSlideBridge(store: store, lastInspectorNodeID: $lastInspectorNodeID)
                 .zIndex(6)
             }
             .clipped()
@@ -133,12 +126,7 @@ struct ContentView: View {
                 }
                 .help("新建（⌘N）")
 
-                Button {
-                    toggleInspector()
-                } label: {
-                    Label("节点详情", systemImage: "sidebar.trailing")
-                }
-                .help("显示或收起节点详情")
+                InspectorToggleButton(store: store, lastInspectorNodeID: $lastInspectorNodeID)
             }
         }
         .onChange(of: currentView) { _, newValue in
@@ -154,6 +142,9 @@ struct ContentView: View {
             toggleInspector()
         }
         .onAppear {
+            (NSApp.delegate as? NetlasAppDelegate)?.onWillTerminate = {
+                store.flushPendingSave()
+            }
             applyDebugLaunchArgs()
             restoreWindowSize()
             updater.startAutoCheckTimer()
@@ -172,19 +163,15 @@ struct ContentView: View {
         .onPreferenceChange(WindowSizeKey.self) { newSize in
             saveWindowSize(newSize)
         }
-        .sheet(isPresented: $store.showNewProjectSheet) {
+        .sheet(isPresented: $bindableStore.showNewProjectSheet) {
             ProjectEditorSheet(store: store)
         }
         .sheet(item: editingProjectBinding) { project in
             ProjectEditorSheet(store: store, project: project)
         }
-        .sheet(isPresented: $store.showWorkspaceSettings) {
+        .sheet(isPresented: $bindableStore.showWorkspaceSettings) {
             WorkspaceSettingsSheet(store: store, initialTab: store.workspaceSettingsTab)
                 .environmentObject(updater)
-        }
-        .onChange(of: store.selectedNodeID) { _, newValue in
-            guard let newValue else { return }
-            lastInspectorNodeID = newValue
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
@@ -204,7 +191,7 @@ struct ContentView: View {
         }
         .confirmationDialog(
             "载入律师示例数据？",
-            isPresented: $store.pendingResetToSeed,
+            isPresented: $bindableStore.pendingResetToSeed,
             titleVisibility: .visible
         ) {
             Button("替换为示例数据", role: .destructive) {
@@ -216,7 +203,7 @@ struct ContentView: View {
         }
         .confirmationDialog(
             "载入当前行业示范数据？",
-            isPresented: $store.pendingDemoReset,
+            isPresented: $bindableStore.pendingDemoReset,
             titleVisibility: .visible
         ) {
             Button("替换为示范数据", role: .destructive) {
@@ -228,7 +215,7 @@ struct ContentView: View {
         }
         .confirmationDialog(
             "清空为空白工作区？",
-            isPresented: $store.pendingClearWorkspace,
+            isPresented: $bindableStore.pendingClearWorkspace,
             titleVisibility: .visible
         ) {
             Button("清空并回到空白页", role: .destructive) {
@@ -356,10 +343,6 @@ struct ContentView: View {
             set: { if $0 == nil { store.editingProjectID = nil } })
     }
 
-    private var displayedDrawerWidth: CGFloat {
-        min(max(CGFloat(inspectorWidth), 300), 420)
-    }
-
     /// 工具栏按钮与菜单 ⌘⌥I 共用的 Inspector 显隐逻辑。
     private func toggleInspector() {
         if let selected = store.selectedNodeID {
@@ -438,5 +421,49 @@ struct ContentView: View {
                 storedHeight = height
             }
         }
+    }
+}
+
+/// Inspector 滑入/滑出宿主本身唯一读取 `selectedNodeID` 的叶子视图：
+/// ContentView.body / NavigationSplitView / SidebarView 不再因点选节点而重算。
+private struct InspectorSlideBridge: View {
+    let store: AppStore
+    @Binding var lastInspectorNodeID: UUID?
+    @AppStorage("netlas.inspectorWidth") private var inspectorWidth: Double = 344
+
+    var body: some View {
+        InspectorSlideHost(
+            store: store,
+            selectedNodeID: store.selectedNodeID,
+            width: CGFloat(min(max(inspectorWidth, 300), 420)),
+            onWidthCommit: { finalWidth in
+                inspectorWidth = min(420, max(300, finalWidth))
+            }
+        )
+        .onChange(of: store.selectedNodeID) { _, newValue in
+            guard let newValue else { return }
+            lastInspectorNodeID = newValue
+        }
+    }
+}
+
+/// 工具栏「节点详情」叶子按钮：只在点击动作内读取选中态，不把观察依赖带进 ContentView.body。
+private struct InspectorToggleButton: View {
+    let store: AppStore
+    @Binding var lastInspectorNodeID: UUID?
+
+    var body: some View {
+        Button {
+            if let selected = store.selectedNodeID {
+                lastInspectorNodeID = selected
+                store.selectedNodeID = nil
+            } else if let lastInspectorNodeID,
+                      store.node(with: lastInspectorNodeID) != nil {
+                store.selectedNodeID = lastInspectorNodeID
+            }
+        } label: {
+            Label("节点详情", systemImage: "sidebar.trailing")
+        }
+        .help("显示或收起节点详情")
     }
 }

@@ -1935,6 +1935,110 @@ check("29.5 openPerson 选中人员并请求切换到人员库",
       navigationStore.selectedPersonID == AppData.huashengPersonID
       && navigationStore.requestedView == .persons)
 
+// 30. v0.3.2：O(1) 索引即时一致性 + 防抖后台落盘 + save 取消待写快照
+let cacheStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("m2-index-cache.json")),
+    useSeedOnly: true
+)
+let cacheProject = cacheStore.addProject(name: "索引缓存案件", color: .teal)
+let cachePerson = cacheStore.addPerson(name: "索引缓存人员")
+cacheStore.selectedNodeID = nil
+let cacheNode = cacheStore.addNode(title: "索引缓存节点", projectID: cacheProject.id)
+cacheStore.selectedNodeID = nil
+let cacheParent = cacheStore.addNode(title: "索引缓存父节点", projectID: cacheProject.id)
+cacheStore.selectedNodeID = nil
+var cacheChild = cacheStore.addNode(title: "索引缓存子节点", projectID: cacheProject.id)
+cacheChild.parentID = cacheParent.id
+cacheStore.updateNode(cacheChild)
+cacheStore.selectedNodeID = nil
+let cacheLink = cacheStore.addLink(
+    sourceID: cacheNode.id,
+    targetID: cacheParent.id,
+    kind: .reference
+)
+check("30.1a 新增后 O(1) 索引立即命中 node/project/person/links/children",
+      cacheStore.node(with: cacheNode.id) != nil
+      && cacheStore.project(with: cacheProject.id)?.name == "索引缓存案件"
+      && cacheStore.person(id: cachePerson.id)?.name == "索引缓存人员"
+      && cacheLink.map { cacheStore.links(involving: cacheNode.id).contains($0) } == true
+      && cacheStore.children(of: cacheParent.id).contains { $0.id == cacheChild.id })
+cacheStore.setParties(
+    projectId: cacheProject.id,
+    parties: [PartyReference(personId: cachePerson.id, role: .plaintiff, side: .ours)]
+)
+check("30.1b 案件引用计数缓存：referenceCount/caseCount 立即更新",
+      cacheStore.referenceCount(forPerson: cachePerson.id) == 1
+      && cacheStore.caseCount(forPerson: cachePerson.id) == 1)
+var cacheEditedNode = cacheStore.node(with: cacheNode.id)!
+cacheEditedNode.title = "索引缓存节点·改"
+cacheStore.updateNode(cacheEditedNode)
+check("30.1c 编辑后索引读取新标题",
+      cacheStore.node(with: cacheNode.id)?.title == "索引缓存节点·改")
+cacheStore.deleteNode(cacheNode.id)
+check("30.1d 删除后索引立即消失且连线清空",
+      cacheStore.node(with: cacheNode.id) == nil
+      && cacheStore.links(involving: cacheNode.id).isEmpty)
+cacheStore.undo()
+check("30.1e 撤销后索引恢复节点与连线",
+      cacheStore.node(with: cacheNode.id)?.title == "索引缓存节点·改"
+      && cacheStore.links(involving: cacheNode.id).count == 1)
+var cacheEditedPerson = cacheStore.person(id: cachePerson.id)!
+cacheEditedPerson.name = "索引缓存人员·改"
+cacheStore.updatePerson(cacheEditedPerson)
+check("30.1f 人员编辑后索引读取新姓名",
+      cacheStore.person(id: cachePerson.id)?.name == "索引缓存人员·改")
+cacheStore.deletePerson(id: cachePerson.id)
+check("30.1g 删除人员后索引消失且引用计数归零",
+      cacheStore.person(id: cachePerson.id) == nil
+      && cacheStore.referenceCount(forPerson: cachePerson.id) == 0)
+cacheStore.undo()
+check("30.1h 撤销删人后人员与引用计数恢复",
+      cacheStore.person(id: cachePerson.id)?.name == "索引缓存人员·改"
+      && cacheStore.referenceCount(forPerson: cachePerson.id) == 1)
+var cacheEditedProject = cacheStore.project(with: cacheProject.id)!
+cacheEditedProject.name = "索引缓存案件·改"
+cacheStore.updateProject(cacheEditedProject)
+check("30.1i 项目编辑后索引读取新名称",
+      cacheStore.project(with: cacheProject.id)?.name == "索引缓存案件·改")
+cacheStore.deleteProject(cacheProject.id)
+check("30.1j 删除项目后索引消失且其节点清空",
+      cacheStore.project(with: cacheProject.id) == nil
+      && cacheStore.node(with: cacheChild.id) == nil)
+cacheStore.undo()
+check("30.1k 撤销删项目后项目与子节点索引恢复",
+      cacheStore.project(with: cacheProject.id)?.name == "索引缓存案件·改"
+      && cacheStore.node(with: cacheChild.id) != nil)
+
+let debounceURL = tmp.appendingPathComponent("m2-debounced.json")
+let debounceFileStore = JSONFileStore(fileURL: debounceURL)
+try! debounceFileStore.save(AppData.seed())
+let debounceStore = AppStore(store: debounceFileStore, useSeedOnly: false)
+let debounceNodeID = AppData.SeedIDs.huashengEvidence
+var debounceNode = debounceStore.node(with: debounceNodeID)!
+debounceNode.title = "防抖标题"
+debounceNode.notes = "防抖备注"
+debounceStore.updateNode(debounceNode, debounced: true)
+check("30.2a debounced 更新立即反映于内存",
+      debounceStore.node(with: debounceNodeID)?.title == "防抖标题"
+      && debounceStore.node(with: debounceNodeID)?.notes == "防抖备注")
+debounceStore.flushPendingSave()
+let debounceReload = try! debounceFileStore.load()!
+let reloadedDebounceNode = debounceReload.nodes.first { $0.id == debounceNodeID }
+check("30.2b flushPendingSave 将标题与备注持久化到磁盘",
+      reloadedDebounceNode?.title == "防抖标题"
+      && reloadedDebounceNode?.notes == "防抖备注")
+
+var pendingSnapshotNode = debounceStore.node(with: debounceNodeID)!
+pendingSnapshotNode.title = "待写旧快照"
+debounceStore.updateNode(pendingSnapshotNode, debounced: true)
+var newerSnapshotNode = debounceStore.node(with: debounceNodeID)!
+newerSnapshotNode.title = "同步新快照"
+debounceStore.updateNode(newerSnapshotNode)
+Thread.sleep(forTimeInterval: 0.35)
+let latestReload = try! debounceFileStore.load()!
+check("30.3 save() 取消待写防抖且不回退更新的状态",
+      latestReload.nodes.first { $0.id == debounceNodeID }?.title == "同步新快照")
+
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

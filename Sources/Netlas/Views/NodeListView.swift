@@ -33,7 +33,7 @@ struct NodeListView: View {
         }
     }
 
-    @ObservedObject var store: AppStore
+    @Bindable var store: AppStore
 
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool

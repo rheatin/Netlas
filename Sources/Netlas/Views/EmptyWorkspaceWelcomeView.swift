@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 空工作区首启引导：选择行业模板，新建首个项目，或直接载入当前行业示范案例。
 struct EmptyWorkspaceWelcomeView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
 
     var body: some View {
         ZStack {

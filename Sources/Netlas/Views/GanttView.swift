@@ -1,15 +1,29 @@
 import SwiftUI
+import Observation
+
+/// 甘特滚动偏移的唯一持有者：只被粘性覆盖层读取，滚动时不重建正文与 200 根条形。
+@MainActor
+@Observable
+final class GanttScrollModel {
+    var offsetX: CGFloat = 0
+    var offsetY: CGFloat = 0
+
+    func update(to point: CGPoint) {
+        if abs(point.x - offsetX) > 0.05 { offsetX = point.x }
+        if abs(point.y - offsetY) > 0.05 { offsetY = point.y }
+    }
+}
 
 /// 时间轴（甘特网格）：按案件/项目分组的行，周网格线，条形按 6 种状态语义着色，
 /// 逾期绯红警示、法定死线盾牌标、清单进度与倒计时微标、4 类关联语义边线，今天红线。
 /// 左侧行头列与顶部周头用滚动偏移补偿实现“粘性固定”。
 struct GanttView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     /// 每天像素数 = 时间刻度。默认 22，范围 9–55（即 0.4–2.5 倍）。
     @State private var pxPerDay: CGFloat = 22
-    @State private var scrollOffset: CGPoint = .zero
+    @State private var scrollModel = GanttScrollModel()
     /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
     @State private var didInitialFit = false
     private let minScale: CGFloat = 9
@@ -238,26 +252,23 @@ struct GanttView: View {
                             .offset(x: GanttLayout.headerWidth, y: 0)
                             .allowsHitTesting(false)
 
-                            // 粘性左侧行头列底板（消除行间透明缝隙，避免时间轴条形透出）
-                            Rectangle()
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                                .overlay(alignment: .trailing) {
-                                    Rectangle()
-                                        .fill(Color.secondary.opacity(0.22))
-                                        .frame(width: 1)
+                            // 粘性左侧行头列：唯一读取 scrollModel.offset.x 的覆盖层。
+                            GanttStickyLeftColumn(
+                                scrollModel: scrollModel,
+                                viewportHeight: proxy.size.height,
+                                layoutHeight: layout.size.height
+                            ) {
+                                ForEach(layout.groups, id: \.project.id) { group in
+                                    groupHeader(group, now: now)
+                                    ForEach(group.rows, id: \.node.id) { row in
+                                        rowHeader(row, related: related, now: now)
+                                    }
                                 }
-                                .frame(
-                                    width: GanttLayout.headerWidth,
-                                    height: max(layout.size.height, proxy.size.height)
-                                )
-                                .offset(x: scrollOffset.x, y: 0)
-                                .zIndex(1.5)
+                            }
 
-                            // 分组头 + 行
+                            // 条形 + 分组底部分隔线（不读取滚动偏移）
                             ForEach(layout.groups, id: \.project.id) { group in
-                                groupHeader(group, now: now)
                                 ForEach(group.rows, id: \.node.id) { row in
-                                    rowHeader(row, related: related, now: now)
                                     rowBar(row, related: related, now: now)
                                 }
                                 // 分组底部分隔线
@@ -268,9 +279,13 @@ struct GanttView: View {
                             }
 
                             // 顶部周头（粘性：纵向滚动时跟随）
-                            weekHeader(layout: layout)
+                            GanttStickyTopHeader(
+                                layout: layout,
+                                pxPerDay: pxPerDay,
+                                scrollModel: scrollModel
+                            )
                             // 左上角角落格
-                            cornerCell(layout: layout)
+                            GanttStickyCornerHeader(scrollModel: scrollModel)
                         }
                         .frame(
                             minWidth: max(layout.size.width, proxy.size.width),
@@ -282,7 +297,7 @@ struct GanttView: View {
                     .onScrollGeometryChange(for: CGPoint.self) { geometry in
                         CGPoint(x: max(0, geometry.visibleRect.minX), y: max(0, geometry.visibleRect.minY))
                     } action: { _, newValue in
-                        scrollOffset = newValue
+                        scrollModel.update(to: newValue)
                     }
                     .simultaneousGesture(magnifyGesture(viewport: proxy.size))
 
@@ -402,7 +417,7 @@ struct GanttView: View {
                     )
                     magnifyStart = (pxPerDay, ZoomAnchor(
                         viewportPoint: anchorPoint,
-                        contentX: scrollOffset.x + anchorPoint.x,
+                        contentX: scrollModel.offsetX + anchorPoint.x,
                         startPxPerDay: pxPerDay
                     ))
                 }
@@ -420,7 +435,7 @@ struct GanttView: View {
         let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         pendingAnchor = ZoomAnchor(
             viewportPoint: center,
-            contentX: scrollOffset.x + center.x,
+            contentX: scrollModel.offsetX + center.x,
             startPxPerDay: pxPerDay
         )
         pxPerDay = min(maxScale, max(minScale, pxPerDay * factor))
@@ -447,7 +462,7 @@ struct GanttView: View {
         let maxOffsetX = max(0, layout.size.width - viewport.width)
         let fractionX = maxOffsetX > 0 ? min(1, max(0, newOffsetX / maxOffsetX)) : 0
         let maxOffsetY = max(0, layout.size.height - viewport.height)
-        let fractionY = maxOffsetY > 0 ? min(1, max(0, scrollOffset.y / maxOffsetY)) : 0
+        let fractionY = maxOffsetY > 0 ? min(1, max(0, scrollModel.offsetY / maxOffsetY)) : 0
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -456,62 +471,6 @@ struct GanttView: View {
                 anchor: UnitPoint(x: fractionX, y: fractionY)
             )
         }
-    }
-
-    // MARK: - 顶部周头（横向滚动时内容动、纵向固定）
-
-    private func weekHeader(layout: GanttLayout.Result) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color(nsColor: .controlBackgroundColor)
-                .frame(width: layout.size.width, height: GanttLayout.weekHeaderHeight)
-            ForEach(Array(layout.weekMarks.enumerated()), id: \.offset) { _, mark in
-                if layout.todayX.map({ $0 - mark.x < 0 || $0 - mark.x >= 60 }) ?? true {
-                    Text(mark.label)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: pxPerDay * 7, alignment: .leading)
-                        .padding(.leading, 4)
-                        .offset(x: GanttLayout.headerWidth + mark.x, y: 0)
-                        .frame(height: GanttLayout.weekHeaderHeight)
-                }
-            }
-            if let todayX = layout.todayX {
-                Text("今天")
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
-                    .frame(width: 40, alignment: .trailing)
-                    .offset(x: GanttLayout.headerWidth + todayX - 44, y: 3)
-            }
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.22))
-                .frame(height: 1)
-        }
-        .offset(y: scrollOffset.y)
-        .zIndex(3)
-    }
-
-    private func cornerCell(layout: GanttLayout.Result) -> some View {
-        Rectangle()
-            .fill(Color(nsColor: .controlBackgroundColor))
-            .frame(width: GanttLayout.headerWidth, height: GanttLayout.weekHeaderHeight)
-            .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: 1)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(height: 1)
-            }
-            .offset(x: scrollOffset.x, y: scrollOffset.y)
-            .zIndex(4)
     }
 
     // MARK: - 分组头
@@ -525,7 +484,7 @@ struct GanttView: View {
             onEdit: { store.editingProjectID = group.project.id }
         )
         .frame(width: GanttLayout.headerWidth, height: GanttLayout.groupHeaderHeight, alignment: .leading)
-        .offset(x: scrollOffset.x, y: group.headerY)
+        .offset(y: group.headerY)
         .zIndex(2)
     }
 
@@ -602,7 +561,7 @@ struct GanttView: View {
         }
         .buttonStyle(.plain)
         .contextMenu { nodeContextMenu(for: node) }
-        .offset(x: scrollOffset.x, y: row.y - GanttLayout.rowHeight / 2)
+        .offset(y: row.y - GanttLayout.rowHeight / 2)
         .zIndex(2)
         .help(tooltipText(for: node, now: now))
     }
@@ -919,5 +878,110 @@ private struct GanttGroupHeaderView: View {
         }
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
+    }
+}
+
+/// 粘性左侧行头列：底板 + 分组头 + 行名的唯一滚动偏移读取点。
+private struct GanttStickyLeftColumn<Content: View>: View {
+    let scrollModel: GanttScrollModel
+    let viewportHeight: CGFloat
+    let layoutHeight: CGFloat
+    let content: Content
+
+    init(
+        scrollModel: GanttScrollModel,
+        viewportHeight: CGFloat,
+        layoutHeight: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.scrollModel = scrollModel
+        self.viewportHeight = viewportHeight
+        self.layoutHeight = layoutHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(alignment: .trailing) {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.22))
+                        .frame(width: 1)
+                }
+                .frame(
+                    width: GanttLayout.headerWidth,
+                    height: max(layoutHeight, viewportHeight)
+                )
+            content
+        }
+        .offset(x: scrollModel.offsetX)
+        .zIndex(1.5)
+    }
+}
+
+/// 粘性顶部周头：只读取纵向滚动偏移。
+private struct GanttStickyTopHeader: View {
+    let layout: GanttLayout.Result
+    let pxPerDay: CGFloat
+    let scrollModel: GanttScrollModel
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color(nsColor: .controlBackgroundColor)
+                .frame(width: layout.size.width, height: GanttLayout.weekHeaderHeight)
+            ForEach(Array(layout.weekMarks.enumerated()), id: \.offset) { _, mark in
+                if layout.todayX.map({ $0 - mark.x < 0 || $0 - mark.x >= 60 }) ?? true {
+                    Text(mark.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: pxPerDay * 7, alignment: .leading)
+                        .padding(.leading, 4)
+                        .offset(x: GanttLayout.headerWidth + mark.x, y: 0)
+                        .frame(height: GanttLayout.weekHeaderHeight)
+                }
+            }
+            if let todayX = layout.todayX {
+                Text("今天")
+                    .font(.caption2)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+                    .frame(width: 40, alignment: .trailing)
+                    .offset(x: GanttLayout.headerWidth + todayX - 44, y: 3)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.secondary.opacity(0.22))
+                .frame(height: 1)
+        }
+        .offset(y: scrollModel.offsetY)
+        .zIndex(3)
+    }
+}
+
+/// 滚动时固定于左上角的角落格。
+private struct GanttStickyCornerHeader: View {
+    let scrollModel: GanttScrollModel
+
+    var body: some View {
+        Rectangle()
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .frame(width: GanttLayout.headerWidth, height: GanttLayout.weekHeaderHeight)
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.22))
+                    .frame(width: 1)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.22))
+                    .frame(height: 1)
+            }
+            .offset(x: scrollModel.offsetX, y: scrollModel.offsetY)
+            .zIndex(4)
     }
 }

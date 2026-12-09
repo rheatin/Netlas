@@ -3,7 +3,7 @@ import SwiftUI
 /// 人员库：全局人员列表 + 人员详情（基本信息 / 参与案件 / 人员关系）。
 /// 诉讼地位与归属属于「案件对人员的引用」，不在人员本体上；同一人可在不同案件有不同地位。
 struct PersonLibraryView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
 
     @State private var searchText = ""
     @State private var editName = ""
@@ -13,6 +13,7 @@ struct PersonLibraryView: View {
     @State private var newRelationTargetID: UUID?
     @State private var newRelationType: PersonRelationType = .agency
     @State private var newRelationNote = ""
+    @State private var relationError: String?
     @State private var showDeleteConfirm = false
 
     private var filteredPersons: [Person] {
@@ -274,17 +275,30 @@ struct PersonLibraryView: View {
                     TextField("备注（可选）", text: $newRelationNote)
                     Button("添加关系") {
                         guard let targetID = newRelationTargetID else { return }
-                        store.addRelation(
+                        let added = store.addRelation(
                             fromId: person.id,
                             toId: targetID,
                             type: newRelationType,
                             note: newRelationNote.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
                         )
-                        newRelationNote = ""
+                        if added == nil {
+                            relationError = "该人员关系已存在"
+                        } else {
+                            relationError = nil
+                            newRelationNote = ""
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(newRelationTargetID == nil)
+                    .onChange(of: newRelationTargetID) { _, _ in
+                        relationError = nil
+                    }
+                }
+                if let relationError {
+                    Text(relationError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
                 }
             }
         }

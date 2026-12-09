@@ -42,7 +42,7 @@ private enum RelationLOD {
 
 /// 无时间轴关系图谱：以焦点为中心、可无限穿透的语义关系网。
 struct RelationGraphView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var layoutMode: RelationLayoutMode = .flow

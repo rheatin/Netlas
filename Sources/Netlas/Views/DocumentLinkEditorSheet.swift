@@ -3,7 +3,7 @@ import SwiftUI
 /// 文档外链编辑弹窗：名称 + URL。URL 非法时保存禁用并给出红字说明；
 /// 存储层（AppStore.addDocumentLink / updateDocumentLink）会再校验一次兜底。
 struct DocumentLinkEditorSheet: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let nodeID: UUID
     /// nil 表示新建，非 nil 表示编辑已有链接。
     let link: DocumentLink?

@@ -10,7 +10,7 @@ struct SidebarView: View {
         case persons
     }
 
-    @ObservedObject var store: AppStore
+    @Bindable var store: AppStore
     @Binding var currentView: AppView
 
     @State private var lastNonInboxView: AppView = .network

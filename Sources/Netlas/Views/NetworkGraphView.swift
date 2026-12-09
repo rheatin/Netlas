@@ -10,7 +10,7 @@ import SwiftUI
 /// - 滚动偏移存引用盒（OffsetBox），滚动不触发 body 求值；
 /// - 节点卡用 `.regularMaterial` 而非逐卡 `.glassEffect`，滚动零采样。
 struct NetworkGraphView: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     /// 每天像素数 = 时间刻度。默认 30，范围 12–75（即 0.4–2.5 倍）。

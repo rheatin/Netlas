@@ -3,7 +3,7 @@ import UserNotifications
 
 /// 偏好设置：行业模板、数据备份 / ICS 导出、非 App Store 更新。
 struct WorkspaceSettingsSheet: View {
-    @ObservedObject var store: AppStore
+    let store: AppStore
     @ObservedObject private var scheduler: ReminderScheduler
     @EnvironmentObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss

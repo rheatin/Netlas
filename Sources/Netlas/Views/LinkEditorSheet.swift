@@ -17,7 +17,7 @@ struct LinkEditorSheet: View {
         }
     }
 
-    @ObservedObject var store: AppStore
+    let store: AppStore
     let currentNode: Node
     let existingLink: NodeLink?
 

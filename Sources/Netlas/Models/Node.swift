@@ -39,7 +39,7 @@ struct Node: Identifiable, Codable, Hashable {
         status: NodeStatus,
         start: Date,
         end: Date,
-        includesTime: Bool = false,
+        includesTime: Bool = true,
         deadlineKind: DeadlineKind = .planned,
         parentID: UUID? = nil,
         scopeSummary: String? = nil,

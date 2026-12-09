@@ -1074,6 +1074,7 @@ let statutoryA = Node(
     status: .notStarted,
     start: sameDay,
     end: sameDay,
+    includesTime: false,
     deadlineKind: .statutory
 )
 let statutoryB = Node(
@@ -1083,6 +1084,7 @@ let statutoryB = Node(
     status: .notStarted,
     start: sameDay,
     end: sameDay,
+    includesTime: false,
     deadlineKind: .statutory
 )
 let plannedC = Node(
@@ -1091,7 +1093,8 @@ let plannedC = Node(
     kind: .task,
     status: .notStarted,
     start: sameDay,
-    end: sameDay
+    end: sameDay,
+    includesTime: false
 )
 let plannedD = Node(
     title: "D 项普通计划",
@@ -1099,7 +1102,8 @@ let plannedD = Node(
     kind: .task,
     status: .notStarted,
     start: sameDay,
-    end: sameDay
+    end: sameDay,
+    includesTime: false
 )
 let warningData = AppData(
     projects: [warningProjectA, warningProjectB, quietProjectC, quietProjectD],
@@ -1157,8 +1161,8 @@ var customNode = ladderStore.node(with: customLadderNode.id)!
 customNode.deadlineKind = .statutory
 ladderStore.updateNode(customNode)
 let preservedCustomNode = ladderStore.node(with: customLadderNode.id)!
-check("17.3 切换硬死线且无提醒时自动挂载 30/7/1 三级防线，已有自定义提醒保持不变",
-      upgradedNode.reminders.count == 3
+check("17.3 切换硬死线且无提醒时自动挂载 30/7/1/当日 四级防线，已有自定义提醒保持不变",
+      upgradedNode.reminders.count == 4
       && upgradedNode.reminders.contains {
           $0.daysBefore == 30 && $0.urgency == .standard
       }
@@ -1167,6 +1171,9 @@ check("17.3 切换硬死线且无提醒时自动挂载 30/7/1 三级防线，已
       }
       && upgradedNode.reminders.contains {
           $0.daysBefore == 1 && $0.urgency == .alarm
+      }
+      && upgradedNode.reminders.contains {
+          $0.daysBefore == 0 && $0.urgency == .alarm
       }
       && preservedCustomNode.reminders.count == 1
       && preservedCustomNode.reminders.first?.message == customReminder.message)
@@ -1277,6 +1284,37 @@ check("17.6 resetToEmptyWorkspace 清空项目节点并保留当前行业模板�
       && clearedEmpty
       && clearStore.data.projects.count == beforeClearProjectCount)
 
+let ladderRules = ReminderRule.statutorySafetyLadder()
+let ladderDays = ladderRules.map(\.daysBefore)
+check("17.7 阶梯四档 daysBefore 互不重复（30/7/1/0），整表赋值不会产生重复档",
+      ladderRules.count == 4
+      && Set(ladderDays).count == 4
+      && Set(ladderDays) == [30, 7, 1, 0])
+let sameDayRule = ladderRules.first { $0.daysBefore == 0 }!
+let allDayLadderNode = Node(
+    title: "当日档触发（全天）",
+    projectID: ladderProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: makeDate(2026, 12, 20, hour: 0, minute: 0, calendar: conflictCalendar),
+    includesTime: false
+)
+let timedLadderNode = Node(
+    title: "当日档触发（带时间）",
+    projectID: ladderProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: makeDate(2026, 12, 20, hour: 8, minute: 0, calendar: conflictCalendar),
+    includesTime: true
+)
+check("17.8 当日档触发于截止日 09:00；带具体时间且截止早于 09:00 时提前到截止时刻",
+      sameDayRule.triggerDate(for: allDayLadderNode, calendar: conflictCalendar)
+          == makeDate(2026, 12, 20, hour: 9, minute: 0, calendar: conflictCalendar)
+      && sameDayRule.triggerDate(for: timedLadderNode, calendar: conflictCalendar)
+          == makeDate(2026, 12, 20, hour: 8, minute: 0, calendar: conflictCalendar))
+
 
 // 18. 月历网格纯函数（CalendarMonthGrid）与关系图谱居中 pad（centeringPad）
 var gridCal = Calendar(identifier: .gregorian)
@@ -1328,6 +1366,60 @@ check("18.10 居中 pad：内容不小于视口时为 0，奇数富余取半 (80
       RelationGraphEngine.centeringPad(viewport: 500, scaledContent: 600) == 0
       && RelationGraphEngine.centeringPad(viewport: 600, scaledContent: 600) == 0
       && RelationGraphEngine.centeringPad(viewport: 801, scaledContent: 400) == 200.5)
+
+// 19. 自定义标识颜色：RGBHex 互转、Project 存读往返、旧数据兼容
+let rgbParsed = RGBHex.components(from: "#E8850C")
+check("19.1 RGBHex 解析 #E8850C 得 (232,133,12)/255，非法字符串返回 nil",
+      rgbParsed != nil
+      && abs(rgbParsed!.red - 232.0 / 255.0) < 0.0001
+      && abs(rgbParsed!.green - 133.0 / 255.0) < 0.0001
+      && abs(rgbParsed!.blue - 12.0 / 255.0) < 0.0001
+      && RGBHex.components(from: "E8850") == nil
+      && RGBHex.components(from: "#GGGGGG") == nil)
+check("19.2 RGBHex 分量拼回十六进制与原值一致，小写 hex 也可解析",
+      RGBHex.string(red: 232.0 / 255.0, green: 133.0 / 255.0, blue: 12.0 / 255.0) == "#E8850C"
+      && RGBHex.components(from: "e8850c") != nil)
+let customProject = Project(name: "自定义色项目", color: .custom, customColorHex: "#7048E8")
+let customEncoded = try! JSONEncoder().encode(customProject)
+let customDecoded = try! JSONDecoder().decode(Project.self, from: customEncoded)
+check("19.3 自定义色项目 Codable 往返：color 与 customColorHex 不丢失",
+      customDecoded.color == .custom && customDecoded.customColorHex == "#7048E8")
+let legacyProjectJSON = """
+{"id":"\(UUID().uuidString)","name":"旧数据项目","color":"blue","isArchived":false}
+"""
+let legacyDecoded = try! JSONDecoder().decode(Project.self, from: Data(legacyProjectJSON.utf8))
+check("19.4 旧数据（无 customColorHex 字段）正常解码，hex 为 nil、颜色为预设蓝",
+      legacyDecoded.color == .blue && legacyDecoded.customColorHex == nil)
+let customNoHexJSON = """
+{"id":"\(UUID().uuidString)","name":"缺 hex 的自定义色","color":"custom","isArchived":false}
+"""
+let customNoHexDecoded = try! JSONDecoder().decode(Project.self, from: Data(customNoHexJSON.utf8))
+check("19.5 color=custom 但缺 hex 时解码不崩溃，hex 为 nil（视图层回退中性灰）",
+      customNoHexDecoded.color == .custom && customNoHexDecoded.customColorHex == nil)
+
+// 20. 时间粒度：Node 默认精确到时分 + TimeGrid 10 分钟吸附
+let defaultNode = Node(
+    title: "默认时间粒度",
+    projectID: ladderProject.id,
+    kind: .task,
+    status: .notStarted,
+    start: sameDay,
+    end: sameDay
+)
+check("20.1 新节点默认 includesTime == true（精确到时分默认选中）",
+      defaultNode.includesTime)
+var snapCal = Calendar(identifier: .gregorian)
+snapCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+func snappedHM(_ h: Int, _ m: Int) -> Date {
+    TimeGrid.snapped(makeDate(2026, 12, 20, hour: h, minute: m, calendar: snapCal), calendar: snapCal)
+}
+check("20.2 TimeGrid 吸附：09:37→09:40、09:34→09:30、09:35→09:40（四舍五入）",
+      snappedHM(9, 37) == makeDate(2026, 12, 20, hour: 9, minute: 40, calendar: snapCal)
+      && snappedHM(9, 34) == makeDate(2026, 12, 20, hour: 9, minute: 30, calendar: snapCal)
+      && snappedHM(9, 35) == makeDate(2026, 12, 20, hour: 9, minute: 40, calendar: snapCal))
+check("20.3 TimeGrid 吸附：已对齐不变，23:57 进位到次日 00:00",
+      snappedHM(12, 0) == makeDate(2026, 12, 20, hour: 12, minute: 0, calendar: snapCal)
+      && snappedHM(23, 57) == makeDate(2026, 12, 21, hour: 0, minute: 0, calendar: snapCal))
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)

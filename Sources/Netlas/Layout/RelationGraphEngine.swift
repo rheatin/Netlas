@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// 关系图谱的聚焦主体：可以是单个诉讼节点，也可以是整件案件。
 enum RelationFocus: Hashable {
@@ -46,6 +47,7 @@ struct RelationItem: Identifiable, Hashable {
     let caseName: String
     let caseNumber: String?
     let color: ProjectColor
+    let customColorHex: String?
     let isArchived: Bool
     let yearLabel: String
     let status: NodeStatus?
@@ -54,6 +56,9 @@ struct RelationItem: Identifiable, Hashable {
     let parentHopItemID: UUID?
     let nodeCount: Int
     let attachmentCount: Int
+
+    /// 卡片展示色：与项目 displayColor 同一解析规则。
+    var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
 }
 
 /// 关系子图中的有向/语义连线。
@@ -84,9 +89,13 @@ struct QuickSearchMatch: Identifiable, Hashable {
     let subtitle: String
     let matchReason: String
     let color: ProjectColor
+    let customColorHex: String?
     let isArchived: Bool
     let yearLabel: String
     let score: Int
+
+    /// 命中结果展示色：与项目 displayColor 同一解析规则。
+    var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
 }
 
 /// 无时间轴关系图谱引擎：纯 Swift、完全确定性、不依赖任何 UI 状态。
@@ -302,6 +311,7 @@ enum RelationGraphEngine {
                 caseName: project?.name ?? "未分组案件",
                 caseNumber: project?.caseNumber,
                 color: project?.color ?? .blue,
+                customColorHex: project?.customColorHex,
                 isArchived: project?.isArchived ?? false,
                 yearLabel: yearString(from: node.start),
                 status: node.status,
@@ -545,6 +555,7 @@ enum RelationGraphEngine {
                 caseName: project.name,
                 caseNumber: project.caseNumber,
                 color: project.color,
+                customColorHex: project.customColorHex,
                 isArchived: project.isArchived,
                 yearLabel: projectYearLabel(project: project, nodes: projectNodes, fallback: now),
                 status: nil,
@@ -731,6 +742,7 @@ enum RelationGraphEngine {
                     subtitle: subtitle,
                     matchReason: bestReason,
                     color: project.color,
+                    customColorHex: project.customColorHex,
                     isArchived: project.isArchived,
                     yearLabel: year,
                     score: bestScore
@@ -795,6 +807,7 @@ enum RelationGraphEngine {
                     subtitle: subtitle,
                     matchReason: bestReason,
                     color: project?.color ?? .blue,
+                    customColorHex: project?.customColorHex,
                     isArchived: archived,
                     yearLabel: yearString(from: node.start),
                     score: bestScore
@@ -841,6 +854,7 @@ enum RelationGraphEngine {
                 subtitle: subtitle,
                 matchReason: "\(prefixLabel)\(snippet)",
                 color: chosenProject?.color ?? .blue,
+                customColorHex: chosenProject?.customColorHex,
                 isArchived: chosenArchived,
                 yearLabel: yearString(from: chosenNode.start),
                 score: s

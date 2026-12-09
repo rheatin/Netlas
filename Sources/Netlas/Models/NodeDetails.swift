@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// 截止时间性质：普通计划时间 vs 不可逾越的法定死线。
 enum DeadlineKind: String, Codable, CaseIterable, Identifiable {
@@ -296,7 +297,7 @@ struct ReminderRule: Identifiable, Codable, Hashable, Sendable {
 
     // MARK: - 硬死线安全网
 
-    /// 切换为法定死线且尚无提醒时，自动挂载的 30 / 7 / 1 天三级防线。
+    /// 切换为法定死线且尚无提醒时，自动挂载的 30 / 7 / 1 / 当日四级防线。
     static func statutorySafetyLadder() -> [ReminderRule] {
         [
             ReminderRule(
@@ -313,6 +314,11 @@ struct ReminderRule: Identifiable, Codable, Hashable, Sendable {
                 daysBefore: 1, hour: 9, minute: 0,
                 urgency: .alarm,
                 message: "硬死线前 1 天最终确认与提交"
+            ),
+            ReminderRule(
+                daysBefore: 0, hour: 9, minute: 0,
+                urgency: .alarm,
+                message: "硬死线当日最终确认与提交"
             ),
         ]
     }
@@ -386,6 +392,7 @@ struct ActiveAlarmItem: Identifiable, Equatable {
     let ruleID: UUID
     let projectName: String
     let projectColor: ProjectColor
+    let projectCustomColorHex: String?
     let nodeTitle: String
     let message: String
     let triggerDate: Date
@@ -398,6 +405,7 @@ struct ActiveAlarmItem: Identifiable, Equatable {
         ruleID: UUID,
         projectName: String,
         projectColor: ProjectColor,
+        projectCustomColorHex: String? = nil,
         nodeTitle: String,
         message: String,
         triggerDate: Date,
@@ -408,12 +416,16 @@ struct ActiveAlarmItem: Identifiable, Equatable {
         self.ruleID = ruleID
         self.projectName = projectName
         self.projectColor = projectColor
+        self.projectCustomColorHex = projectCustomColorHex
         self.nodeTitle = nodeTitle
         self.message = message
         self.triggerDate = triggerDate
         self.isStatutory = isStatutory
         self.escalationReason = escalationReason
     }
+
+    /// 横幅展示色：与项目 displayColor 同一解析规则。
+    var displayColor: Color { projectColor.resolvedColor(customHex: projectCustomColorHex) }
 }
 
 /// 自动排期冲突等级。

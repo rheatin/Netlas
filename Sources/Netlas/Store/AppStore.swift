@@ -587,6 +587,7 @@ final class AppStore: ObservableObject {
     func createProjectWithBlueprint(
         name: String,
         color: ProjectColor,
+        customColorHex: String? = nil,
         caseNumber: String? = nil,
         clientName: String? = nil,
         court: String? = nil,
@@ -596,6 +597,7 @@ final class AppStore: ObservableObject {
         let project = Project(
             name: name,
             color: color,
+            customColorHex: customColorHex,
             caseNumber: caseNumber,
             clientName: clientName,
             court: court,
@@ -951,6 +953,7 @@ final class AppStore: ObservableObject {
     func addProject(
         name: String,
         color: ProjectColor,
+        customColorHex: String? = nil,
         caseNumber: String? = nil,
         clientName: String? = nil,
         court: String? = nil
@@ -960,6 +963,7 @@ final class AppStore: ObservableObject {
             id: UUID(),
             name: name,
             color: color,
+            customColorHex: customColorHex,
             caseNumber: caseNumber,
             clientName: clientName,
             court: court,
@@ -1268,6 +1272,7 @@ final class AppStore: ObservableObject {
                         ruleID: rule.id,
                         projectName: project.name,
                         projectColor: project.color,
+                        projectCustomColorHex: project.customColorHex,
                         nodeTitle: node.title,
                         message: rule.message.isEmpty ? rule.shortOffsetLabel : rule.message,
                         triggerDate: triggerDate,

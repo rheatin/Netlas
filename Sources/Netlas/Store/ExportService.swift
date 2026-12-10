@@ -153,6 +153,41 @@ enum ExportService {
         }
     }
 
+    /// 导入案件台账：只接受 .xlsx，读取后交给导入预览 sheet。
+    @MainActor
+    static func pickExcelForImport() -> (url: URL, data: Data)? {
+        let panel = NSOpenPanel()
+        panel.title = "导入案件台账 (.xlsx)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let xlsxType = UTType(filenameExtension: "xlsx") {
+            panel.allowedContentTypes = [xlsxType]
+        }
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return (url, data)
+    }
+
+    /// 导出 16 列案件台账（双工作表）。
+    @MainActor
+    static func exportCaseLedgerXLSX(_ xlsx: Data) -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "导出案件台账 (.xlsx)"
+        panel.nameFieldStringValue = "案件台账-\(dateOnlyFormatter.string(from: Date())).xlsx"
+        if let xlsxType = UTType(filenameExtension: "xlsx") {
+            panel.allowedContentTypes = [xlsxType]
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            try xlsx.write(to: url, options: [.atomic])
+            return url
+        } catch {
+            return nil
+        }
+    }
+
     @MainActor
     static func exportDeadlinesICS(nodes: [Node], projects: [Project]) -> URL? {
         let panel = NSSavePanel()

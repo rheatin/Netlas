@@ -24,6 +24,20 @@ struct ProjectEditorInput {
     var folderPath: String?
     var folderBookmarkData: Data?
     var isArchived: Bool
+    var ledgerFields: [String: String]? = nil
+}
+
+struct PendingLedgerImport: Identifiable {
+    let id = UUID()
+    let fileName: String
+    let data: Data
+}
+
+struct CaseLedgerImportResult: Equatable {
+    let createdProjects: Int
+    let updatedProjects: Int
+    let createdNodes: Int
+    let createdPersons: Int
 }
 
 /// 应用状态中心：持有全部数据，是视图的单一事实源。
@@ -56,6 +70,8 @@ final class AppStore {
     var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
     var showWorkspaceSettings: Bool = false
+    /// 待预览确认的案件台账导入文件（由打开面板后置位）。
+    var pendingLedgerImport: PendingLedgerImport?
     /// 设置面板初始标签：0 行业模板 / 1 通知与闹钟 / 2 数据备份与导出 / 3 软件更新。
     var workspaceSettingsTab: Int = 0
     /// 新建项目弹窗（工具栏与空工作区欢迎页共用）。
@@ -938,13 +954,16 @@ final class AppStore {
             project.isArchived = input.isArchived
             project.folderPath = input.folderPath
             project.folderBookmarkData = input.folderBookmarkData
+            if let ledgerFields = input.ledgerFields {
+                project.applyLedgerFieldValues(ledgerFields)
+            }
             data.projects[index] = project
             recordEditorCustomColor(customHex)
             save()
             return project
         }
 
-        let project = Project(
+        var project = Project(
             name: trimmedName,
             color: input.color,
             customColorHex: customHex,
@@ -955,6 +974,9 @@ final class AppStore {
             folderPath: input.folderPath,
             folderBookmarkData: input.folderBookmarkData
         )
+        if let ledgerFields = input.ledgerFields {
+            project.applyLedgerFieldValues(ledgerFields)
+        }
         data.projects.append(project)
 
         if let blueprintID = input.blueprintID,
@@ -1065,6 +1087,272 @@ final class AppStore {
         pendingDeleteNodeID = nil
         didFallbackToSeed = false
         save()
+    }
+
+    // MARK: - 案件台账 (.xlsx)
+
+    func beginLedgerImportFromPanel() {
+        guard let picked = ExportService.pickExcelForImport() else { return }
+        pendingLedgerImport = PendingLedgerImport(
+            fileName: picked.url.lastPathComponent,
+            data: picked.data
+        )
+    }
+
+    @discardableResult
+    func exportCaseLedgerToPanel(projects: [Project]? = nil) -> URL? {
+        let xlsx = CaseLedgerCodec.exportXLSX(data: data, projects: projects)
+        return ExportService.exportCaseLedgerXLSX(xlsx)
+    }
+
+    @discardableResult
+    func applyCaseLedgerImport(_ plan: CaseLedgerImportPlan) -> CaseLedgerImportResult {
+        let zero = CaseLedgerImportResult(
+            createdProjects: 0,
+            updatedProjects: 0,
+            createdNodes: 0,
+            createdPersons: 0
+        )
+        guard !plan.rows.isEmpty else { return zero }
+
+        flushPendingSave()
+        let calendar = Calendar.current
+        var next = data
+        let wasEmpty = next.projects.isEmpty
+        if wasEmpty {
+            next.workspaceTemplate = .legal
+        }
+
+        var createdProjects = 0
+        var updatedProjects = 0
+        var createdNodes = 0
+        var createdPersons = 0
+        var didMutate = false
+
+        var personIDs: [String: UUID] = [:]
+        for person in next.persons {
+            let key = ledgerNormalizedName(person.name)
+            if !key.isEmpty, personIDs[key] == nil {
+                personIDs[key] = person.id
+            }
+        }
+
+        var localArchives: [String: UUID] = [:]
+        var localCaseNumbers: [String: UUID] = [:]
+        var localNamesAndDates: [String: UUID] = [:]
+        for project in next.projects {
+            if let archive = project.ledgerArchiveNumber {
+                localArchives[archive] = project.id
+            }
+            if let caseNumber = project.caseNumber?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !caseNumber.isEmpty {
+                localCaseNumbers[caseNumber] = project.id
+            }
+            localNamesAndDates[ledgerNameDateKey(project.name, project.ledgerRegistrationDate)] = project.id
+        }
+
+        var nodeKeys: [UUID: Set<String>] = [:]
+        for node in next.nodes {
+            nodeKeys[node.projectID, default: []].insert(ledgerNodeKey(node, calendar: calendar))
+        }
+
+        func ensurePersonID(for party: ParsedLedgerParty) -> UUID? {
+            let key = ledgerNormalizedName(party.name)
+            guard !key.isEmpty else { return nil }
+            if let existing = personIDs[key] { return existing }
+            let person = Person(
+                name: party.name,
+                kind: party.kind == .natural ? .natural : .legalEntity
+            )
+            next.persons.append(person)
+            personIDs[key] = person.id
+            createdPersons += 1
+            didMutate = true
+            return person.id
+        }
+
+        func references(for row: CaseLedgerParsedRow) -> [PartyReference] {
+            var references: [PartyReference] = []
+            var seen: Set<UUID> = []
+            for party in row.parties {
+                guard let personID = ensurePersonID(for: party),
+                      seen.insert(personID).inserted else { continue }
+                references.append(PartyReference(personId: personID, role: party.role, side: party.side))
+            }
+            return references
+        }
+
+        func appendNodes(
+            from row: CaseLedgerParsedRow,
+            projectID: UUID,
+            isNewProject: Bool
+        ) {
+            for parsed in row.nodes {
+                let node = Node(
+                    title: parsed.title,
+                    projectID: projectID,
+                    kind: parsed.kind,
+                    status: parsed.status,
+                    start: parsed.start,
+                    end: parsed.end,
+                    includesTime: parsed.includesTime,
+                    deadlineKind: parsed.deadlineKind
+                )
+                let key = ledgerNodeKey(node, calendar: calendar)
+                guard nodeKeys[projectID, default: []].insert(key).inserted else { continue }
+                next.nodes.append(node)
+                createdNodes += 1
+                didMutate = true
+            }
+
+            guard isNewProject, row.nodes.isEmpty, plan.options.createInitialNodeWhenEmpty else {
+                return
+            }
+            let title = ledgerFirstLine(row.caseStage) ?? "案件登记"
+            let date = row.registrationDate.flatMap { XlsxReader.parseDateYMD($0) }
+                ?? plan.options.referenceDate
+            let day = calendar.startOfDay(for: date)
+            let synthetic = Node(
+                title: title,
+                projectID: projectID,
+                kind: .task,
+                status: row.isArchived ? .done : .inProgress,
+                start: day,
+                end: day,
+                includesTime: false,
+                scopeSummary: CaseLedgerCodec.syntheticNodeMarker
+            )
+            let key = ledgerNodeKey(synthetic, calendar: calendar)
+            guard nodeKeys[projectID, default: []].insert(key).inserted else { return }
+            next.nodes.append(synthetic)
+            createdNodes += 1
+            didMutate = true
+        }
+
+        func ledgerValues(for row: CaseLedgerParsedRow) -> [String: String] {
+            [
+                Project.ledgerKeyRegistrationUnit: row.registrationUnit ?? "",
+                Project.ledgerKeyProjectContact: row.projectContact ?? "",
+                Project.ledgerKeyRegistrationDate: row.registrationDate ?? "",
+                Project.ledgerKeyArchiveNumber: row.archiveNumber ?? "",
+                Project.ledgerKeyClosedDate: row.closedDate ?? "",
+                Project.ledgerKeyCaseStage: row.caseStage ?? "",
+                Project.ledgerKeyCauseOfAction: row.causeOfAction ?? "",
+                Project.ledgerKeyCaseSummary: row.caseSummary ?? "",
+                Project.ledgerKeyLawyerContact: row.lawyerContact ?? "",
+                Project.ledgerKeySheetName: row.sheetName,
+                Project.ledgerKeyExtraNote: row.extraNote ?? "",
+            ]
+        }
+
+        func localMatch(_ row: CaseLedgerParsedRow) -> UUID? {
+            if let archive = row.archiveNumber, let id = localArchives[archive] {
+                return id
+            }
+            if let caseNumber = row.caseNumber, let id = localCaseNumbers[caseNumber] {
+                return id
+            }
+            if row.archiveNumber == nil, row.caseNumber == nil {
+                return localNamesAndDates[ledgerNameDateKey(row.caseName, row.registrationDate)]
+            }
+            return nil
+        }
+
+        for (rowIndex, row) in plan.rows.enumerated() {
+            let matchedID: UUID? = plan.options.mode == .mergeByKey
+                ? (row.matchedExistingProjectID ?? localMatch(row))
+                : nil
+            let projectReferences = references(for: row)
+            let values = ledgerValues(for: row)
+
+            if let matchedID,
+               let index = next.projects.firstIndex(where: { $0.id == matchedID }) {
+                var project = next.projects[index]
+                let original = project
+                if let court = row.court, !court.isEmpty {
+                    project.court = court
+                }
+                if let caseNumber = row.caseNumber, !caseNumber.isEmpty {
+                    project.caseNumber = caseNumber
+                }
+                project.isArchived = row.isArchived
+                if !projectReferences.isEmpty {
+                    project.parties = projectReferences
+                }
+                if project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    project.name = row.caseName
+                }
+                project.applyLedgerFieldValues(values)
+                if project != original {
+                    didMutate = true
+                }
+                next.projects[index] = project
+                updatedProjects += 1
+                appendNodes(from: row, projectID: matchedID, isNewProject: false)
+
+                if let archive = row.archiveNumber { localArchives[archive] = matchedID }
+                if let caseNumber = row.caseNumber { localCaseNumbers[caseNumber] = matchedID }
+                localNamesAndDates[ledgerNameDateKey(project.name, row.registrationDate)] = matchedID
+            } else {
+                var project = Project(
+                    name: row.caseName,
+                    color: ProjectColor.presets[rowIndex % ProjectColor.presets.count],
+                    caseNumber: row.caseNumber,
+                    parties: projectReferences,
+                    court: row.court,
+                    isArchived: row.isArchived
+                )
+                project.applyLedgerFieldValues(values)
+                next.projects.append(project)
+                createdProjects += 1
+                didMutate = true
+                appendNodes(from: row, projectID: project.id, isNewProject: true)
+
+                if let archive = row.archiveNumber { localArchives[archive] = project.id }
+                if let caseNumber = row.caseNumber { localCaseNumbers[caseNumber] = project.id }
+                localNamesAndDates[ledgerNameDateKey(project.name, row.registrationDate)] = project.id
+            }
+        }
+
+        let result = CaseLedgerImportResult(
+            createdProjects: createdProjects,
+            updatedProjects: updatedProjects,
+            createdNodes: createdNodes,
+            createdPersons: createdPersons
+        )
+        guard didMutate else { return result }
+
+        recordUndoSnapshot()
+        data = next
+        if wasEmpty {
+            focusedProjectID = nil
+            selectedNodeID = nil
+            selectedProjectID = nil
+        }
+        save()
+        return result
+    }
+
+    private func ledgerNormalizedName(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func ledgerNameDateKey(_ name: String, _ date: String?) -> String {
+        "\(ledgerNormalizedName(name))|\(date?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
+    }
+
+    private func ledgerNodeKey(_ node: Node, calendar: Calendar) -> String {
+        let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let day = calendar.startOfDay(for: node.start)
+        return "\(title)|\(Int(day.timeIntervalSince1970))|\(node.includesTime)"
+    }
+
+    private func ledgerFirstLine(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        return raw
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
     }
 
     private func buildBlueprint(

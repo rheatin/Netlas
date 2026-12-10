@@ -2807,6 +2807,479 @@ check("32.6e 无链接文本与 ftp 链接均返回 nil",
       && DocumentLink.extractFromSharedText("ftp://example.com/a") == nil)
 
 
+// 33. v0.4.0：案件台账 (.xlsx) 双向导入导出
+let s33Calendar = Calendar.current
+
+func s33Date(_ year: Int, _ month: Int, _ day: Int, hour: Int = 0, minute: Int = 0) -> Date {
+    makeDate(year, month, day, hour: hour, minute: minute, calendar: s33Calendar)
+}
+
+func s33YMD(_ date: Date) -> String {
+    let components = s33Calendar.dateComponents([.year, .month, .day], from: date)
+    return String(
+        format: "%04d-%02d-%02d",
+        components.year ?? -1,
+        components.month ?? -1,
+        components.day ?? -1
+    )
+}
+
+func s33ParseNode(_ line: String) -> ParsedLedgerNode? {
+    CaseLedgerCodec.parseImportantNodes(
+        raw: line,
+        fallbackDate: anchorNow,
+        isClosed: false,
+        referenceDate: anchorNow,
+        calendar: s33Calendar
+    ).first
+}
+
+let s33SerialDate = XlsxReader.dateFromExcelSerial(45722)
+let s33YMDDate = XlsxReader.parseDateYMD("2025-03-06")
+check("33.1a Excel 序列 45722 ↔ 2025-03-06",
+      s33SerialDate.map(s33YMD) == "2025-03-06"
+      && s33YMDDate.map { XlsxReader.excelSerial(from: $0) } == 45722)
+
+let s33WriterXLSX = XlsxWriter.makeMultiSheetXLSX(sheets: [
+    XlsxSheetSpec(
+        name: "诉讼登记",
+        headers: ["名称", "数量", "日期"],
+        rows: [[.text("A&B <C>\n第二行"), .integer(7), .dateSerial(45722)]],
+        columnWidths: [24, 12, 14]
+    ),
+    XlsxSheetSpec(
+        name: "破产案件登记",
+        headers: ["名称", "数量", "日期"],
+        rows: [],
+        columnWidths: [24, 12, 14]
+    ),
+])
+let s33WriterBook = try! XlsxReader.read(data: s33WriterXLSX)
+let s33WriterEntries = (try? ZipArchiveReader.extractEntries(from: s33WriterXLSX)) ?? [:]
+let s33SheetXML = s33WriterEntries["xl/worksheets/sheet1.xml"]
+    .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+let s33SheetA = s33WriterBook.sheets.first
+let s33HeaderRow = s33SheetA?.rows.first
+let s33DataRow = s33SheetA?.rows.count == 2 ? s33SheetA?.rows[1] : nil
+check("33.1b 多工作表写入/读取保留工作表顺序与名称",
+      s33WriterBook.sheets.map(\.name) == ["诉讼登记", "破产案件登记"]
+      && s33WriterBook.sheets[1].rows.count == 1)
+check("33.1c 表头样式、文本/整数/日期样式与特殊字符往返",
+      s33HeaderRow?.text("A") == "名称"
+      && s33HeaderRow?.cells["A"]?.styleIndex == 1
+      && s33DataRow?.text("A") == "A&B <C>\n第二行"
+      && s33DataRow?.cells["A"]?.styleIndex == 0
+      && s33DataRow?.text("B") == "7"
+      && s33DataRow?.cells["B"]?.styleIndex == 3
+      && s33DataRow?.text("C") == "45722"
+      && s33DataRow?.cells["C"]?.styleIndex == 2)
+check("33.1d 冻结首行、表头行高与自动筛选 XML 正确",
+      s33SheetXML.contains("state=\"frozen\"")
+      && s33SheetXML.contains("ht=\"28\"")
+      && s33SheetXML.contains("<autoFilter ref=\"A1:C2\"/>"))
+
+let s33WrapParties = CaseLedgerCodec.parseParties(
+    raw: "刘志丹、金九华工程技术（苏州）有限公\n司（第三人）",
+    defaultRole: .plaintiff,
+    ourEntityKeyword: "苏州工业设备安装集团有限公司"
+)
+check("33.2a 折行公司名重连并识别第三人",
+      s33WrapParties.count == 2
+      && s33WrapParties[0].name == "刘志丹"
+      && s33WrapParties[0].role == .plaintiff
+      && s33WrapParties[0].kind == .natural
+      && s33WrapParties[1].name == "金九华工程技术（苏州）有限公司"
+      && s33WrapParties[1].role == .thirdParty
+      && s33WrapParties[1].kind == .legalEntity)
+
+let s33ParenParties = CaseLedgerCodec.parseParties(
+    raw: "福斯流体控制（苏州）有限公司,江苏彭瑞生物医药科技有限公司",
+    defaultRole: .defendant,
+    ourEntityKeyword: "苏州工业设备安装集团有限公司"
+)
+check("33.2b 括号内公司名不被逗号错误拆分",
+      s33ParenParties.count == 2
+      && s33ParenParties[0].name == "福斯流体控制（苏州）有限公司"
+      && s33ParenParties[1].name == "江苏彭瑞生物医药科技有限公司")
+
+let s33ExplicitThird = CaseLedgerCodec.parseParties(
+    raw: "第三人：苏州工业设备安装集团有限公司",
+    defaultRole: .defendant,
+    ourEntityKeyword: "苏州工业设备安装集团有限公司"
+)
+check("33.2c 第三人前缀 + 我方主体识别",
+      s33ExplicitThird.count == 1
+      && s33ExplicitThird[0].role == .thirdParty
+      && s33ExplicitThird[0].side == .ours
+      && s33ExplicitThird[0].kind == .legalEntity)
+
+let s33Abbreviation = CaseLedgerCodec.parseParties(
+    raw: "第三人苏安",
+    defaultRole: .defendant,
+    ourEntityKeyword: "苏州工业设备安装集团有限公司"
+)
+check("33.2d 缩写「苏安」识别为第三人证明我方主体",
+      s33Abbreviation.count == 1
+      && s33Abbreviation[0].name == "苏安"
+      && s33Abbreviation[0].role == .thirdParty
+      && s33Abbreviation[0].side == .ours)
+
+let s33MultilineParties = CaseLedgerCodec.parseParties(
+    raw: "苏州澄东房地产开发有限公司\n第三人：重庆新东原物业管理有限公司苏州分公司",
+    defaultRole: .plaintiff,
+    ourEntityKeyword: "苏州工业设备安装集团有限公司"
+)
+check("33.2e 多行原被告与第三人标记正确拆分为两人",
+      s33MultilineParties.count == 2
+      && s33MultilineParties[0].name == "苏州澄东房地产开发有限公司"
+      && s33MultilineParties[1].name == "重庆新东原物业管理有限公司苏州分公司"
+      && s33MultilineParties[1].role == .thirdParty)
+
+let s33N1 = s33ParseNode("2026 年 01 月 27 日 14: 15 开庭")
+check("33.3a 中文日期含空格与冒号时间",
+      s33N1?.start == s33Date(2026, 1, 27, hour: 14, minute: 15)
+      && s33N1?.end == s33N1?.start
+      && s33N1?.includesTime == true
+      && s33N1?.kind == .milestone
+      && s33N1?.deadlineKind == .statutory
+      && s33N1?.title == "开庭")
+
+let s33N2 = s33ParseNode("2025年8月21日下午4点开庭")
+let s33N3 = s33ParseNode("2025年6月13日下午15时开庭")
+let s33N4 = s33ParseNode("2025年7月18下午15时00分开庭")
+check("33.3b 下午 4 点 = 16:00，下午 15 时保持 15:00",
+      s33N2?.start == s33Date(2025, 8, 21, hour: 16, minute: 0)
+      && s33N3?.start == s33Date(2025, 6, 13, hour: 15, minute: 0))
+check("33.3c 缺失「日」字符也能解析时间",
+      s33N4?.start == s33Date(2025, 7, 18, hour: 15, minute: 0)
+      && s33N4?.includesTime == true)
+
+let s33N5 = s33ParseNode("20250627付50万")
+let s33N6 = s33ParseNode("202507底付10万")
+check("33.3d 紧凑 8 位日期与月末「底」日期",
+      s33N5?.start == s33Date(2025, 6, 27)
+      && s33N5?.includesTime == false
+      && s33N5?.title == "付50万"
+      && s33N6?.start == s33Date(2025, 7, 31)
+      && s33N6?.title == "付10万")
+
+let s33N7 = s33ParseNode("2025年6月26日下午13:30开庭（未开）")
+let s33N8 = s33ParseNode("对方按调解书已付款")
+check("33.3e 未开/取消识别为未触发，无日期付款事项识别为已完成",
+      s33N7?.status == .skipped
+      && s33N7?.includesTime == true
+      && s33N8?.kind == .task
+      && s33N8?.status == .done
+      && s33N8?.includesTime == false)
+check("33.3f 纯日期行生成「重要节点」里程碑",
+      s33ParseNode("2025年3月11日")?.title == "重要节点"
+      && s33ParseNode("2025年3月11日")?.kind == .milestone)
+
+func s33LedgerRow(_ values: [Int: XlsxCellValue]) -> [XlsxCellValue] {
+    (0..<CaseLedgerCodec.headers.count).map { values[$0] ?? .text("") }
+}
+
+let s33SyntheticBook = XlsxWriter.makeMultiSheetXLSX(sheets: [
+    XlsxSheetSpec(
+        name: CaseLedgerCodec.primarySheetName,
+        headers: CaseLedgerCodec.headers,
+        rows: [
+            s33LedgerRow([
+                0: .integer(1),
+                1: .text("二分公司"),
+                2: .text("包锋13915401119"),
+                3: .dateSerial(45722),
+                4: .text("202503001"),
+                5: .text("苏州工业设备安装集团有限公司、苏州澄东房地产开发有限公司"),
+                6: .text("江苏彭瑞生物医药科技有限公司\n第三人：重庆新东原物业管理有限公司苏州分公司"),
+                7: .text("否"),
+                9: .text("一审"),
+                10: .text("2026年1月27日14:15开庭\n2025年6月26日下午13:30开庭（未开）"),
+                11: .text("吴中法院"),
+                12: .text("建设工程施工合同纠纷"),
+                13: .text("项目：苏州某安装工程\n事由说明"),
+                14: .text("(2025)苏0506民初123号"),
+                15: .text("倪立15051438337"),
+            ]),
+            s33LedgerRow([
+                0: .integer(2),
+                3: .dateSerial(XlsxReader.excelSerial(from: s33Date(2025, 3, 10))),
+                4: .text("202503002"),
+                5: .text("苏州工业设备安装集团有限公司"),
+                6: .text("福斯流体控制（苏州）有限公司"),
+                7: .text("是"),
+                8: .text("2025/10/31撤诉（后续可能还会起诉）"),
+                9: .text("一审\n二审"),
+                10: .text(""),
+                11: .text("苏州工业园区人民法院"),
+                12: .text("买卖合同纠纷"),
+                13: .text("项目：福斯流体工程\n诉前调解结案"),
+                14: .text(""),
+                15: .text("张子利（实习）13915539519"),
+            ]),
+        ],
+        columnWidths: CaseLedgerCodec.columnWidths
+    ),
+    XlsxSheetSpec(
+        name: CaseLedgerCodec.bankruptcySheetName,
+        headers: CaseLedgerCodec.headers,
+        rows: [],
+        columnWidths: CaseLedgerCodec.columnWidths
+    ),
+])
+let s33SyntheticWorkbook = try! XlsxReader.read(data: s33SyntheticBook)
+let s33SyntheticStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s33-ledger.json")),
+    useSeedOnly: true,
+    initialDataOverride: AppData.empty(template: .general)
+)
+var s33Options = CaseLedgerImportOptions()
+s33Options.mode = .mergeByKey
+s33Options.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+s33Options.createInitialNodeWhenEmpty = true
+s33Options.referenceDate = anchorNow
+let s33Plan = CaseLedgerCodec.planImport(
+    workbook: s33SyntheticWorkbook,
+    fileName: "s33-ledger.xlsx",
+    existingData: s33SyntheticStore.data,
+    options: s33Options
+)
+check("33.4a 合成工作簿识别我方主体、新建案件、节点与人员",
+      s33Plan.detectedOurEntity == "苏州工业设备安装集团有限公司"
+      && s33Plan.rows.count == 2
+      && s33Plan.newProjectCount == 2
+      && s33Plan.updatedProjectCount == 0
+      && s33Plan.extractedNodeCount == 2
+      && s33Plan.newPersonNames.count == 5)
+
+let s33Result = s33SyntheticStore.applyCaseLedgerImport(s33Plan)
+check("33.4b 单次原子导入创建 2 案 / 3 节点（含 1 个初始节点）/ 5 人并只产生 1 帧撤销",
+      s33Result.createdProjects == 2
+      && s33Result.updatedProjects == 0
+      && s33Result.createdNodes == 3
+      && s33Result.createdPersons == 5
+      && s33SyntheticStore.data.projects.count == 2
+      && s33SyntheticStore.data.nodes.count == 3
+      && s33SyntheticStore.data.persons.count == 5
+      && s33SyntheticStore.undoStack.count == 1
+      && s33SyntheticStore.data.workspaceTemplate == .legal)
+
+let s33ActiveProject = s33SyntheticStore.data.projects.first {
+    $0.ledgerArchiveNumber == "202503001"
+}
+let s33ClosedProject = s33SyntheticStore.data.projects.first {
+    $0.ledgerArchiveNumber == "202503002"
+}
+if let s33ActiveProject, let s33ClosedProject {
+    let s33ActiveNodes = s33SyntheticStore.data.nodes.filter { $0.projectID == s33ActiveProject.id }
+    let s33ClosedNodes = s33SyntheticStore.data.nodes.filter { $0.projectID == s33ClosedProject.id }
+    check("33.4c 台账字段、当事人、归档状态与案号完整落库",
+          s33ActiveProject.ledgerRegistrationDate == "2025-03-06"
+          && s33ActiveProject.ledgerRegistrationUnit == "二分公司"
+          && s33ActiveProject.ledgerArchiveNumber == "202503001"
+          && s33ActiveProject.ledgerCaseStage == "一审"
+          && s33ActiveProject.ledgerCauseOfAction == "建设工程施工合同纠纷"
+          && s33ActiveProject.caseNumber == "(2025)苏0506民初123号"
+          && s33ActiveProject.isArchived == false
+          && s33ActiveProject.parties.count == 4
+          && s33ClosedProject.isArchived == true
+          && s33ClosedProject.ledgerClosedDate == "2025/10/31撤诉（后续可能还会起诉）")
+    check("33.4d 重要节点提取 2 条，无 K 的结案案件生成 1 条合成初始节点且不导出",
+          s33ActiveNodes.count == 2
+          && s33ClosedNodes.count == 1
+          && s33ClosedNodes[0].title == "一审"
+          && s33ClosedNodes[0].scopeSummary == CaseLedgerCodec.syntheticNodeMarker
+          && s33ClosedNodes[0].status == .done)
+
+    let s33ActiveHasOurs = s33ActiveProject.parties.contains { reference in
+        guard let person = s33SyntheticStore.data.persons.first(where: { $0.id == reference.personId }) else {
+            return false
+        }
+        return person.name == "苏州工业设备安装集团有限公司"
+            && reference.side == .ours
+            && reference.role == .plaintiff
+    }
+    check("33.4e 当事人全部进入人员库且诉讼地位/归属正确",
+          s33SyntheticStore.data.persons.contains { $0.name == "福斯流体控制（苏州）有限公司" }
+          && s33ActiveHasOurs)
+} else {
+    check("33.4c 台账案件缺少", false)
+    check("33.4d 台账节点缺少", false)
+    check("33.4e 台账当事人缺少", false)
+}
+
+let s33ProjectCount = s33SyntheticStore.data.projects.count
+let s33PersonCount = s33SyntheticStore.data.persons.count
+let s33NodeCount = s33SyntheticStore.data.nodes.count
+let s33Replan = CaseLedgerCodec.planImport(
+    workbook: s33SyntheticWorkbook,
+    fileName: "s33-ledger.xlsx",
+    existingData: s33SyntheticStore.data,
+    options: s33Options
+)
+check("33.4f 幂等重导入计划：0 新建案件/人员，全部合并更新",
+      s33Replan.newProjectCount == 0
+      && s33Replan.updatedProjectCount == 2
+      && s33Replan.newPersonNames.isEmpty
+      && s33Replan.extractedNodeCount == 2)
+let s33ReimportResult = s33SyntheticStore.applyCaseLedgerImport(s33Replan)
+check("33.4g 幂等重导入不新增项目/人员/节点且不叠加撤销帧",
+      s33ReimportResult.createdProjects == 0
+      && s33ReimportResult.createdPersons == 0
+      && s33ReimportResult.createdNodes == 0
+      && s33SyntheticStore.data.projects.count == s33ProjectCount
+      && s33SyntheticStore.data.persons.count == s33PersonCount
+      && s33SyntheticStore.data.nodes.count == s33NodeCount
+      && s33SyntheticStore.undoStack.count == 1)
+
+let s33Exported = CaseLedgerCodec.exportXLSX(data: s33SyntheticStore.data)
+let s33ExportedBook = try! XlsxReader.read(data: s33Exported)
+let s33ExportedPrimary = s33ExportedBook.sheets[0]
+let s33ExportedBankruptcy = s33ExportedBook.sheets[1]
+let s33ExportedHeadersExact = (0..<CaseLedgerCodec.headers.count).allSatisfy { index in
+    s33ExportedPrimary.rows[0].text(XlsxReader.columnName(for: index + 1))
+        == CaseLedgerCodec.headers[index]
+}
+check("33.4h 导出始终包含两张表、精确 16 列与匹配行数",
+      s33ExportedBook.sheets.map(\.name) == ["诉讼登记", "破产案件登记"]
+      && s33ExportedPrimary.rows.count == 3
+      && s33ExportedBankruptcy.rows.count == 1
+      && s33ExportedHeadersExact)
+
+let s33ExportedActive = s33ExportedPrimary.rows.first {
+    $0.text("E") == "202503001"
+}
+let s33ExportedClosed = s33ExportedPrimary.rows.first {
+    $0.text("E") == "202503002"
+}
+check("33.4i 结案富文本、是否结案与重要节点重新格式化后往返",
+      s33ExportedClosed?.text("I") == "2025/10/31撤诉（后续可能还会起诉）"
+      && s33ExportedClosed?.text("H") == "是"
+      && s33ExportedClosed?.text("J") == "一审\n二审"
+      && s33ExportedClosed?.text("K") == ""
+      && s33ExportedActive?.text("K").contains("2026年1月27日14:15开庭") == true
+      && s33ExportedActive?.text("K").contains("2025年6月26日13:30开庭（未开）") == true)
+
+let s33RoundtripPlan = CaseLedgerCodec.planImport(
+    workbook: s33ExportedBook,
+    fileName: "s33-export.xlsx",
+    existingData: AppData.empty(template: .legal),
+    options: s33Options
+)
+check("33.4j 导出文件可再次识别并解析为 2 案 / 2 节点",
+      s33RoundtripPlan.rows.count == 2
+      && s33RoundtripPlan.newProjectCount == 2
+      && s33RoundtripPlan.extractedNodeCount == 2)
+
+s33SyntheticStore.undo()
+check("33.4k 首次导入后一次 undo 完整回到空工作区",
+      s33SyntheticStore.data.projects.isEmpty
+      && s33SyntheticStore.data.nodes.isEmpty
+      && s33SyntheticStore.data.persons.isEmpty
+      && s33SyntheticStore.undoStack.isEmpty
+      && s33SyntheticStore.canRedo)
+
+let s33RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+if FileManager.default.fileExists(atPath: s33RealPath),
+   let s33RealData = try? Data(contentsOf: URL(fileURLWithPath: s33RealPath)),
+   let s33RealWorkbook = try? XlsxReader.read(data: s33RealData) {
+    check("33.5a 真实 Deflate 工作簿读取两表且 111 行数据行",
+          s33RealWorkbook.sheets.map(\.name) == ["诉讼登记", "破产案件登记"]
+          && s33RealWorkbook.sheets[0].rows.count == 112
+          && s33RealWorkbook.sheets[1].rows.isEmpty)
+
+    let s33RealDetected = CaseLedgerCodec.detectDefaultOurEntity(in: s33RealWorkbook)
+    check("33.5b 自动识别真实台账我方主体",
+          s33RealDetected == "苏州工业设备安装集团有限公司")
+
+    var s33RealOptions = CaseLedgerImportOptions()
+    s33RealOptions.mode = .mergeByKey
+    s33RealOptions.ourEntityKeyword = s33RealDetected ?? ""
+    s33RealOptions.createInitialNodeWhenEmpty = true
+    s33RealOptions.referenceDate = anchorNow
+    let s33RealStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s33-real-ledger.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    let s33RealPlan = CaseLedgerCodec.planImport(
+        workbook: s33RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: s33RealStore.data,
+        options: s33RealOptions
+    )
+    check("33.5c 真实台账规划 ≥105 案、≥90 节点、≥50 人",
+          s33RealPlan.rows.count >= 105
+          && s33RealPlan.extractedNodeCount >= 90
+          && s33RealPlan.newPersonNames.count >= 50
+          && s33RealPlan.archivedRowCount > 0)
+
+    let s33RealResult = s33RealStore.applyCaseLedgerImport(s33RealPlan)
+    check("33.5d 真实台账原子导入数量与计划一致",
+          s33RealResult.createdProjects == s33RealPlan.rows.count
+          && s33RealResult.createdPersons == s33RealPlan.newPersonNames.count
+          && s33RealResult.createdNodes >= s33RealPlan.extractedNodeCount
+          && s33RealStore.data.projects.count >= 105
+          && s33RealStore.data.persons.count >= 50
+          && s33RealStore.data.nodes.count >= 90
+          && s33RealStore.undoStack.count == 1)
+
+    let s33RealNormalizedPeople = Set(
+        s33RealStore.data.persons.map {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+    )
+    let s33RealArchives = s33RealStore.data.projects.compactMap(\.ledgerArchiveNumber)
+    let s33RealNodeKeys = s33RealStore.data.nodes.map { node in
+        let day = Int(s33Calendar.startOfDay(for: node.start).timeIntervalSince1970)
+        let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "\(node.projectID)|\(title)|\(day)|\(node.includesTime)"
+    }
+    check("33.5e 真实台账人员/档案号/节点均无重复",
+          s33RealNormalizedPeople.count == s33RealStore.data.persons.count
+          && Set(s33RealArchives).count == s33RealArchives.count
+          && Set(s33RealNodeKeys).count == s33RealNodeKeys.count)
+
+    let s33RealProjectCount = s33RealStore.data.projects.count
+    let s33RealPersonCount = s33RealStore.data.persons.count
+    let s33RealNodeCount = s33RealStore.data.nodes.count
+    let s33RealReplan = CaseLedgerCodec.planImport(
+        workbook: s33RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: s33RealStore.data,
+        options: s33RealOptions
+    )
+    let s33RealReimport = s33RealStore.applyCaseLedgerImport(s33RealReplan)
+    check("33.5f 真实台账重导入 0 重复项目/人员/节点，撤销栈不增长",
+          s33RealReplan.newProjectCount == 0
+          && s33RealReimport.createdProjects == 0
+          && s33RealReimport.createdPersons == 0
+          && s33RealReimport.createdNodes == 0
+          && s33RealStore.data.projects.count == s33RealProjectCount
+          && s33RealStore.data.persons.count == s33RealPersonCount
+          && s33RealStore.data.nodes.count == s33RealNodeCount
+          && s33RealStore.undoStack.count == 1)
+
+    let s33RealExported = CaseLedgerCodec.exportXLSX(data: s33RealStore.data)
+    let s33RealExportedBook = try! XlsxReader.read(data: s33RealExported)
+    let s33RealPrimary = s33RealExportedBook.sheets[0]
+    let s33RealBankruptcy = s33RealExportedBook.sheets[1]
+    let s33RealHeadersExact = (0..<CaseLedgerCodec.headers.count).allSatisfy { index in
+        s33RealPrimary.rows[0].text(XlsxReader.columnName(for: index + 1))
+            == CaseLedgerCodec.headers[index]
+            && s33RealBankruptcy.rows[0].text(XlsxReader.columnName(for: index + 1))
+            == CaseLedgerCodec.headers[index]
+    }
+    let s33RealExportedDataRows = (s33RealPrimary.rows.count - 1)
+        + (s33RealBankruptcy.rows.count - 1)
+    check("33.5g 真实台账导出保持双表、16 列与匹配行数",
+          s33RealExportedBook.sheets.map(\.name) == ["诉讼登记", "破产案件登记"]
+          && s33RealHeadersExact
+          && s33RealExportedDataRows == s33RealStore.data.projects.count)
+} else {
+    print("SKIP  33.5 真实台账文件不存在或无法读取")
+}
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

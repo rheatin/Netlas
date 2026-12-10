@@ -173,6 +173,9 @@ struct ContentView: View {
             WorkspaceSettingsSheet(store: store, initialTab: store.workspaceSettingsTab)
                 .environmentObject(updater)
         }
+        .sheet(item: $bindableStore.pendingLedgerImport) { payload in
+            CaseLedgerImportSheet(store: store, payload: payload)
+        }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
         }

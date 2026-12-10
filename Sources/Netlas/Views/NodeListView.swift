@@ -486,13 +486,23 @@ struct NodeListView: View {
             .buttonStyle(.plain)
             .help(isMultiSelectMode ? "退出多选模式" : "批量改状态、顺延或删除节点")
 
-            Button {
-                exportExcel(now: now)
+            Menu {
+                Button("导入案件台账 (.xlsx)…") {
+                    store.beginLedgerImportFromPanel()
+                }
+                Button("导出案件台账 (.xlsx)…") {
+                    _ = store.exportCaseLedgerToPanel(projects: store.scopedProjects)
+                }
+                Divider()
+                Button("导出当前节点明细 (.xlsx)…") {
+                    exportExcel(now: now)
+                }
+                .disabled(currentGroups(now: now).isEmpty)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "tablecells")
                         .font(.system(size: 12))
-                    Text("导出 Excel")
+                    Text("Excel 台账")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .foregroundStyle(.primary)
@@ -500,9 +510,9 @@ struct NodeListView: View {
                 .padding(.vertical, 5)
                 .background(.regularMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(currentGroups(now: now).isEmpty)
-            .help("把当前筛选与排序下的列表导出为 Excel 文件")
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("导入或导出 16 列案件台账，也可导出当前节点明细")
 
             if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
                 Button {

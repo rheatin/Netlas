@@ -139,6 +139,14 @@ struct EmptyWorkspaceWelcomeView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
+
+            Button {
+                store.beginLedgerImportFromPanel()
+            } label: {
+                Label("导入案件台账 (.xlsx)…", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
         }
         .padding(.top, 4)
     }

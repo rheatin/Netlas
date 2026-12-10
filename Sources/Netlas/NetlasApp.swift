@@ -101,6 +101,13 @@ struct NetlasApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 Divider()
+                Button("导入案件台账 (.xlsx)…") {
+                    store.beginLedgerImportFromPanel()
+                }
+                Button("导出案件台账 (.xlsx)…") {
+                    _ = store.exportCaseLedgerToPanel()
+                }
+                Divider()
                 Button("导出 JSON 备份…") {
                     _ = ExportService.exportBackupJSON(store.data)
                 }

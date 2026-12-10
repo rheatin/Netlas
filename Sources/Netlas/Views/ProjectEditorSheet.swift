@@ -30,6 +30,16 @@ struct ProjectEditorSheet: View {
     @State private var folderBookmarkData: Data?
     @State private var selectedBlueprintID: String?
     @State private var showDeleteConfirm = false
+    @State private var showLedgerFields: Bool
+    @State private var ledgerArchiveNumber: String
+    @State private var ledgerRegistrationUnit: String
+    @State private var ledgerProjectContact: String
+    @State private var ledgerRegistrationDate: String
+    @State private var ledgerCaseStage: String
+    @State private var ledgerCauseOfAction: String
+    @State private var ledgerClosedDate: String
+    @State private var ledgerLawyerContact: String
+    @State private var ledgerCaseSummary: String
 
     init(store: AppStore, project: Project? = nil) {
         self.store = store
@@ -59,6 +69,17 @@ struct ProjectEditorSheet: View {
         _isArchived = State(initialValue: project?.isArchived ?? false)
         _folderPath = State(initialValue: project?.folderPath)
         _folderBookmarkData = State(initialValue: project?.folderBookmarkData)
+        let hasLedger = project?.hasLedgerMetadata == true
+        _showLedgerFields = State(initialValue: hasLedger)
+        _ledgerArchiveNumber = State(initialValue: project?.ledgerArchiveNumber ?? "")
+        _ledgerRegistrationUnit = State(initialValue: project?.ledgerRegistrationUnit ?? "")
+        _ledgerProjectContact = State(initialValue: project?.ledgerProjectContact ?? "")
+        _ledgerRegistrationDate = State(initialValue: project?.ledgerRegistrationDate ?? "")
+        _ledgerCaseStage = State(initialValue: project?.ledgerCaseStage ?? "")
+        _ledgerCauseOfAction = State(initialValue: project?.ledgerCauseOfAction ?? "")
+        _ledgerClosedDate = State(initialValue: project?.ledgerClosedDate ?? "")
+        _ledgerLawyerContact = State(initialValue: project?.ledgerLawyerContact ?? "")
+        _ledgerCaseSummary = State(initialValue: project?.ledgerCaseSummary ?? "")
     }
 
     private var isEditing: Bool { project != nil }
@@ -196,6 +217,27 @@ struct ProjectEditorSheet: View {
                         }
                     }
                     TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
+                }
+
+                DisclosureGroup(isExpanded: $showLedgerFields) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("档案号", text: $ledgerArchiveNumber, prompt: Text("例：202503001"))
+                        TextField("登记单位", text: $ledgerRegistrationUnit, prompt: Text("例：二分公司"))
+                        TextField("项目联系人", text: $ledgerProjectContact, prompt: Text("姓名与电话"))
+                        TextField("登记日期", text: $ledgerRegistrationDate, prompt: Text("yyyy-MM-dd"))
+                        TextField("案件阶段", text: $ledgerCaseStage, prompt: Text("例：一审 / 强制执行"))
+                        TextField("案由", text: $ledgerCauseOfAction, prompt: Text("例：建设工程施工合同纠纷"))
+                        TextField("结案时间", text: $ledgerClosedDate, prompt: Text("日期或结案说明"))
+                        TextField("律师及电话", text: $ledgerLawyerContact, prompt: Text("姓名与电话"))
+                        TextField("事由", text: $ledgerCaseSummary, axis: .vertical)
+                            .lineLimit(3...6)
+                        Text("这些字段仅用于案件台账 Excel 导入导出，不影响时间轴与节点。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3)
+                } label: {
+                    Label("台账字段（导出案件台账用）", systemImage: "tablecells")
                 }
 
                 if !isEditing {
@@ -525,7 +567,18 @@ struct ProjectEditorSheet: View {
             blueprintID: isEditing ? nil : selectedBlueprintID,
             folderPath: folderBinding.path,
             folderBookmarkData: folderBinding.bookmark,
-            isArchived: isArchived
+            isArchived: isArchived,
+            ledgerFields: [
+                Project.ledgerKeyArchiveNumber: ledgerArchiveNumber,
+                Project.ledgerKeyRegistrationUnit: ledgerRegistrationUnit,
+                Project.ledgerKeyProjectContact: ledgerProjectContact,
+                Project.ledgerKeyRegistrationDate: ledgerRegistrationDate,
+                Project.ledgerKeyCaseStage: ledgerCaseStage,
+                Project.ledgerKeyCauseOfAction: ledgerCauseOfAction,
+                Project.ledgerKeyClosedDate: ledgerClosedDate,
+                Project.ledgerKeyLawyerContact: ledgerLawyerContact,
+                Project.ledgerKeyCaseSummary: ledgerCaseSummary,
+            ]
         )
         _ = store.saveProjectFromEditor(existingProjectID: project?.id, input: input)
         dismiss()

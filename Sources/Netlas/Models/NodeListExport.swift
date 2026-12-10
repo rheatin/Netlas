@@ -298,3 +298,150 @@ enum CRC32 {
         return crc ^ 0xFFFF_FFFF
     }
 }
+
+// MARK: - 多工作表台账写入器（附加能力，不改变上方节点列表导出行为）
+
+enum XlsxCellValue: Equatable {
+    case text(String)
+    case integer(Int)
+    case dateSerial(Int)
+}
+
+struct XlsxSheetSpec {
+    let name: String
+    let headers: [String]
+    let rows: [[XlsxCellValue]]
+    let columnWidths: [Double]
+    var freezeTopRow: Bool = true
+    var autoFilter: Bool = true
+}
+
+extension XlsxWriter {
+    private static let multiSheetStyles = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><bottom style="thin"><color auto="1"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
+    """
+
+    static func makeMultiSheetXLSX(sheets: [XlsxSheetSpec]) -> Data {
+        let effectiveSheets = sheets.isEmpty
+            ? [XlsxSheetSpec(name: "Sheet1", headers: [], rows: [], columnWidths: [])]
+            : sheets
+
+        let sheetOverrides = effectiveSheets.enumerated().map { index, _ in
+            "<Override PartName=\"/xl/worksheets/sheet\(index + 1).xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+        }.joined()
+        let contentTypes = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>\(sheetOverrides)<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>
+        """
+        let rootRels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>
+        """
+        let sheetEntries = effectiveSheets.enumerated().map { index, sheet in
+            "<sheet name=\"\(escapeXML(sanitizedSheetName(sheet.name, fallbackIndex: index + 1)))\" sheetId=\"\(index + 1)\" r:id=\"rId\(index + 1)\"/>"
+        }.joined()
+        let workbook = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>\(sheetEntries)</sheets></workbook>
+        """
+        let sheetRelationships = effectiveSheets.enumerated().map { index, _ in
+            "<Relationship Id=\"rId\(index + 1)\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet\(index + 1).xml\"/>"
+        }.joined()
+        let stylesRelationshipID = effectiveSheets.count + 1
+        let workbookRels = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\(sheetRelationships)<Relationship Id="rId\(stylesRelationshipID)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>
+        """
+
+        var zip = ZipArchiveBuilder()
+        zip.add(name: "[Content_Types].xml", content: Data(contentTypes.utf8))
+        zip.add(name: "_rels/.rels", content: Data(rootRels.utf8))
+        zip.add(name: "xl/workbook.xml", content: Data(workbook.utf8))
+        zip.add(name: "xl/_rels/workbook.xml.rels", content: Data(workbookRels.utf8))
+        zip.add(name: "xl/styles.xml", content: Data(multiSheetStyles.utf8))
+        for (index, sheet) in effectiveSheets.enumerated() {
+            zip.add(
+                name: "xl/worksheets/sheet\(index + 1).xml",
+                content: Data(multiSheetWorksheetXML(sheet).utf8)
+            )
+        }
+        return zip.finish()
+    }
+
+    private static func sanitizedSheetName(_ raw: String, fallbackIndex: Int) -> String {
+        let forbidden = CharacterSet(charactersIn: ":\\/?*[]")
+        let cleaned = raw
+            .components(separatedBy: forbidden)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = cleaned.isEmpty ? "Sheet\(fallbackIndex)" : cleaned
+        return String(base.prefix(31))
+    }
+
+    private static func multiSheetWorksheetXML(_ sheet: XlsxSheetSpec) -> String {
+        let lastColumn = columnLetters(max(sheet.headers.count, 1))
+        let lastRow = sheet.rows.count + 1
+        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        xml += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+        xml += "<dimension ref=\"A1:\(lastColumn)\(lastRow)\"/>"
+        xml += "<sheetViews><sheetView workbookViewId=\"0\">"
+        if sheet.freezeTopRow {
+            xml += "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>"
+            xml += "<selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/>"
+        }
+        xml += "</sheetView></sheetViews>"
+        if !sheet.columnWidths.isEmpty {
+            xml += "<cols>"
+            for (index, width) in sheet.columnWidths.enumerated() {
+                xml += "<col min=\"\(index + 1)\" max=\"\(index + 1)\" width=\"\(width)\" customWidth=\"1\"/>"
+            }
+            xml += "</cols>"
+        }
+        xml += "<sheetData>"
+        xml += multiSheetRowXML(
+            rowIndex: 1,
+            values: sheet.headers.map { .text($0) },
+            isHeader: true
+        )
+        for (offset, row) in sheet.rows.enumerated() {
+            xml += multiSheetRowXML(rowIndex: offset + 2, values: row, isHeader: false)
+        }
+        xml += "</sheetData>"
+        if sheet.autoFilter, !sheet.headers.isEmpty {
+            xml += "<autoFilter ref=\"A1:\(lastColumn)\(lastRow)\"/>"
+        }
+        xml += "</worksheet>"
+        return xml
+    }
+
+    private static func multiSheetRowXML(
+        rowIndex: Int,
+        values: [XlsxCellValue],
+        isHeader: Bool
+    ) -> String {
+        var xml = "<row r=\"\(rowIndex)\""
+        if isHeader {
+            xml += " ht=\"28\" customHeight=\"1\""
+        }
+        xml += ">"
+        for (index, value) in values.enumerated() {
+            let reference = "\(columnLetters(index + 1))\(rowIndex)"
+            switch value {
+            case .text(let text):
+                let style = isHeader ? "1" : "0"
+                if text.isEmpty {
+                    xml += "<c r=\"\(reference)\" s=\"\(style)\"/>"
+                } else {
+                    xml += "<c r=\"\(reference)\" s=\"\(style)\" t=\"inlineStr\"><is><t xml:space=\"preserve\">\(escapeXML(text))</t></is></c>"
+                }
+            case .integer(let number):
+                xml += "<c r=\"\(reference)\" s=\"3\"><v>\(number)</v></c>"
+            case .dateSerial(let serial):
+                xml += "<c r=\"\(reference)\" s=\"2\"><v>\(serial)</v></c>"
+            }
+        }
+        xml += "</row>"
+        return xml
+    }
+}

@@ -246,3 +246,46 @@ extension Project {
         return clientDisplayText
     }
 }
+
+/// 侧栏统一案件筛选：关键词、登记单位、案件阶段与“仅待办”四维条件。
+/// 右栏所有视图共享同一实例，确保左侧行集与右侧数据范围完全一致。
+struct SidebarCaseFilter: Equatable, Hashable, Sendable {
+    static let unassignedUnitKey = "__UNASSIGNED_UNIT__"
+
+    var searchText: String = ""
+    /// nil = 全部单位；unassignedUnitKey = 未填登记单位；其他为具体登记单位名。
+    var unit: String? = nil
+    /// nil = 全部阶段；否则按案件阶段关键词过滤。
+    var stage: String? = nil
+    /// 仅显示含至少一个未完成节点的案件。
+    var onlyWithActionableNodes: Bool = false
+
+    var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isActive: Bool {
+        !trimmedSearch.isEmpty || unit != nil || stage != nil || onlyWithActionableNodes
+    }
+
+    var summaryParts: [String] {
+        var parts: [String] = []
+        if let unit {
+            parts.append(unit == Self.unassignedUnitKey ? "未填单位" : unit)
+        }
+        if let stage {
+            parts.append(stage)
+        }
+        if onlyWithActionableNodes {
+            parts.append("仅待办")
+        }
+        if !trimmedSearch.isEmpty {
+            parts.append("「\(trimmedSearch)」")
+        }
+        return parts
+    }
+
+    var summaryText: String {
+        summaryParts.joined(separator: " · ")
+    }
+}

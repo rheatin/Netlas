@@ -11,6 +11,14 @@ final class PerfProbe: NSObject {
     private var phaseFrameDurationsMs: [String: [Double]] = [:]
     private var nominalRefreshHz: Double = 60
     private var outPath: String?
+    private weak var hostWindow: NSWindow?
+    private weak var scrollTarget: NSScrollView?
+    private var ledgerRequested = false
+    private var scrollRequested = false
+    private var scrollPhaseActive = false
+    private var scrollPhaseStart: CFTimeInterval = 0
+    private var scrollPhaseOrigin: CGPoint = .zero
+    private var scrollPhaseTarget: CGPoint = .zero
 
     static func runIfRequested(store: AppStore) {
         let args = ProcessInfo.processInfo.arguments
@@ -20,6 +28,8 @@ final class PerfProbe: NSObject {
 
         let probe = PerfProbe()
         probe.outPath = outPath
+        probe.ledgerRequested = args.contains("-perfLedger")
+        probe.scrollRequested = args.contains("-perfScroll")
         // Keep strong ref until finished
         activeProbe = probe
         probe.start(store: store)
@@ -41,6 +51,14 @@ final class PerfProbe: NSObject {
             if let screen = window.screen ?? NSScreen.main {
                 let hz = Double(screen.maximumFramesPerSecond)
                 if hz > 0 { self.nominalRefreshHz = hz }
+            }
+            self.hostWindow = window
+
+            if self.ledgerRequested {
+                if let error = self.loadLedger(into: store) {
+                    self.finish(error: error)
+                    return
+                }
             }
 
             let link = window.displayLink(target: self, selector: #selector(self.onFrame(_:)))
@@ -72,9 +90,47 @@ final class PerfProbe: NSObject {
                 self.setPhase("reopen_inspector")
                 store.selectedNodeID = firstID
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) {
-                self.finish(error: nil)
+            if self.scrollRequested {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.3) {
+                    self.beginScrollPhase(name: "scroll_y", vertical: true)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.95) {
+                    self.beginScrollPhase(name: "scroll_x", vertical: false)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.6) {
+                    self.finish(error: nil)
+                }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.1) {
+                    self.finish(error: nil)
+                }
             }
+        }
+    }
+
+    /// `-perfLedger`：只在内存中导入真实 109 案台账；启动时已强制 `useSeedOnly`，永不写用户 data.json。
+    private func loadLedger(into store: AppStore) -> String? {
+        let path = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else {
+            return "ledger not found: \(path)"
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let workbook = try XlsxReader.read(data: data)
+            var options = CaseLedgerImportOptions()
+            options.mode = .mergeByKey
+            options.referenceDate = Date()
+            let plan = CaseLedgerCodec.planImport(
+                workbook: workbook,
+                fileName: url.lastPathComponent,
+                existingData: store.data,
+                options: options
+            )
+            _ = store.applyCaseLedgerImport(plan)
+            return nil
+        } catch {
+            return "ledger load failed: \(error)"
         }
     }
 
@@ -87,6 +143,7 @@ final class PerfProbe: NSObject {
     }
 
     @objc private func onFrame(_ link: CADisplayLink) {
+        applyScrollStepIfNeeded()
         let now = link.timestamp
         if let prev = lastTimestamp {
             let dtMs = (now - prev) * 1000.0
@@ -95,6 +152,83 @@ final class PerfProbe: NSObject {
             }
         }
         lastTimestamp = now
+    }
+
+    private func beginScrollPhase(name: String, vertical: Bool) {
+        guard let scrollView = scrollTarget ?? findActiveScrollView() else {
+            finish(error: "no scroll view for \(name)")
+            return
+        }
+        scrollTarget = scrollView
+        let clip = scrollView.contentView
+        let viewport = clip.bounds.size
+        let document = scrollView.documentView?.bounds.size ?? viewport
+        let maxX = max(0, document.width - viewport.width)
+        let maxY = max(0, document.height - viewport.height)
+        let origin = clip.bounds.origin
+        scrollPhaseOrigin = origin
+        if vertical {
+            scrollPhaseTarget = CGPoint(
+                x: origin.x,
+                y: origin.y < maxY - 40 ? maxY : 0
+            )
+        } else {
+            scrollPhaseTarget = CGPoint(
+                x: origin.x < maxX - 40 ? maxX : 0,
+                y: origin.y
+            )
+        }
+        scrollPhaseStart = CACurrentMediaTime()
+        scrollPhaseActive = true
+        setPhase(name)
+    }
+
+    private func applyScrollStepIfNeeded() {
+        guard scrollPhaseActive, let scrollView = scrollTarget, let document = scrollView.documentView else {
+            return
+        }
+        let elapsed = CACurrentMediaTime() - scrollPhaseStart
+        let progress = min(1.0, max(0.0, elapsed / 0.6))
+        let eased = progress * progress * (3 - 2 * progress)
+        let clip = scrollView.contentView
+        let point = CGPoint(
+            x: scrollPhaseOrigin.x + (scrollPhaseTarget.x - scrollPhaseOrigin.x) * CGFloat(eased),
+            y: scrollPhaseOrigin.y + (scrollPhaseTarget.y - scrollPhaseOrigin.y) * CGFloat(eased)
+        )
+        let clamped = CGPoint(
+            x: min(max(0, point.x), max(0, document.bounds.width - clip.bounds.width)),
+            y: min(max(0, point.y), max(0, document.bounds.height - clip.bounds.height))
+        )
+        clip.scroll(to: clamped)
+        scrollView.reflectScrolledClipView(clip)
+        if progress >= 1 {
+            scrollPhaseActive = false
+        }
+    }
+
+    private func findActiveScrollView() -> NSScrollView? {
+        guard let content = hostWindow?.contentView else { return nil }
+        var best: (view: NSScrollView, area: CGFloat)?
+        func walk(_ view: NSView) {
+            if let scrollView = view as? NSScrollView,
+               let document = scrollView.documentView,
+               scrollView.window != nil {
+                let clip = scrollView.contentView.bounds.size
+                let documentSize = document.bounds.size
+                let canScroll = documentSize.height > clip.height + 20
+                    || documentSize.width > clip.width + 20
+                let converted = scrollView.convert(scrollView.bounds, to: nil)
+                let area = max(0, converted.width) * max(0, converted.height)
+                if canScroll, area > 20_000, best == nil || area > best!.area {
+                    best = (scrollView, area)
+                }
+            }
+            for subview in view.subviews {
+                walk(subview)
+            }
+        }
+        walk(content)
+        return best?.view
     }
 
     private func finish(error: String?) {
@@ -106,7 +240,10 @@ final class PerfProbe: NSObject {
         if let error {
             lines.append("ERROR: \(error)")
         } else {
-            let order = ["idle", "open_inspector", "switch_node", "close_inspector", "reopen_inspector"]
+            var order = ["idle", "open_inspector", "switch_node", "close_inspector", "reopen_inspector"]
+            if scrollRequested {
+                order.append(contentsOf: ["scroll_y", "scroll_x"])
+            }
             for name in order {
                 let samples = (phaseFrameDurationsMs[name] ?? []).sorted()
                 guard !samples.isEmpty else {

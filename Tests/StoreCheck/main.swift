@@ -96,11 +96,18 @@ var cachedRealLedgerFixture: (loaded: Bool, workbook: XlsxWorkbook?, fileName: S
 func loadRealLedgerFixture() -> (workbook: XlsxWorkbook, fileName: String)? {
     if !cachedRealLedgerFixture.loaded {
         cachedRealLedgerFixture.loaded = true
-        let path = "/Users/char/Desktop/\(cachedRealLedgerFixture.fileName)"
-        if FileManager.default.fileExists(atPath: path),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-           let workbook = try? XlsxReader.read(data: data) {
-            cachedRealLedgerFixture.workbook = workbook
+        let candidatePaths = [
+            "/Users/char/Desktop/案件台账 (2)(1).xlsx",
+            "/Users/char/Downloads/案件台账 (2)(1) 2.xlsx",
+        ]
+        for path in candidatePaths {
+            if FileManager.default.fileExists(atPath: path),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               let workbook = try? XlsxReader.read(data: data) {
+                cachedRealLedgerFixture.workbook = workbook
+                cachedRealLedgerFixture.fileName = URL(fileURLWithPath: path).lastPathComponent
+                break
+            }
         }
     }
     guard let workbook = cachedRealLedgerFixture.workbook else { return nil }
@@ -131,9 +138,9 @@ let fileStore = JSONFileStore(fileURL: url)
 // 1. 空文件返回 nil
 check("1. 空文件返回 nil", (try? fileStore.load()) == nil)
 
-// 2. 法律种子数据结构校验（4 案件、15 节点、连线、初始联动提醒、schemaVersion=2）
+// 2. 法律种子数据结构校验（4 案件、15 节点、连线、初始联动提醒、schemaVersion=4）
 let seed = AppData.seed()
-check("2.1 schemaVersion == 3", seed.schemaVersion == 3)
+check("2.1 schemaVersion == 4", seed.schemaVersion == 4)
 check("2.2 种子包含 4 个案件", seed.projects.count == 4)
 check("2.3 种子包含 15 个节点", seed.nodes.count == 15)
 check("2.4 种子包含跨案与案内部连线", seed.links.count == 11)
@@ -223,7 +230,7 @@ check("2.16 全盘案件模式关闭归档时仅含 3 个在办案件并报告 1
 // 3. 保存 → 重载完整往返（保留 caseNumber / deadlineKind / includesTime / checklist / reminders / links / triggeredAlerts）
 try! fileStore.save(seed)
 let loaded = try! fileStore.load()!
-check("3.1 重载 schemaVersion == 3", loaded.schemaVersion == 3)
+check("3.1 重载 schemaVersion == 4", loaded.schemaVersion == 4)
 check("3.2 重载保留案件案号与法院",
       loaded.projects.first { $0.id == AppData.xingheProjectID }?.caseNumber == "(2026)京仲案字第0419号"
       && loaded.projects.first { $0.id == AppData.xingheProjectID }?.court == "北京仲裁委员会")
@@ -275,7 +282,7 @@ let v0JSON = """
 """.data(using: .utf8)!
 try! v0JSON.write(to: url)
 let migratedV0 = try! fileStore.load()!
-check("5.1 v0 迁移到 schemaVersion == 3", migratedV0.schemaVersion == 3)
+check("5.1 v0 迁移到 schemaVersion == 4", migratedV0.schemaVersion == 4)
 check("5.2 v0 项目默认 isArchived == false 且元数据为 nil",
       migratedV0.projects.count == 1
       && migratedV0.projects[0].isArchived == false
@@ -336,7 +343,7 @@ let v1JSON = """
 """.data(using: .utf8)!
 try! v1JSON.write(to: url)
 let migratedV1 = try! fileStore.load()!
-check("6.1 v1 迁移到 schemaVersion == 3", migratedV1.schemaVersion == 3)
+check("6.1 v1 迁移到 schemaVersion == 4", migratedV1.schemaVersion == 4)
 check("6.2 v1 dependencyIDs 迁移为 NodeLink(.dependency)",
       migratedV1.links.count == 1
       && migratedV1.links[0].sourceNodeID == v1NodeA
@@ -886,7 +893,7 @@ check("14.2 旧版加载返回 migrated 且备份原始 v1 字节",
       migrationFromVersion == 1
       && migrationData?.schemaVersion == AppData.currentSchemaVersion
       && migrationBackupURL != nil
-      && migrationBackupURL?.lastPathComponent.hasPrefix("data-pre-v3-") == true
+      && migrationBackupURL?.lastPathComponent.hasPrefix("data-pre-v4-") == true
       && (try? Data(contentsOf: migrationBackupURL!)) == v1OriginalBytes)
 
 let newerProjectID = UUID()
@@ -1822,9 +1829,9 @@ let legacyV2JSON = """
 ],"nodes":[],"links":[],"triggeredAlerts":[],"workspaceTemplate":"legal","recentCustomColors":[]}
 """
 let migratedV2 = try! AppData.decodeWithMeta(from: Data(legacyV2JSON.utf8))
-check("28.1 v2 迁移：同名当事人不合并，各生成一个 Person，版本号升至 3",
+check("28.1 v2 迁移：同名当事人不合并，各生成一个 Person，版本号升至 4",
       migratedV2.sourceVersion == 2 && migratedV2.data.persons.count == 2
-      && migratedV2.data.schemaVersion == 3
+      && migratedV2.data.schemaVersion == 4
       && Set(migratedV2.data.persons.map(\.name)) == ["同名公司"])
 check("28.2 迁移保留每案地位/归属、旧字段清空、无当事人案件不生成引用",
       migratedV2.data.projects[0].parties.first?.role == .plaintiff && migratedV2.data.projects[0].parties.first?.side == .ours
@@ -3172,6 +3179,7 @@ let s33SyntheticStore = AppStore(
 var s33Options = CaseLedgerImportOptions()
 s33Options.mode = .mergeByKey
 s33Options.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+s33Options.importHandlers = false
 s33Options.createInitialNodeWhenEmpty = true
 s33Options.referenceDate = anchorNow
 let s33Plan = CaseLedgerCodec.planImport(
@@ -4351,7 +4359,7 @@ check("37.7a 多选批次可命名保存为案件集",
       s37SavedGroup?.name == "重点两案"
       && s37SavedGroup?.projectIDs == [s37ProjectAID, s37ProjectCID]
       && s37Store.data.savedCaseGroups.count == 1
-      && s37Store.data.schemaVersion == 3)
+      && s37Store.data.schemaVersion == 4)
 
 if let s37SavedGroup {
     let s37Encoded = try! JSONEncoder().encode(s37Store.data)
@@ -4595,6 +4603,12 @@ check("37.8h 行头列区域不产生悬浮日期",
 
 // 38. 确定性属性测试套件（SplitMix64，覆盖所有历史缺陷修复与隐式不变量）
 runPropertyChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
+// 39. v0.5 (schemaVersion = 4) 一等中国法律案件模型、v3→v4 迁移、软冲突提示、分期节点生成与不变量属性校验
+runSection39CaseModelChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
+// 40. v0.5 Wave B：红字风险高亮提取、完整旧台账 v4 迁移与异常体检清单、原生 4 表标准 Excel 导出
+runSection40WaveBChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
@@ -5967,7 +5981,7 @@ func runPropertyChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
         return nil
     }
 
-    checkProperty("38.9b 日历清空标记、v1 迁移、v4+ 拒绝、视图转移与 SemVer 弱序", seed: 0x3809_0002, trials: 200) { rng, trial in
+    checkProperty("38.9b 日历清空标记、v1 迁移、v5+ 拒绝、视图转移与 SemVer 弱序", seed: 0x3809_0002, trials: 200) { rng, trial in
         // 1. CalendarSyncService.markIdentifierCleared stores .some(nil)
         var changes: [UUID: String?] = [:]
         let clearID = rng.nextUUID()
@@ -6017,8 +6031,8 @@ func runPropertyChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
             return "v1 clientName/dependencyIDs migration incomplete"
         }
 
-        // 3. Schema > 3 backup decode throws newerSchemaVersion
-        let futureVer = rng.nextInt(in: 4...99)
+        // 3. Schema > 4 backup decode throws newerSchemaVersion
+        let futureVer = rng.nextInt(in: 5...99)
         let futureJSON = """
         {"schemaVersion":\(futureVer),"projects":[],"nodes":[]}
         """
@@ -6186,6 +6200,1680 @@ func runPropertyChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
             return "fastScanTopLevelSchemaVersion misled by decoy notes in v1 JSON"
         }
         return nil
+    }
+}
+
+// MARK: - Section 39: v0.5 CaseModel, v3->v4 Migration, Soft Lawyer Hint & Installments
+
+@MainActor
+func runSection39CaseModelChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    // 39.1 ProceedingStage.infer & ClosureMethod.infer across all Chinese stage variants
+    let stageSamples: [(String, ProceedingStage)] = [
+        ("诉前保全", .preLitigationPreservation),
+        ("诉前财产保全", .preLitigationPreservation),
+        ("财产保全", .preLitigationPreservation),
+        ("诉前调", .preLitigationMediation),
+        ("诉前调解", .preLitigationMediation),
+        ("诉调对接", .preLitigationMediation),
+        ("一审", .firstInstance),
+        ("一审（调解履行中）", .firstInstance),
+        ("起诉立案", .firstInstance),
+        ("二审", .secondInstance),
+        ("上诉中", .secondInstance),
+        ("再审", .retrial),
+        ("发回重审", .retrial),
+        ("仲裁", .arbitration),
+        ("商事仲裁", .arbitration),
+        ("劳动仲裁", .laborArbitration),
+        ("劳动争议仲裁", .laborArbitration),
+        ("首次执行", .firstExecution),
+        ("强制执行", .firstExecution),
+        ("终本", .firstExecution),
+        ("恢复执行", .resumedExecution),
+        ("二次执行", .resumedExecution),
+        ("恢复/二次执行", .resumedExecution),
+        ("执行异议", .executionObjection),
+        ("执行异议之诉", .executionObjection),
+        ("破产", .bankruptcyClaim),
+        ("破产债权申报", .bankruptcyClaim),
+        ("债权申报", .bankruptcyClaim),
+        ("信访", .petitionOrOther),
+        ("律师函", .petitionOrOther),
+        ("其他", .petitionOrOther),
+        ("(2025)苏0506执恢12号", .resumedExecution),
+        ("(2025)苏0506执异8号", .executionObjection),
+        ("(2025)苏0506财保3号", .preLitigationPreservation),
+        ("(2025)苏05民终88号", .secondInstance),
+        ("(2025)苏0506民初99号", .firstInstance),
+    ]
+    check("39.1a ProceedingStage.infer 精确覆盖全部 36 种中文阶段与案号变体",
+          stageSamples.allSatisfy { ProceedingStage.infer(from: $0.0) == $0.1 })
+
+    check("39.1b ClosureMethod.infer 覆盖判决/调解/撤诉/终本/裁决/其他及纯日期 nil",
+          ClosureMethod.infer(from: "一审判决生效") == .judgment
+          && ClosureMethod.infer(from: "2025/05/01调解结案") == .mediation
+          && ClosureMethod.infer(from: "2025/10/31撤诉（后续可能还会起诉）") == .withdrawal
+          && ClosureMethod.infer(from: "终本结案") == .terminated
+          && ClosureMethod.infer(from: "仲裁裁决") == .award
+          && ClosureMethod.infer(from: "裁定驳回") == .other
+          && ClosureMethod.infer(from: "2025-10-31") == nil
+          && ClosureMethod.infer(from: "/") == nil)
+
+    // 39.2 v3 -> v4 自动迁移（保留台账字段、剥离注销标记、跳过 "/" 律师占位、联系人/律师去重、清除遗留 customFields）
+    let v3Proj1ID = UUID()
+    let v3Proj2ID = UUID()
+    let v3Proj3ID = UUID()
+    let v3PartyID = UUID()
+    let v3JSON = """
+    {
+      "schemaVersion": 3,
+      "workspaceTemplate": "legal",
+      "persons": [
+        {"id": "\(v3PartyID.uuidString)", "name": "张伟", "kind": "natural"}
+      ],
+      "projects": [
+        {
+          "id": "\(v3Proj1ID.uuidString)",
+          "name": "福斯建工纠纷案",
+          "color": "blue",
+          "caseNumber": "(2025)苏0506民初123号\\n(2025)苏0506执456号",
+          "court": "吴中法院\\n吴中法院执行局",
+          "isArchived": true,
+          "parties": [{"personId": "\(v3PartyID.uuidString)", "role": "plaintiff", "side": "ours"}],
+          "customFields": {
+            "ledger.archiveNumber": "202503001",
+            "ledger.registrationUnit": "三分公司（注销）",
+            "ledger.registrationDate": "2025-03-06",
+            "ledger.caseStage": "一审\\n强制执行",
+            "ledger.closedDate": "2025/10/31撤诉（后续可能还会起诉）",
+            "ledger.causeOfAction": "建设工程施工合同纠纷",
+            "ledger.caseSummary": "项目：福斯流体工程\\n一审及执行概要",
+            "ledger.extraNote": "重点关注质保金",
+            "ledger.projectContact": "张伟 13812345678",
+            "ledger.lawyerContact": "江苏金禾律师事务所 倪立15051438337",
+            "ledger.sheetName": "诉讼登记"
+          }
+        },
+        {
+          "id": "\(v3Proj2ID.uuidString)",
+          "name": "履行监控案",
+          "color": "teal",
+          "caseNumber": "(2025)苏0506民初888号",
+          "court": "园区法院",
+          "isArchived": false,
+          "parties": [],
+          "customFields": {
+            "ledger.archiveNumber": "202504002",
+            "ledger.registrationUnit": "二分公司",
+            "ledger.caseStage": "一审（调解履行中）",
+            "ledger.projectContact": "张伟",
+            "ledger.lawyerContact": "/"
+          }
+        },
+        {
+          "id": "\(v3Proj3ID.uuidString)",
+          "name": "破产保留键测试案",
+          "color": "orange",
+          "isArchived": false,
+          "parties": [],
+          "customFields": {
+            "ledger.archiveNumber": "202505003",
+            "ledger.caseStage": "破产债权申报",
+            "ledger.lawyerContact": "倪立 15051438337",
+            "ledger.sheetName": "破产案件登记",
+            "custom.tag": "keep-me"
+          }
+        }
+      ],
+      "nodes": [],
+      "links": [],
+      "triggeredAlerts": []
+    }
+    """
+    let v3Decoded = try! AppData.decodeWithMeta(from: Data(v3JSON.utf8))
+    let v4Data = v3Decoded.data
+    let p1 = v4Data.projects.first { $0.id == v3Proj1ID }!
+    let p2 = v4Data.projects.first { $0.id == v3Proj2ID }!
+    let p3 = v4Data.projects.first { $0.id == v3Proj3ID }!
+
+    check("39.2a v3→v4 迁移版本号升级并保留所有一等字段与注销标记",
+          v3Decoded.sourceVersion == 3
+          && v4Data.schemaVersion == 4
+          && p1.archiveNumber == "202503001"
+          && p1.registrationUnit == "三分公司"
+          && p1.registrationUnitClosed == true
+          && p1.ledgerRegistrationUnit == "三分公司（注销）"
+          && p1.ledgerRegistrationDate == "2025-03-06"
+          && p1.businessProject == "福斯流体工程"
+          && p1.causeOfAction == "建设工程施工合同纠纷"
+          && p1.caseSummary == "项目：福斯流体工程\n一审及执行概要"
+          && p1.extraNote == "重点关注质保金"
+          && p1.caseStatus == .closed
+          && p1.isArchived == true
+          && p1.customFields == nil)
+
+    check("39.2b v3→v4 多行阶段/案号/法院合成多审级并解析结案方式",
+          p1.proceedings.count == 2
+          && p1.proceedings[0].stage == .firstInstance
+          && p1.proceedings[0].caseNumber == "(2025)苏0506民初123号"
+          && p1.proceedings[0].court == "吴中法院"
+          && p1.proceedings[1].stage == .firstExecution
+          && p1.proceedings[1].caseNumber == "(2025)苏0506执456号"
+          && p1.proceedings[1].court == "吴中法院执行局"
+          && p1.proceedings[1].closureMethod == .withdrawal
+          && p1.proceedings[1].closedDate != nil
+          && p1.currentProceedingID == p1.proceedings[1].id
+          && p1.ledgerClosedDate == "2025/10/31撤诉（后续可能还会起诉）")
+
+    let migratedContacts = v4Data.persons.filter { $0.kind == .internalContact }
+    let migratedLawyers = v4Data.persons.filter { $0.kind == .lawyer }
+    check("39.2c 跳过 \"/\" 律师占位符，联系人与律师按 (name, kind) 跨案去重并识别履行监控中",
+          p2.caseStatus == .monitoring
+          && !p2.isArchived
+          && migratedContacts.count == 1
+          && migratedContacts[0].name == "张伟"
+          && migratedContacts[0].phone == "13812345678"
+          && migratedLawyers.count == 1
+          && migratedLawyers[0].name == "倪立"
+          && migratedLawyers[0].phone == "15051438337"
+          && migratedLawyers[0].lawFirm == "江苏金禾律师事务所"
+          && !v4Data.persons.contains { $0.name == "/" }
+          && p1.handlers.count == 2
+          && p2.handlers.count == 1
+          && p2.handlers[0].role == .internalContact
+          && p2.handlers[0].personId == migratedContacts[0].id
+          && p3.handlers.count == 1
+          && p3.handlers[0].role == .ourLawyer
+          && p3.handlers[0].personId == migratedLawyers[0].id
+          && p2.customFields == nil
+          && p3.customFields == ["ledger.sheetName": "破产案件登记", "custom.tag": "keep-me"])
+
+    let isoEncoder = JSONEncoder()
+    isoEncoder.dateEncodingStrategy = .iso8601
+    let reEncodedV4 = try! isoEncoder.encode(v4Data)
+    let reDecodedV4 = try! AppData.decodeWithMeta(from: reEncodedV4)
+    check("39.2d v4 往返编码解码幂等且保持 schemaVersion == 4",
+          reDecodedV4.sourceVersion == 4
+          && reDecodedV4.data == v4Data)
+
+    // 39.3 ArchiveNumberGenerator & AppStore 档案号唯一性强制
+    let dec2026 = makeDate(2026, 12, 12, calendar: calendar)
+    check("39.3a ArchiveNumberGenerator 生成 YYYYMMNNN 且填补最小空缺",
+          ArchiveNumberGenerator.nextArchiveNumber(existing: [], now: dec2026, calendar: calendar) == "202612001"
+          && ArchiveNumberGenerator.nextArchiveNumber(existing: ["202612001", "202612003"], now: dec2026, calendar: calendar) == "202612002"
+          && ArchiveNumberGenerator.nextArchiveNumber(existing: ["202612001", "202612002", "202611001"], now: dec2026, calendar: calendar) == "202612003")
+
+    let s39Store = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s39.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    let createdA = s39Store.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "档案测试案A",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        ),
+        archiveNumber: "202612001",
+        caseStatus: .monitoring,
+        businessProject: "重点园区工程",
+        causeOfAction: "建设工程施工合同纠纷",
+        riskHighlights: ["涉案金额超千万", "  "],
+        proceedings: [
+            CaseProceeding(stage: .preLitigationPreservation, caseNumber: "(2026)苏05财保1号", court: "苏州中院"),
+            CaseProceeding(stage: .firstInstance, caseNumber: "(2026)苏05民初2号", court: "苏州工业园区法院"),
+        ],
+        financials: CaseFinancials(claimAmount: 15_000_000, frozenAmount: -100, direction: .receivable, attorneyFeeNote: "  风险代理  ")
+    )
+    let undoCountAfterA = s39Store.undoStack.count
+    let rejectedDup = s39Store.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "重复档案案B",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        ),
+        archiveNumber: "202612001"
+    )
+    check("39.3b saveProjectFromEditor 强制档案号唯一、同步投影并清洗财务与风险提示",
+          createdA != nil
+          && createdA?.archiveNumber == "202612001"
+          && createdA?.caseStatus == .monitoring
+          && createdA?.isArchived == false
+          && createdA?.caseNumber == "(2026)苏05民初2号"
+          && createdA?.court == "苏州工业园区法院"
+          && createdA?.allCaseNumbers == ["(2026)苏05财保1号", "(2026)苏05民初2号"]
+          && createdA?.allCourts == ["苏州中院", "苏州工业园区法院"]
+          && createdA?.riskHighlights == ["涉案金额超千万"]
+          && createdA?.financials?.claimAmount == 15_000_000
+          && createdA?.financials?.frozenAmount == nil
+          && createdA?.financials?.attorneyFeeNote == "风险代理"
+          && s39Store.nextArchiveNumber(now: dec2026, calendar: calendar) == "202612002"
+          && !s39Store.isArchiveNumberAvailable("202612001")
+          && s39Store.isArchiveNumberAvailable("202612001", excludingProjectID: createdA?.id)
+          && rejectedDup == nil
+          && s39Store.undoStack.count == undoCountAfterA
+          && s39Store.data.projects.count == 1)
+
+    // 39.4 InstallmentPlanGenerator（闰年 / 非闰年 2 月 28/29 钳位与单帧撤销）
+    let nonLeapNodes = InstallmentPlanGenerator.generateNodes(
+        projectID: createdA!.id,
+        proceedingID: createdA!.currentProceedingID,
+        titlePrefix: "调解分期",
+        firstDueDate: makeDate(2026, 1, 31, calendar: calendar),
+        periodCount: 4,
+        dayOfMonth: 31,
+        amountPerPeriod: 500_000,
+        direction: .receivable,
+        calendar: calendar
+    )
+    let nonLeapYMDs = nonLeapNodes.map { XlsxReader.formatDateYMD($0.start, calendar: calendar) }
+    let leapNodes = InstallmentPlanGenerator.generateNodes(
+        projectID: createdA!.id,
+        titlePrefix: "闰年分期",
+        firstDueDate: makeDate(2024, 1, 31, calendar: calendar),
+        periodCount: 3,
+        dayOfMonth: 31,
+        amountPerPeriod: 200_000,
+        direction: .payable,
+        calendar: calendar
+    )
+    let leapYMDs = leapNodes.map { XlsxReader.formatDateYMD($0.start, calendar: calendar) }
+    let clampedMin = InstallmentPlanGenerator.generateNodes(
+        projectID: createdA!.id,
+        titlePrefix: "",
+        firstDueDate: makeDate(2026, 2, 1, calendar: calendar),
+        periodCount: 0,
+        dayOfMonth: 99,
+        amountPerPeriod: -50,
+        direction: .receivable,
+        calendar: calendar
+    )
+    let clampedMax = InstallmentPlanGenerator.generateNodes(
+        projectID: createdA!.id,
+        titlePrefix: "上限",
+        firstDueDate: makeDate(2026, 1, 1, calendar: calendar),
+        periodCount: 999,
+        dayOfMonth: 15,
+        amountPerPeriod: 100,
+        direction: .receivable,
+        calendar: calendar
+    )
+    check("39.4a InstallmentPlanGenerator 月末/闰年安全钳位、期数 1...120 与字段完备",
+          nonLeapYMDs == ["2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30"]
+          && leapYMDs == ["2024-01-31", "2024-02-29", "2024-03-31"]
+          && nonLeapNodes.allSatisfy {
+              $0.kind == .milestone && !$0.includesTime && $0.amount == 500_000
+                  && $0.paymentDirection == .receivable
+                  && $0.proceedingID == createdA!.currentProceedingID
+                  && $0.deadlineKind == .statutory
+          }
+          && clampedMin.count == 1
+          && clampedMin[0].amount == nil
+          && XlsxReader.formatDateYMD(clampedMin[0].start, calendar: calendar) == "2026-02-28"
+          && clampedMax.count == 120)
+
+    let undoBeforeInstallment = s39Store.undoStack.count
+    let addedInstallments = s39Store.generateInstallmentNodes(
+        projectID: createdA!.id,
+        proceedingID: createdA!.currentProceedingID,
+        titlePrefix: "执行和解分期",
+        firstDueDate: makeDate(2026, 1, 31, calendar: calendar),
+        periodCount: 3,
+        dayOfMonth: 31,
+        amountPerPeriod: 300_000,
+        direction: .receivable,
+        calendar: calendar
+    )
+    let countAfterInstallment = s39Store.data.nodes.count
+    s39Store.undo()
+    check("39.4b AppStore.generateInstallmentNodes 单帧撤销原子回滚",
+          addedInstallments.count == 3
+          && countAfterInstallment == 3
+          && s39Store.undoStack.count == undoBeforeInstallment
+          && s39Store.data.nodes.isEmpty)
+
+    // 39.5 CaseLifecycleStatus 三态同步与切换
+    s39Store.toggleArchiveProject(createdA!.id)
+    let afterArchive = s39Store.project(with: createdA!.id)!
+    s39Store.toggleArchiveProject(createdA!.id)
+    let afterUnarchive = s39Store.project(with: createdA!.id)!
+    check("39.5 CaseLifecycleStatus 与 isArchived 三态同步及 toggleArchiveProject",
+          afterArchive.caseStatus == .closed
+          && afterArchive.isArchived == true
+          && afterUnarchive.caseStatus == .active
+          && afterUnarchive.isArchived == false)
+
+    // 39.6 对方律师曾代理我方软提示 vs 当事人核心冲突隔离、图谱展示与删人清理
+    let lawyer = s39Store.addPerson(
+        name: "陈律师",
+        kind: .lawyer,
+        phone: "13900008888",
+        lawFirm: "金杜律师事务所",
+        aliases: ["陈大状", "老陈"]
+    )
+    let internalContact = s39Store.addPerson(
+        name: "周经理",
+        kind: .internalContact,
+        phone: "13700009999"
+    )
+    let casePriorOurs = s39Store.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "历史我方代理案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: "(2024)苏05民初10号",
+            court: "苏州法院",
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: true
+        ),
+        caseStatus: .closed,
+        handlers: [
+            CaseHandlerReference(personId: lawyer.id, role: .ourLawyer),
+            CaseHandlerReference(personId: internalContact.id, role: .internalContact),
+        ]
+    )!
+    let caseNowOpposing = s39Store.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "当前对方代理案",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: "(2026)苏05民初20号",
+            court: "苏州法院",
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        ),
+        handlers: [
+            CaseHandlerReference(personId: lawyer.id, role: .opposingLawyer),
+            CaseHandlerReference(personId: internalContact.id, role: .internalContact),
+        ]
+    )!
+
+    let allConflicts = s39Store.interestConflicts(includeArchived: true)
+    let lawyerHints = allConflicts.filter { $0.kind == .opposingLawyerPriorOurs }
+    let corePartyConflicts = allConflicts.filter { !$0.isSoftHint }
+    let activeOnlyConflicts = s39Store.interestConflicts(includeArchived: false)
+
+    let draftAsOpposing = s39Store.interestConflictsForDraft(
+        projectID: nil,
+        draftParties: [],
+        draftHandlers: [CaseHandlerReference(personId: lawyer.id, role: .opposingLawyer)],
+        draftName: "新草稿案"
+    )
+    let draftAsOurs = s39Store.interestConflictsForDraft(
+        projectID: nil,
+        draftParties: [],
+        draftHandlers: [CaseHandlerReference(personId: lawyer.id, role: .ourLawyer)],
+        draftName: "新草稿案2"
+    )
+
+    check("39.6a 对方律师曾代理我方触发软提示且不污染核心当事人冲突，双向草稿预检对称",
+          lawyerHints.count == 1
+          && lawyerHints[0].isSoftHint
+          && lawyerHints[0].ourProjectID == casePriorOurs.id
+          && lawyerHints[0].opposingProjectID == caseNowOpposing.id
+          && lawyerHints[0].involvesArchivedProject == true
+          && corePartyConflicts.isEmpty
+          && activeOnlyConflicts.isEmpty
+          && draftAsOpposing.count == 1
+          && draftAsOpposing[0].kind == .opposingLawyerPriorOurs
+          && draftAsOpposing[0].ourProjectID == casePriorOurs.id
+          && draftAsOurs.count == 1
+          && draftAsOurs[0].kind == .opposingLawyerPriorOurs
+          && draftAsOurs[0].opposingProjectID == caseNowOpposing.id)
+
+    let lawyerSubgraph = RelationGraphEngine.extract(
+        query: RelationQuery(focus: .person(lawyer.id), maxHops: 2, includeArchived: true),
+        data: s39Store.data,
+        now: anchorNow
+    )
+    let projectSubgraph = RelationGraphEngine.extract(
+        query: RelationQuery(focus: .project(caseNowOpposing.id), maxHops: 2, includeArchived: true),
+        data: s39Store.data,
+        now: anchorNow
+    )
+    let directLawyerEdges = lawyerSubgraph.edges.filter {
+        $0.sourceID == lawyer.id || $0.targetID == lawyer.id
+    }
+    check("39.6b 关系图谱人员视角展示经办角色且不高亮为当事人冲突；案件视角无红冲突边",
+          directLawyerEdges.count == 2
+          && Set(directLawyerEdges.map(\.label)) == ["我方代理律师", "对方代理律师"]
+          && lawyerSubgraph.edges.count == 4
+          && lawyerSubgraph.edges.allSatisfy { !$0.isConflictHighlight }
+          && !projectSubgraph.edges.contains(where: { $0.isConflictHighlight || $0.kind == .conflict })
+          && s39Store.referenceCount(forPerson: lawyer.id) == 2
+          && s39Store.handlerParticipations(forPerson: lawyer.id).count == 2)
+
+    // 39.7 Person.matches、业务项目筛选与 v4 全局检索覆盖
+    check("39.7a Person.matches 与 v4 检索命中别名、律所、业务项目、多审级案号、风险提示与经办人",
+          lawyer.matches(query: "金杜")
+          && lawyer.matches(query: "陈大状")
+          && lawyer.matches(query: "8888")
+          && !lawyer.matches(query: "不存在关键词")
+          && s39Store.availableBusinessProjects().first?.name == "重点园区工程"
+          && RelationGraphEngine.searchPersons(query: "陈大状", data: s39Store.data).first?.personID == lawyer.id
+          && RelationGraphEngine.searchPersons(query: "金杜", data: s39Store.data).first?.personID == lawyer.id
+          && RelationGraphEngine.search(query: "重点园区工程", data: s39Store.data, includeArchived: true).contains { $0.focus == .project(createdA!.id) }
+          && RelationGraphEngine.search(query: "苏05财保1号", data: s39Store.data, includeArchived: true).contains { $0.focus == .project(createdA!.id) }
+          && RelationGraphEngine.search(query: "涉案金额超千万", data: s39Store.data, includeArchived: true).contains { $0.focus == .project(createdA!.id) }
+          && RelationGraphEngine.search(query: "陈大状", data: s39Store.data, includeArchived: true).contains { $0.focus == .project(caseNowOpposing.id) })
+
+    s39Store.caseFilter = SidebarCaseFilter(businessProject: "重点园区工程")
+    check("39.7b SidebarCaseFilter.businessProject 精确筛选并计入 summaryParts",
+          s39Store.caseFilter.hasFilterCriteria
+          && s39Store.caseFilter.summaryParts.contains("重点园区工程")
+          && s39Store.scopedProjects.map(\.id) == [createdA!.id])
+    s39Store.resetCaseFilter()
+
+    s39Store.deletePerson(id: lawyer.id)
+    check("39.7c deletePerson 级联清除所有案件的 handlers 引用",
+          s39Store.person(id: lawyer.id) == nil
+          && s39Store.data.projects.allSatisfy { !$0.handlers.contains { $0.personId == lawyer.id } }
+          && s39Store.referenceCount(forPerson: lawyer.id) == 0)
+
+    // 39.8 属性测试：AppData.sanitized() v4 不变量 + 幂等性 + detectForDraft 含 handlers 严格等价
+    checkProperty("39.8a AppData.sanitized() v4 档案号唯一/审级/金额/经办人不变量与幂等性", seed: 0x3908_0001, trials: 200) { rng, _ in
+        let personPool = (0..<rng.nextInt(in: 2...5)).map { idx in
+            Person(
+                id: rng.nextUUID(),
+                name: "P\(idx)",
+                kind: rng.pick(PersonKind.allCases),
+                lawFirm: rng.nextBool() ? "  某律所  " : "   ",
+                aliases: [" 别名\(idx) ", "别名\(idx)", "  "]
+            )
+        }
+        let danglingPersonID = rng.nextUUID()
+        let archivePool = ["202612001", " 202612001 ", "202612001-2", "   ", "202612002"]
+
+        var projects: [Project] = []
+        var allProcIDsByProj: [UUID: [UUID]] = [:]
+        for pIdx in 0..<rng.nextInt(in: 2...6) {
+            let pid = rng.nextUUID()
+            let dupProcID = rng.nextUUID()
+            var procs: [CaseProceeding] = []
+            for k in 0..<rng.nextInt(in: 0...4) {
+                let procID = (k == 1 && rng.nextBool()) ? dupProcID : rng.nextUUID()
+                procs.append(CaseProceeding(
+                    id: procID,
+                    stage: rng.pick(ProceedingStage.allCases),
+                    filingDate: rng.nextBool(probabilityPercent: 20) ? Date(timeIntervalSinceReferenceDate: .nan) : anchorNow,
+                    closedDate: rng.nextBool(probabilityPercent: 20) ? Date(timeIntervalSinceReferenceDate: .infinity) : nil
+                ))
+            }
+            allProcIDsByProj[pid] = procs.map(\.id)
+            var handlers: [CaseHandlerReference] = []
+            for _ in 0..<rng.nextInt(in: 0...5) {
+                let targetPersonID = rng.nextBool(probabilityPercent: 25) ? danglingPersonID : rng.pick(personPool).id
+                handlers.append(CaseHandlerReference(personId: targetPersonID, role: rng.pick(CaseHandlerRole.allCases)))
+            }
+            let status = rng.pick(CaseLifecycleStatus.allCases)
+            var proj = Project(
+                id: pid,
+                name: "案\(pIdx)",
+                color: .blue,
+                archiveNumber: rng.nextBool() ? rng.pick(archivePool) : nil,
+                caseStatus: status,
+                riskHighlights: [" 风险 ", "   "],
+                proceedings: procs,
+                currentProceedingID: rng.nextBool() ? rng.nextUUID() : procs.first?.id,
+                financials: CaseFinancials(
+                    claimAmount: rng.pick([-100.0, Double.nan, Double.infinity, 0.0, 5000.0]),
+                    frozenAmount: rng.pick([-1.0, Double.nan, 100.0]),
+                    direction: rng.nextBool() ? .receivable : nil,
+                    fulfilledAmount: rng.pick([-5.0, 200.0]),
+                    attorneyFeeNote: rng.nextBool() ? "  " : " 费率5% "
+                ),
+                handlers: handlers
+            )
+            // 故意破坏 isArchived 与 caseStatus 同步，校验 sanitized 修复
+            if rng.nextBool() {
+                proj.caseStatus = status
+            }
+            projects.append(proj)
+        }
+
+        var nodes: [Node] = []
+        for nIdx in 0..<rng.nextInt(in: 2...8) {
+            let proj = rng.pick(projects)
+            let procID: UUID? = rng.nextBool() ? rng.nextUUID() : allProcIDsByProj[proj.id]?.first
+            nodes.append(Node(
+                id: rng.nextUUID(),
+                title: "N\(nIdx)",
+                projectID: proj.id,
+                kind: .milestone,
+                status: .notStarted,
+                start: anchorNow,
+                end: anchorNow,
+                proceedingID: procID,
+                amount: rng.pick([-10.0, Double.nan, Double.infinity, 0.0, 1234.5])
+            ))
+        }
+
+        let raw = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: projects,
+            nodes: nodes,
+            persons: personPool
+        )
+        let clean = raw.sanitized()
+        if let err = p38ValidateSanitizedData(clean) { return err }
+
+        // 检查全部 v4 不变量
+        let archives = clean.projects.compactMap(\.archiveNumber)
+        if Set(archives).count != archives.count {
+            return "duplicate archiveNumber after sanitized: \(archives)"
+        }
+        if archives.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) != $0 || $0.isEmpty }) {
+            return "untrimmed or empty archiveNumber after sanitized"
+        }
+        let validPersonIDs = Set(clean.persons.map(\.id))
+        var procIDsByProj: [UUID: Set<UUID>] = [:]
+        for p in clean.projects {
+            if p.isArchived != (p.caseStatus == .closed) {
+                return "isArchived/caseStatus desync: \(p.isArchived) vs \(p.caseStatus)"
+            }
+            let pIDs = Set(p.proceedings.map(\.id))
+            if pIDs.count != p.proceedings.count { return "duplicate proceeding ID" }
+            procIDsByProj[p.id] = pIDs
+            if let cur = p.currentProceedingID, !pIDs.contains(cur) {
+                return "dangling currentProceedingID"
+            }
+            if !p.proceedings.isEmpty && p.currentProceedingID == nil {
+                return "missing currentProceedingID with non-empty proceedings"
+            }
+            if let fin = p.financials {
+                if fin.isEmpty { return "empty CaseFinancials not collapsed to nil" }
+                for val in [fin.claimAmount, fin.frozenAmount, fin.fulfilledAmount].compactMap({ $0 }) {
+                    if !val.isFinite || val < 0 { return "invalid financial amount: \(val)" }
+                }
+            }
+            struct HK: Hashable { let id: UUID; let role: CaseHandlerRole }
+            var seenHK: Set<HK> = []
+            for h in p.handlers {
+                if !validPersonIDs.contains(h.personId) { return "dangling handler personId" }
+                if !seenHK.insert(HK(id: h.personId, role: h.role)).inserted { return "duplicate handler (personId, role)" }
+            }
+        }
+        for n in clean.nodes {
+            if let amount = n.amount, (!amount.isFinite || amount < 0) {
+                return "invalid node.amount after sanitized: \(amount)"
+            }
+            if let pid = n.proceedingID, procIDsByProj[n.projectID]?.contains(pid) != true {
+                return "dangling node.proceedingID after sanitized"
+            }
+        }
+        if clean.sanitized() != clean {
+            return "v4 sanitized() is not idempotent"
+        }
+        return nil
+    }
+
+    checkProperty("39.8b detectForDraft 含 draftHandlers 与全库 detect 严格等价", seed: 0x3908_0002, trials: 150) { rng, _ in
+        let persons = (0..<rng.nextInt(in: 3...7)).map {
+            Person(id: rng.nextUUID(), name: "律\($0)", kind: rng.pick(PersonKind.allCases))
+        }
+        let roles: [PartyRole?] = [.plaintiff, .defendant, nil]
+        let sides: [PartySide?] = [.ours, .opposing, .other, nil]
+        let projects: [Project] = (0..<rng.nextInt(in: 3...7)).map { idx in
+            var parties: [PartyReference] = []
+            var handlers: [CaseHandlerReference] = []
+            for _ in 0..<rng.nextInt(in: 0...3) {
+                parties.append(PartyReference(personId: rng.pick(persons).id, role: rng.pick(roles), side: rng.pick(sides)))
+            }
+            for _ in 0..<rng.nextInt(in: 0...3) {
+                handlers.append(CaseHandlerReference(personId: rng.pick(persons).id, role: rng.pick(CaseHandlerRole.allCases)))
+            }
+            return Project(
+                id: rng.nextUUID(),
+                name: "案\(idx)",
+                color: .blue,
+                parties: parties,
+                isArchived: rng.nextBool(probabilityPercent: 30),
+                handlers: handlers
+            )
+        }
+        let data = AppData(schemaVersion: AppData.currentSchemaVersion, projects: projects, nodes: [], persons: persons)
+        let target = rng.pick(projects)
+        let draftParties = (0..<rng.nextInt(in: 0...3)).map { _ in
+            PartyReference(personId: rng.pick(persons).id, role: rng.pick(roles), side: rng.pick(sides))
+        }
+        let draftHandlers = (0..<rng.nextInt(in: 0...3)).map { _ in
+            CaseHandlerReference(personId: rng.pick(persons).id, role: rng.pick(CaseHandlerRole.allCases))
+        }
+        var working = data
+        if let idx = working.projects.firstIndex(where: { $0.id == target.id }) {
+            working.projects[idx].parties = draftParties
+            working.projects[idx].handlers = draftHandlers
+        }
+        let expected = InterestConflictEngine.detect(in: working, includeArchived: true)
+            .filter { $0.ourProjectID == target.id || $0.opposingProjectID == target.id }
+        let actual = InterestConflictEngine.detectForDraft(
+            projectID: target.id,
+            draftParties: draftParties,
+            draftHandlers: draftHandlers,
+            in: data
+        )
+        if actual != expected {
+            return "detectForDraft(handlers) mismatch: expected \(expected.count), got \(actual.count)"
+        }
+        return nil
+    }
+}
+
+// MARK: - Section 40: v0.5 Wave B Red-Text Extraction, Legacy Migration & 4-Sheet Standard Exporter
+
+@MainActor
+private func runSection40WaveBChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    // 40.1 合成红字提取（sharedStrings ARGB/RGB + inlineStr + 忽略单元格填充色）与真实台账 7 行红字校验
+    var syntheticZip = ZipArchiveBuilder()
+    let syntheticContentTypes = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>
+    """
+    let syntheticRootRels = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>
+    """
+    let syntheticWorkbook = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="测试" sheetId="1" r:id="rId1"/></sheets></workbook>
+    """
+    let syntheticWorkbookRels = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>
+    """
+    let syntheticStyles = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0"/></cellXfs></styleSheet>
+    """
+    let syntheticSharedStrings = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2"><si><r><rPr><color rgb="FF222222"/></rPr><t>前文：</t></r><r><rPr><color rgb="FFFF0000"/></rPr><t>  红字重点A  </t></r><r><rPr><color rgb="FF000000"/></rPr><t>，中段，</t></r><r><rPr><color rgb="C00000"/></rPr><t>暗红重点B</t></r></si><si><t>纯填充底色文本</t></si></sst>
+    """
+    let syntheticSheet = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s" s="1"><v>1</v></c><c r="C1" t="inlineStr"><is><r><t>普通</t></r><r><rPr><color rgb="FF0000"/></rPr><t>内联红字</t></r></is></c><c r="D1"><v>12345.67</v></c></row></sheetData></worksheet>
+    """
+    syntheticZip.add(name: "[Content_Types].xml", content: Data(syntheticContentTypes.utf8))
+    syntheticZip.add(name: "_rels/.rels", content: Data(syntheticRootRels.utf8))
+    syntheticZip.add(name: "xl/workbook.xml", content: Data(syntheticWorkbook.utf8))
+    syntheticZip.add(name: "xl/_rels/workbook.xml.rels", content: Data(syntheticWorkbookRels.utf8))
+    syntheticZip.add(name: "xl/styles.xml", content: Data(syntheticStyles.utf8))
+    syntheticZip.add(name: "xl/sharedStrings.xml", content: Data(syntheticSharedStrings.utf8))
+    syntheticZip.add(name: "xl/worksheets/sheet1.xml", content: Data(syntheticSheet.utf8))
+
+    let s40SynBook = try! XlsxReader.read(data: syntheticZip.finish())
+    let s40SynRow = s40SynBook.sheets[0].rows[0]
+    check("40.1a 合成 XLSX 提取 sharedStrings/inlineStr 红字，忽略单元格底色并保持文本原值不变",
+          s40SynRow.text("A") == "前文：  红字重点A  ，中段，暗红重点B"
+          && s40SynRow.redHighlights("A") == ["红字重点A", "暗红重点B"]
+          && s40SynRow.text("B") == "纯填充底色文本"
+          && s40SynRow.redHighlights("B").isEmpty
+          && s40SynRow.text("C") == "普通内联红字"
+          && s40SynRow.redHighlights("C") == ["内联红字"]
+          && s40SynRow.text("D") == "12345.67"
+          && XlsxReader.isRedColorHex("FF0000")
+          && XlsxReader.isRedColorHex("FFFF0000")
+          && XlsxReader.isRedColorHex("C00000")
+          && !XlsxReader.isRedColorHex("FF222222")
+          && !XlsxReader.isRedColorHex("FF00FF00"))
+
+    // 40.1b + 40.2 真实 109 行台账红字提取 + 完整 v4 迁移与异常体检验证
+    guard let (realWorkbook, realFileName) = loadRealLedgerFixture() else {
+        check("40.1b 真实台账文件必须存在且可读", false)
+        return
+    }
+
+    let realSheet1 = realWorkbook.sheets[0]
+    let realRedRows = realSheet1.rows.filter { $0.rowNumber > 1 && !$0.redHighlights("N").isEmpty }
+    let realRedRowNumbers = Set(realRedRows.map(\.rowNumber))
+    let row57Red = realSheet1.rows.first { $0.rowNumber == 57 }?.redHighlights("N") ?? []
+    let row56Red = realSheet1.rows.first { $0.rowNumber == 56 }?.redHighlights("N") ?? []
+    check("40.1b 真实台账精确提取 7 行 N 列红字风险高亮（含 Row 57 双段与 Row 56 代理费）",
+          realRedRows.count == 7
+          && realRedRowNumbers == Set([49, 52, 53, 56, 57, 58, 81])
+          && row57Red == ["272794元", "2027年6月30日前付款本金265000元。"]
+          && row56Red == ["二审产生代理费18560元"])
+
+    // 验证主键优先规则：不同档案号共享同一案号绝不误合并；同时验证 H=="是" + 未来未付分期 -> .monitoring
+    let keyIsolationData = XlsxWriter.makeMultiSheetXLSX(sheets: [
+        XlsxSheetSpec(
+            name: CaseLedgerCodec.primarySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: [
+                [
+                    .integer(1), .text("二分公司"), .text(""), .text("2025-05-01"), .text("ARCH-A"),
+                    .text("苏州工业设备安装集团有限公司"), .text("甲公司"), .text("是"), .text("2025-06-01"),
+                    .text("一审"), .text("20270630付26.5万"), .text("吴中法院"), .text("建设工程施工合同纠纷"),
+                    .text("项目：未来分期监控项目"), .text("(2025)苏0506民初777号"), .text("/"),
+                ],
+                [
+                    .integer(2), .text("二分公司"), .text(""), .text("2025-05-02"), .text("ARCH-B"),
+                    .text("苏州工业设备安装集团有限公司"), .text("乙公司"), .text("否"), .text(""),
+                    .text("执行"), .text(""), .text("吴中法院"), .text("执行异议之诉"),
+                    .text("因关联案号起诉"), .text("(2025)苏0506民初777号"), .text(""),
+                ],
+            ],
+            columnWidths: CaseLedgerCodec.columnWidths
+        ),
+    ])
+    let keyIsolationBook = try! XlsxReader.read(data: keyIsolationData)
+    let keyIsolationStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s40-key-iso.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    var keyIsolationOpts = CaseLedgerImportOptions()
+    keyIsolationOpts.mode = .mergeByKey
+    keyIsolationOpts.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+    keyIsolationOpts.referenceDate = anchorNow
+    let keyIsolationPlan = CaseLedgerCodec.planImport(
+        workbook: keyIsolationBook,
+        fileName: "key-iso.xlsx",
+        existingData: keyIsolationStore.data,
+        options: keyIsolationOpts
+    )
+    _ = keyIsolationStore.applyCaseLedgerImport(keyIsolationPlan)
+    let archAProj = keyIsolationStore.data.projects.first { $0.archiveNumber == "ARCH-A" }
+    let archANodes = keyIsolationStore.data.nodes.filter { $0.projectID == archAProj?.id }
+    check("40.2a 不同档案号共享同一案号不误合并；H=是 含未来未付分期自动置 .monitoring",
+          keyIsolationPlan.newProjectCount == 2
+          && keyIsolationPlan.rows[1].mergesIntoEarlierBatchRow == false
+          && keyIsolationStore.data.projects.count == 2
+          && archAProj?.caseStatus == .monitoring
+          && archAProj?.isArchived == false
+          && archANodes.first?.amount == 265_000
+          && archANodes.first?.status == .notStarted)
+
+    // 完整 109 行真实台账迁移
+    let s40Store = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s40-real-v4.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    var s40Opts = CaseLedgerImportOptions()
+    s40Opts.mode = .mergeByKey
+    s40Opts.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: realWorkbook) ?? ""
+    s40Opts.importHandlers = true
+    s40Opts.skipClosedCases = false
+    s40Opts.skipHiddenRows = false
+    s40Opts.createInitialNodeWhenEmpty = false
+    s40Opts.referenceDate = anchorNow
+
+    let s40Plan = CaseLedgerCodec.planImport(
+        workbook: realWorkbook,
+        fileName: realFileName,
+        existingData: s40Store.data,
+        options: s40Opts
+    )
+    let s40Result = s40Store.applyCaseLedgerImport(s40Plan)
+    let s40Projects = s40Store.data.projects
+    let s40Persons = s40Store.data.persons
+    let s40Nodes = s40Store.data.nodes
+    let s40Archives = s40Projects.compactMap(\.archiveNumber)
+
+    check("40.2b 真实台账完整导入 109 案且档案号全部非空唯一",
+          s40Plan.rows.count == 109
+          && s40Result.createdProjects == 109
+          && s40Projects.count == 109
+          && s40Archives.count == 109
+          && Set(s40Archives).count == 109)
+
+    let multiProcCount = s40Projects.filter { $0.proceedings.count >= 2 }.count
+    let projRow4 = s40Projects.first { $0.archiveNumber == "202503003" }
+    let projRow33 = s40Projects.first { $0.archiveNumber == "202507005" }
+    let projRow22 = s40Projects.first { $0.archiveNumber == "202505005" }
+    let projRow81 = s40Projects.first { $0.archiveNumber == "202606003" }
+    let row22Nodes = s40Nodes.filter { $0.projectID == projRow22?.id }
+    let row22FirstProc = projRow22?.proceedings.first { $0.stage == .firstInstance }
+    let row22SecondProc = projRow22?.proceedings.first { $0.stage == .secondInstance }
+    let row22FirstJudge = row22Nodes.first { $0.title.contains("一审判决") }
+    let row22SecondHear = row22Nodes.first { $0.title.contains("二审开庭") }
+    let row81Nodes = s40Nodes.filter { $0.projectID == projRow81?.id }
+    let row81ArbProc = projRow81?.proceedings.first { $0.stage == .arbitration }
+    let row81ExecProc = projRow81?.proceedings.first { $0.stage == .firstExecution }
+    let row81Hear = row81Nodes.first { $0.title.contains("开庭") }
+    let row81PayExec = row81Nodes.first { $0.title.contains("执行款") }
+    check("40.2c 多审级解析（≥15 件多审级）、Row 4 三审级配法院、Row 33 撤诉备注与节点 proceedingID 关联",
+          multiProcCount >= 15
+          && projRow4?.proceedings.count == 3
+          && projRow4?.proceedings.first(where: { $0.stage == .secondInstance })?.court == "盐城中院"
+          && projRow33?.currentProceeding?.closureMethod == .withdrawal
+          && projRow33?.currentProceeding?.closedDate == XlsxReader.parseDateYMD("2025-10-31", calendar: calendar)
+          && projRow33?.currentProceeding?.note == "2025/10/31撤诉（后续可能还会起诉）"
+          && row22FirstProc != nil && row22SecondProc != nil
+          && row22FirstJudge?.proceedingID == row22FirstProc?.id
+          && row22SecondHear?.proceedingID == row22SecondProc?.id
+          && row81ArbProc != nil && row81ExecProc != nil
+          && row81Hear?.proceedingID == row81ArbProc?.id
+          && row81PayExec?.proceedingID == row81ExecProc?.id)
+
+    let bpCount = s40Projects.filter { $0.businessProject.trimmedNonEmpty != nil }.count
+    let causeNoNewlines = s40Projects.compactMap(\.causeOfAction).allSatisfy { !$0.contains("\n") }
+    let hasShareholderCause = s40Projects.contains { $0.causeOfAction == "股东损害公司债权人利益责任纠纷" }
+    let financialsCount = s40Projects.filter { $0.financials != nil }.count
+    let projRow12 = s40Projects.first { $0.archiveNumber == "202504005" }
+    let row12Nodes = s40Nodes.filter { $0.projectID == projRow12?.id }
+    let row12Pay50 = row12Nodes.first { $0.title.contains("50万") }
+    let row12Pay10 = row12Nodes.first { $0.title.contains("付10万") }
+    let redProjectsCount = s40Projects.filter { !$0.riskHighlights.isEmpty }.count
+    check("40.2d 所属项目(≥70)、案由去换行、标的财务(≥80)、Row 12 履行监控与分期金额、7 案红字风险高亮",
+          bpCount >= 70
+          && causeNoNewlines
+          && hasShareholderCause
+          && financialsCount >= 80
+          && projRow12?.caseStatus == .monitoring
+          && projRow12?.isArchived == false
+          && row12Pay50?.amount == 500_000
+          && row12Pay10?.amount == 100_000
+          && row12Pay10?.paymentDirection == .payable
+          && redProjectsCount == 7)
+
+    let ourPerson = s40Persons.first { $0.name == "苏州工业设备安装集团有限公司" }
+    let hasStandaloneSuAn = s40Persons.contains { $0.name == "苏安" }
+    let hasSlashPerson = s40Persons.contains { $0.name == "/" }
+    let dongxuanPerson = s40Persons.first { $0.name == "上海东玄创业孵化器管理有限公司" }
+    let baoFengPerson = s40Persons.first { $0.name == "包锋" }
+    let closedUnits = s40Projects.filter(\.registrationUnitClosed)
+    let xiangguanProj = s40Projects.first { $0.registrationUnit == "项管中心" }
+    let projRow15Arb = s40Projects.first { $0.archiveNumber == "202504008" }
+    let projRow2Exec = s40Projects.first { $0.archiveNumber == "202503001" }
+    check("40.2e 实体归一化（苏安归并别名/东玄括号别名）、阶段角色感知、注销单位剥离、律师/联系人导入过滤占位符",
+          ourPerson?.aliases.contains("苏安") == true
+          && !hasStandaloneSuAn
+          && !hasSlashPerson
+          && dongxuanPerson?.aliases.contains("昆山天镜企业管理咨询有限公司") == true
+          && baoFengPerson?.phone?.contains("13915401119") == true
+          && baoFengPerson?.phone?.contains("18913155800") == true
+          && closedUnits.count >= 6
+          && xiangguanProj?.registrationUnitClosed == true
+          && xiangguanProj?.extraNote?.contains("镇江安装公司挂靠") == true
+          && projRow15Arb?.parties.contains(where: { $0.role == .applicant || $0.role == .respondent }) == true
+          && projRow2Exec?.parties.contains(where: { $0.role == .enforcementApplicant || $0.role == .enforcementDebtor }) == true
+          && s40Projects.filter({ !$0.handlers.isEmpty }).count >= 80)
+
+    let anomalies = s40Plan.anomalies
+    let missingDateAnoms = anomalies.filter { $0.kind == .closedMissingDate }
+    let blankClosedAnoms = anomalies.filter { $0.kind == .blankClosedFlag }
+    let nonDateAnoms = anomalies.filter { $0.kind == .nonDateClosedNote }
+    let undatedAnoms = anomalies.filter { $0.kind == .undatedMilestone }
+    let chronoAnoms = anomalies.filter { $0.kind == .chronologySuspect }
+    let placeholderAnoms = anomalies.filter { $0.kind == .placeholderFiltered }
+    let aliasAnoms = anomalies.filter { $0.kind == .aliasMerged }
+    let visibleClosedAnoms = anomalies.filter { $0.kind == .visibleClosedFilterMismatch }
+    check("40.2f 异常体检清单全类别检出（Row 33/Row 22/Row 97/6 缺结案日+1 非纯日期/4 空结案/2 无日期节点/6 占位符/3 别名）",
+          missingDateAnoms.count == 6
+          && Set(missingDateAnoms.map(\.rowNumber)) == Set([25, 37, 44, 69, 71, 97])
+          && nonDateAnoms.count == 1 && nonDateAnoms[0].rowNumber == 33
+          && (missingDateAnoms.count + nonDateAnoms.count) == 7
+          && blankClosedAnoms.count == 4
+          && Set(blankClosedAnoms.map(\.rowNumber)) == Set([21, 29, 61, 67])
+          && undatedAnoms.count == 2
+          && Set(undatedAnoms.map(\.rowNumber)) == Set([27, 29])
+          && chronoAnoms.contains(where: { $0.rowNumber == 22 })
+          && placeholderAnoms.count == 6
+          && visibleClosedAnoms.count == 1 && visibleClosedAnoms[0].rowNumber == 97
+          && aliasAnoms.count == 3
+          && Set(aliasAnoms.map(\.rowNumber)) == Set([26, 32, 90]))
+
+    // 40.3 StandardLedgerExporter（汇报精简版 + 4 表全量归档版 + AppStore 作用域导出 + 100 轮随机属性测试）
+    let execXLSX = s40Store.exportAllStandardLedgerXLSX(preset: .executiveSummary, now: anchorNow, calendar: calendar)
+    let execBook = try! XlsxReader.read(data: execXLSX)
+    let execSheet = execBook.sheets[0]
+    let execHeaders = (1...StandardLedgerExporter.executiveOverviewHeaders.count).map {
+        execSheet.rows[0].text(XlsxReader.columnName(for: $0))
+    }
+    let execAllCellValues = execSheet.rows.flatMap { $0.cells.values.map(\.value) }
+    let execClaimCol = XlsxReader.columnName(
+        for: (StandardLedgerExporter.executiveOverviewHeaders.firstIndex(of: "涉案标的(元)") ?? 0) + 1
+    )
+    let execNumericClaimCells = execSheet.rows.dropFirst().compactMap { $0.cells[execClaimCol] }.filter { !$0.value.isEmpty }
+    check("40.3a 汇报精简版单表「案件总览」、省略代理费/事由摘要/内部备注、金额列原生数值单元格往返可读",
+          execBook.sheets.count == 1
+          && execSheet.name == "案件总览"
+          && execSheet.rows.count == 110
+          && execHeaders == StandardLedgerExporter.executiveOverviewHeaders
+          && !execHeaders.contains("代理费/风险代理")
+          && !execHeaders.contains("事由摘要")
+          && !execHeaders.contains("内部备注")
+          && !execAllCellValues.contains(where: { $0.contains("本材料暂不提交") || $0.contains("二审律师费5000元") })
+          && execNumericClaimCells.count >= 75
+          && execNumericClaimCells.allSatisfy { $0.styleIndex == 4 && $0.type == nil && Double($0.value) != nil })
+
+    let fullXLSX = s40Store.exportAllStandardLedgerXLSX(preset: .fullArchive, now: anchorNow, calendar: calendar)
+    let fullBook = try! XlsxReader.read(data: fullXLSX)
+    let fullNames = fullBook.sheets.map(\.name)
+    let overviewArchives = Set(fullBook.sheets[0].rows.dropFirst().map { $0.text("A") })
+    let procArchives = Set(fullBook.sheets[1].rows.dropFirst().map { $0.text("A") })
+    let nodeArchives = Set(fullBook.sheets[2].rows.dropFirst().map { $0.text("A") })
+    let partArchives = Set(fullBook.sheets[3].rows.dropFirst().map { $0.text("A") })
+    let fullNodeAmtCol = XlsxReader.columnName(
+        for: (StandardLedgerExporter.nodesHeaders.firstIndex(of: "金额(元)") ?? 0) + 1
+    )
+    let fullNodeNumericCells = fullBook.sheets[2].rows.dropFirst().compactMap { $0.cells[fullNodeAmtCol] }.filter { !$0.value.isEmpty }
+    check("40.3b 全量归档版 4 表规范导出、档案号全表外键一致、节点金额原生数值单元格往返可读",
+          fullNames == ["案件总览", "程序与案号明细", "重要节点与期限日程", "当事人与办案人员"]
+          && fullBook.sheets[0].rows.count == 110
+          && fullBook.sheets[1].rows.count > 120
+          && fullBook.sheets[2].rows.count > 90
+          && fullBook.sheets[3].rows.count > 300
+          && procArchives.isSubset(of: overviewArchives)
+          && nodeArchives.isSubset(of: overviewArchives)
+          && partArchives.isSubset(of: overviewArchives)
+          && fullNodeNumericCells.count >= 3
+          && fullNodeNumericCells.allSatisfy { $0.styleIndex == 4 && $0.type == nil && Double($0.value) != nil })
+
+    // 验证 AppStore.exportStandardLedgerXLSX 默认跟随 scopedProjects
+    s40Store.caseFilter.unit = "二分公司"
+    let scopedExecXLSX = s40Store.exportStandardLedgerXLSX(preset: .executiveSummary, now: anchorNow, calendar: calendar)
+    let scopedExecBook = try! XlsxReader.read(data: scopedExecXLSX)
+    check("40.3c AppStore.exportStandardLedgerXLSX 默认按侧栏聚焦 scopedProjects 导出",
+          scopedExecBook.sheets[0].rows.count == s40Store.scopedProjects.count + 1
+          && s40Store.scopedProjects.count > 0
+          && s40Store.scopedProjects.count < s40Store.data.projects.count)
+    s40Store.resetCaseFilter()
+
+    // 40.3d 100 轮随机 v4 工作区 SplitMix64 属性测试
+    checkProperty("40.3d StandardLedgerExporter 100 轮随机 v4 工作区双向预设往返与外键/数值不变量", seed: 0x4003_0001, trials: 100) { rng, trial in
+        let persons: [Person] = (0..<rng.nextInt(in: 2...8)).map { idx in
+            Person(
+                id: rng.nextUUID(),
+                name: "主体\(trial)_\(idx)",
+                kind: rng.pick(PersonKind.allCases),
+                phone: rng.nextBool() ? "1380000\(String(format: "%04d", idx))" : nil,
+                lawFirm: rng.nextBool() ? "律所\(idx)" : nil,
+                aliases: rng.nextBool() ? ["简称\(idx)"] : []
+            )
+        }
+        var projects: [Project] = []
+        var nodes: [Node] = []
+        let projectCount = rng.nextInt(in: 0...6)
+        for pIdx in 0..<projectCount {
+            let pid = rng.nextUUID()
+            let procCount = rng.nextInt(in: 0...3)
+            var procs: [CaseProceeding] = []
+            for k in 0..<procCount {
+                procs.append(CaseProceeding(
+                    id: rng.nextUUID(),
+                    stage: rng.pick(ProceedingStage.allCases),
+                    caseNumber: rng.nextBool() ? "(2026)苏05民初\(trial * 100 + pIdx * 10 + k)号" : nil,
+                    court: rng.nextBool() ? "法院\(k)" : nil,
+                    filingDate: rng.nextBool() ? anchorNow : nil,
+                    closedDate: rng.nextBool(probabilityPercent: 30) ? anchorNow : nil,
+                    closureMethod: rng.nextBool(probabilityPercent: 30) ? rng.pick(ClosureMethod.allCases) : nil,
+                    note: rng.nextBool(probabilityPercent: 25) ? "程序备注<\(k)>&" : nil
+                ))
+            }
+            let claimVal: Double? = rng.nextBool() ? Double(rng.nextInt(in: 100...9_999_999)) / 100.0 : nil
+            let frozenVal: Double? = rng.nextBool() ? Double(rng.nextInt(in: 100...999_999)) / 100.0 : nil
+            let fulfilledVal: Double? = rng.nextBool() ? Double(rng.nextInt(in: 0...500_000)) / 100.0 : nil
+            let secretToken = "SECRET_FEE_NOTE_\(trial)_\(pIdx)"
+            let fin = CaseFinancials(
+                claimAmount: claimVal,
+                frozenAmount: frozenVal,
+                direction: rng.nextBool() ? rng.pick(PaymentDirection.allCases) : nil,
+                fulfilledAmount: fulfilledVal,
+                attorneyFeeNote: secretToken
+            ).sanitized()
+
+            var parties: [PartyReference] = []
+            for _ in 0..<rng.nextInt(in: 0...3) {
+                parties.append(PartyReference(
+                    personId: rng.pick(persons).id,
+                    role: rng.pick(PartyRole.allCases),
+                    side: rng.pick(PartySide.allCases)
+                ))
+            }
+            var handlers: [CaseHandlerReference] = []
+            for _ in 0..<rng.nextInt(in: 0...2) {
+                handlers.append(CaseHandlerReference(
+                    personId: rng.pick(persons).id,
+                    role: rng.pick(CaseHandlerRole.allCases)
+                ))
+            }
+            let archiveNo = "202612\(String(format: "%03d", pIdx + 1))"
+            let proj = Project(
+                id: pid,
+                name: "随机案\(trial)-\(pIdx)",
+                color: .blue,
+                parties: parties,
+                archiveNumber: archiveNo,
+                caseStatus: rng.pick(CaseLifecycleStatus.allCases),
+                businessProject: rng.nextBool() ? "业务项目\(pIdx)" : nil,
+                causeOfAction: rng.nextBool() ? "建工合同纠纷" : nil,
+                caseSummary: "SECRET_SUMMARY_\(trial)_\(pIdx)",
+                registrationUnit: rng.nextBool() ? "二分公司" : nil,
+                registrationUnitClosed: rng.nextBool(),
+                registrationDate: anchorNow,
+                riskHighlights: rng.nextBool() ? ["红字风险\(pIdx)"] : [],
+                extraNote: "SECRET_EXTRA_\(trial)_\(pIdx)",
+                proceedings: procs,
+                currentProceedingID: procs.last?.id,
+                financials: fin,
+                handlers: handlers
+            )
+            projects.append(proj)
+
+            for nIdx in 0..<rng.nextInt(in: 0...3) {
+                let d = calendar.date(byAdding: .day, value: rng.nextInt(in: -30...30), to: anchorNow)!
+                let amt: Double? = rng.nextBool() ? Double(rng.nextInt(in: 100...999_999)) / 100.0 : nil
+                nodes.append(Node(
+                    id: rng.nextUUID(),
+                    title: "节点\(nIdx)",
+                    projectID: pid,
+                    kind: rng.pick(NodeKind.allCases),
+                    status: rng.pick(NodeStatus.allCases),
+                    start: d,
+                    end: d,
+                    includesTime: rng.nextBool(),
+                    deadlineKind: rng.pick(DeadlineKind.allCases),
+                    proceedingID: procs.isEmpty ? nil : rng.pick(procs).id,
+                    amount: amt,
+                    paymentDirection: amt == nil ? nil : rng.pick(PaymentDirection.allCases)
+                ))
+            }
+        }
+        let cleanData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: projects,
+            nodes: nodes,
+            persons: persons
+        ).sanitized()
+
+        let execBytes = StandardLedgerExporter.exportXLSX(
+            data: cleanData,
+            preset: .executiveSummary,
+            now: anchorNow,
+            calendar: calendar
+        )
+        guard let execWB = try? XlsxReader.read(data: execBytes) else {
+            return "executiveSummary XLSX unreadable"
+        }
+        if execWB.sheets.count != 1 || execWB.sheets[0].name != "案件总览" {
+            return "executiveSummary unexpected sheets: \(execWB.sheets.map(\.name))"
+        }
+        if execWB.sheets[0].rows.count != cleanData.projects.count + 1 {
+            return "executiveSummary row count mismatch"
+        }
+        for row in execWB.sheets[0].rows {
+            for cell in row.cells.values {
+                if cell.value.contains("SECRET_FEE_NOTE_")
+                    || cell.value.contains("SECRET_SUMMARY_")
+                    || cell.value.contains("SECRET_EXTRA_") {
+                    return "executiveSummary leaked internal field: \(cell.value)"
+                }
+            }
+        }
+
+        let fullBytes = StandardLedgerExporter.exportXLSX(
+            data: cleanData,
+            preset: .fullArchive,
+            now: anchorNow,
+            calendar: calendar
+        )
+        guard let fullWB = try? XlsxReader.read(data: fullBytes) else {
+            return "fullArchive XLSX unreadable"
+        }
+        if fullWB.sheets.map(\.name) != ["案件总览", "程序与案号明细", "重要节点与期限日程", "当事人与办案人员"] {
+            return "fullArchive sheet names mismatch"
+        }
+        if fullWB.sheets[0].rows.count != cleanData.projects.count + 1 {
+            return "fullArchive overview row count mismatch"
+        }
+        if fullWB.sheets[2].rows.count != cleanData.nodes.count + 1 {
+            return "fullArchive nodes row count mismatch"
+        }
+        let validArchives = Set(cleanData.projects.map { $0.archiveNumber ?? "" })
+        for sheetIdx in 1...3 {
+            for row in fullWB.sheets[sheetIdx].rows.dropFirst() {
+                if !validArchives.contains(row.text("A")) {
+                    return "sheet \(sheetIdx) orphan archiveNumber '\(row.text("A"))'"
+                }
+            }
+        }
+        // 核对总览表涉案标的数值往返精确度
+        let claimCol = XlsxReader.columnName(
+            for: (StandardLedgerExporter.fullOverviewHeaders.firstIndex(of: "涉案标的(元)") ?? 0) + 1
+        )
+        for (pIdx, proj) in cleanData.projects.enumerated() {
+            let cell = fullWB.sheets[0].rows[pIdx + 1].cells[claimCol]
+            if let expected = proj.financials?.claimAmount {
+                guard let gotStr = cell?.value, let got = Double(gotStr), abs(got - expected) < 0.01 else {
+                    return "claimAmount mismatch for \(proj.name): expected \(expected), got \(cell?.value ?? "nil")"
+                }
+                if cell?.styleIndex != 4 || cell?.type != nil {
+                    return "claimAmount cell not native numeric style"
+                }
+            } else if let gotStr = cell?.value, !gotStr.isEmpty {
+                return "unexpected non-empty claimAmount cell: \(gotStr)"
+            }
+        }
+        return nil
+    }
+
+    // 40.4 Wave C：saveProjectFromEditor 内联新建经办人单帧撤销 + updatePerson lawFirm/aliases 持久化 + 清空 v4 字段
+    let s40WaveCURL = tmp.appendingPathComponent("s40-wave-c.json")
+    let s40WaveCStore = AppStore(
+        store: JSONFileStore(fileURL: s40WaveCURL),
+        useSeedOnly: false
+    )
+    let proc1 = CaseProceeding(
+        stage: .firstInstance,
+        caseNumber: "(2026)苏0506民初888号",
+        court: "吴中法院",
+        closedDate: XlsxReader.parseDateYMD("2026-06-30", calendar: calendar),
+        closureMethod: .mediation,
+        note: "调解分期履行"
+    )
+    let waveCInput = ProjectEditorInput(
+        name: "苏安·分期履行示范案",
+        color: .teal,
+        customColorHex: nil,
+        caseNumber: nil,
+        court: nil,
+        parties: [
+            ProjectEditorPartyInput(
+                existingPersonID: nil,
+                newPersonName: "苏州工业设备安装集团有限公司",
+                role: .plaintiff,
+                side: .ours
+            ),
+        ],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false,
+        archiveNumber: "202612001",
+        caseStatus: .monitoring,
+        businessProject: "上海康桥镇超级充电站电力工程",
+        causeOfAction: "建设工程施工合同纠纷",
+        caseSummary: "一审调解确认分期付款",
+        registrationUnit: "二分公司",
+        registrationUnitClosed: true,
+        riskHighlights: ["2027年6月30日前付款265000元"],
+        extraNote: "内部风险监控备注",
+        proceedings: [proc1],
+        currentProceedingID: proc1.id,
+        financials: CaseFinancials(
+            claimAmount: 265_000,
+            frozenAmount: 100_000,
+            direction: .receivable,
+            fulfilledAmount: 50_000,
+            attorneyFeeNote: "风险代理10%"
+        ),
+        handlerInputs: [
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "张伟律师",
+                newPersonPhone: "13800138000",
+                newPersonLawFirm: "江苏金禾律师事务所",
+                role: .ourLawyer,
+                note: "主办"
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "李敏律师",
+                newPersonPhone: "13900139000",
+                newPersonLawFirm: "上海锦天城律师事务所",
+                role: .opposingLawyer,
+                note: nil
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "王强",
+                newPersonPhone: "13700137000",
+                newPersonLawFirm: "应忽略的律所字段",
+                role: .internalContact,
+                note: "项目经理"
+            ),
+        ]
+    )
+    let waveCCreated = s40WaveCStore.saveProjectFromEditor(existingProjectID: nil, input: waveCInput)
+    let createdOurLawyer = s40WaveCStore.data.persons.first { $0.name == "张伟律师" }
+    let createdOppLawyer = s40WaveCStore.data.persons.first { $0.name == "李敏律师" }
+    let createdInternal = s40WaveCStore.data.persons.first { $0.name == "王强" }
+    check("40.4a saveProjectFromEditor 原子新建当事人与经办律师/内部联系人仅落 1 帧撤销",
+          waveCCreated != nil
+          && s40WaveCStore.undoStack.count == 1
+          && s40WaveCStore.data.projects.count == 1
+          && s40WaveCStore.data.persons.count == 4
+          && waveCCreated?.handlers.count == 3
+          && waveCCreated?.caseStatus == .monitoring
+          && waveCCreated?.registrationUnit == "二分公司"
+          && waveCCreated?.registrationUnitClosed == true
+          && waveCCreated?.caseNumber == "(2026)苏0506民初888号"
+          && waveCCreated?.court == "吴中法院"
+          && createdOurLawyer?.kind == .lawyer
+          && createdOurLawyer?.phone == "13800138000"
+          && createdOurLawyer?.lawFirm == "江苏金禾律师事务所"
+          && createdOppLawyer?.kind == .lawyer
+          && createdOppLawyer?.lawFirm == "上海锦天城律师事务所"
+          && createdInternal?.kind == .internalContact
+          && createdInternal?.lawFirm == nil)
+
+    s40WaveCStore.undo()
+    check("40.4b 单步 undo 同时回滚新建案件与全部内联新建经办人/当事人",
+          s40WaveCStore.data.projects.isEmpty
+          && s40WaveCStore.data.persons.isEmpty
+          && s40WaveCStore.undoStack.isEmpty
+          && s40WaveCStore.canRedo)
+
+    s40WaveCStore.redo()
+    let restoredLawyerID = s40WaveCStore.data.persons.first { $0.name == "张伟律师" }?.id
+    let restoredPartyID = s40WaveCStore.data.persons.first { $0.name == "苏州工业设备安装集团有限公司" }?.id
+    if let restoredLawyerID, let restoredPartyID {
+        s40WaveCStore.updatePerson(
+            id: restoredLawyerID,
+            name: "张伟律师",
+            kind: .lawyer,
+            phone: "13800138001",
+            note: "资深建工律师",
+            lawFirm: "  江苏汇业律师事务所  ",
+            aliases: ["张律师", "张伟律师", "张律师", "  "]
+        )
+        s40WaveCStore.updatePerson(
+            id: restoredPartyID,
+            name: "苏州工业设备安装集团有限公司",
+            kind: .legalEntity,
+            phone: nil,
+            note: nil,
+            lawFirm: nil,
+            aliases: ["苏安", "苏州安装"]
+        )
+    }
+    let reloadedWaveC = AppStore(store: JSONFileStore(fileURL: s40WaveCURL), useSeedOnly: false)
+    let persistedLawyer = reloadedWaveC.data.persons.first { $0.id == restoredLawyerID }
+    let persistedParty = reloadedWaveC.data.persons.first { $0.id == restoredPartyID }
+    check("40.4c updatePerson 清洗并持久化 lawFirm 与 aliases 且 matches(query:) 命中且 JSON 往返一致",
+          persistedLawyer?.lawFirm == "江苏汇业律师事务所"
+          && persistedLawyer?.phone == "13800138001"
+          && persistedLawyer?.aliases == ["张律师"]
+          && persistedLawyer?.matches(query: "汇业") == true
+          && persistedLawyer?.matches(query: "张律师") == true
+          && persistedParty?.aliases == ["苏安", "苏州安装"]
+          && persistedParty?.matches(query: "苏安") == true)
+
+    // 40.4d 验证默认导出文件名规范与编辑清空 v4 字段
+    if let editID = s40WaveCStore.data.projects.first?.id {
+        let clearedInput = ProjectEditorInput(
+            name: "苏安·分期履行示范案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            archiveNumber: "",
+            caseStatus: .active,
+            businessProject: "",
+            causeOfAction: "",
+            caseSummary: "",
+            registrationUnit: "",
+            registrationUnitClosed: false,
+            riskHighlights: [],
+            extraNote: "",
+            proceedings: [],
+            currentProceedingID: nil,
+            financials: CaseFinancials(),
+            handlerInputs: []
+        )
+        let cleared = s40WaveCStore.saveProjectFromEditor(existingProjectID: editID, input: clearedInput)
+        check("40.4d 编辑清空 v4 字段生效且 StandardLedgerExportPreset 文件名前缀符合规范",
+              cleared?.archiveNumber == nil
+              && cleared?.businessProject == nil
+              && cleared?.financials == nil
+              && cleared?.proceedings.isEmpty == true
+              && cleared?.handlers.isEmpty == true
+              && cleared?.caseNumber == nil
+              && cleared?.court == nil
+              && StandardLedgerExportPreset.executiveSummary.defaultFileStem == "Netlas-案件台账-汇报精简版"
+              && StandardLedgerExportPreset.fullArchive.defaultFileStem == "Netlas-案件台账-全量归档版")
+    } else {
+        check("40.4d 编辑清空 v4 字段前置案件应存在", false)
+    }
+
+    // 40.5 v0.5 Wave D 审计修复回归验证
+    do {
+        let s405Cal = Calendar(identifier: .gregorian)
+        let s405Ref = s405Cal.date(from: DateComponents(year: 2026, month: 5, day: 10))!
+
+        // 40.5a 经办律师软提示从实质利害冲突计数隔离（全局与按人维度）
+        let s405ConflictStore = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("s405-soft-hint.json")),
+            useSeedOnly: true,
+            initialDataOverride: AppData.empty(template: .legal)
+        )
+        let lawyerA = s405ConflictStore.addPerson(name: "李软提示律师", kind: .lawyer, lawFirm: "江苏测试所")
+        let partyOur = s405ConflictStore.addPerson(name: "我方甲公司", kind: .legalEntity)
+        let partyOpp = s405ConflictStore.addPerson(name: "对方乙公司", kind: .legalEntity)
+        _ = s405ConflictStore.saveProjectFromEditor(
+            existingProjectID: nil,
+            input: ProjectEditorInput(
+                name: "历史我方代理案",
+                color: .blue,
+                customColorHex: nil,
+                caseNumber: nil,
+                court: nil,
+                parties: [
+                    ProjectEditorPartyInput(existingPersonID: partyOur.id, newPersonName: nil, role: .plaintiff, side: .ours),
+                ],
+                blueprintID: nil,
+                folderPath: nil,
+                folderBookmarkData: nil,
+                isArchived: false,
+                handlers: [CaseHandlerReference(personId: lawyerA.id, role: .ourLawyer)]
+            )
+        )
+        _ = s405ConflictStore.saveProjectFromEditor(
+            existingProjectID: nil,
+            input: ProjectEditorInput(
+                name: "当前对方代理案",
+                color: .orange,
+                customColorHex: nil,
+                caseNumber: nil,
+                court: nil,
+                parties: [
+                    ProjectEditorPartyInput(existingPersonID: partyOpp.id, newPersonName: nil, role: .defendant, side: .opposing),
+                ],
+                blueprintID: nil,
+                folderPath: nil,
+                folderBookmarkData: nil,
+                isArchived: false,
+                handlers: [CaseHandlerReference(personId: lawyerA.id, role: .opposingLawyer)]
+            )
+        )
+        let all405Conflicts = s405ConflictStore.interestConflicts(includeArchived: true)
+        let substantive405 = s405ConflictStore.substantiveInterestConflicts(includeArchived: true)
+        let lawyerAll405 = s405ConflictStore.interestConflicts(involvingPerson: lawyerA.id, includeArchived: true)
+        let lawyerSubstantive405 = s405ConflictStore.substantiveInterestConflicts(involvingPerson: lawyerA.id, includeArchived: true)
+        check("40.5a 代理律师软提示不计入实质冲突统计（全局与按人均为 0，总列表含 1 条软提示）",
+              all405Conflicts.count == 1
+              && all405Conflicts[0].isSoftHint
+              && substantive405.isEmpty
+              && lawyerAll405.count == 1
+              && lawyerAll405[0].isSoftHint
+              && lawyerSubstantive405.isEmpty)
+
+        // 40.5b .appendNew 台账导入 archiveNumber 自动去重 + 同名当事人与项目联系人（包锋）保留当事人 Person.kind
+        let s405LedgerStore = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("s405-ledger-dedupe.json")),
+            useSeedOnly: true,
+            initialDataOverride: AppData.empty(template: .legal)
+        )
+        func s405Row(_ values: [Int: XlsxCellValue]) -> [XlsxCellValue] {
+            (0..<CaseLedgerCodec.headers.count).map { values[$0] ?? .text("") }
+        }
+        let s405Sheet = XlsxSheetSpec(
+            name: "诉讼登记",
+            headers: CaseLedgerCodec.headers,
+            rows: [
+                s405Row([
+                    0: .integer(1),
+                    1: .text("二分公司"),
+                    2: .text("王经理 13800001111"),
+                    3: .text("2026-03-01"),
+                    4: .text("202603001"),
+                    5: .text("苏州安装集团"),
+                    6: .text("包锋"),
+                    7: .text("否"),
+                    9: .text("一审"),
+                    11: .text("苏州工业园区法院"),
+                    12: .text("买卖合同纠纷"),
+                    13: .text("项目：示范工程A\n一审起诉"),
+                    14: .text("(2026)苏05民初101号"),
+                    15: .text("陈律师 13900002222"),
+                ]),
+                s405Row([
+                    0: .integer(2),
+                    1: .text("二分公司"),
+                    2: .text("包锋 13700003333"),
+                    3: .text("2026-03-02"),
+                    4: .text("202603002"),
+                    5: .text("苏州安装集团"),
+                    6: .text("某建材公司"),
+                    7: .text("否"),
+                    9: .text("一审"),
+                    11: .text("苏州工业园区法院"),
+                    12: .text("施工合同纠纷"),
+                    13: .text("项目：示范工程B\n一审审理"),
+                    14: .text("(2026)苏05民初102号"),
+                    15: .text("陈律师 13900002222"),
+                ]),
+                // 反向顺序：第 3 行先出现联系人「周双身份」，第 4 行再作为自然人当事人出现
+                s405Row([
+                    0: .integer(3),
+                    1: .text("二分公司"),
+                    2: .text("周双身份 13600004444"),
+                    3: .text("2026-03-03"),
+                    4: .text("202603003"),
+                    5: .text("苏州安装集团"),
+                    6: .text("某租赁公司"),
+                    7: .text("否"),
+                    9: .text("诉前保全"),
+                    11: .text("苏州工业园区法院"),
+                    12: .text("租赁合同纠纷"),
+                    13: .text("项目：示范工程C"),
+                    14: .text("(2026)苏05财保10号"),
+                ]),
+                s405Row([
+                    0: .integer(4),
+                    1: .text("二分公司"),
+                    3: .text("2026-03-04"),
+                    4: .text("202603004"),
+                    5: .text("苏州安装集团"),
+                    6: .text("周双身份"),
+                    7: .text("否"),
+                    9: .text("再审"),
+                    11: .text("江苏省高级人民法院"),
+                    12: .text("借贷纠纷"),
+                    13: .text("项目：示范工程D"),
+                    14: .text("(2026)苏民再5号"),
+                ]),
+            ],
+            columnWidths: CaseLedgerCodec.columnWidths
+        )
+        let s405XlsxBytes = XlsxWriter.makeMultiSheetXLSX(sheets: [s405Sheet])
+        let s405Workbook = try! XlsxReader.read(data: s405XlsxBytes)
+        var s405Options = CaseLedgerImportOptions()
+        s405Options.mode = .mergeByKey
+        s405Options.ourEntityKeyword = "苏州安装集团"
+        s405Options.createInitialNodeWhenEmpty = false
+        s405Options.referenceDate = s405Ref
+        let s405Plan1 = CaseLedgerCodec.planImport(
+            workbook: s405Workbook,
+            fileName: "s405.xlsx",
+            existingData: s405LedgerStore.data,
+            options: s405Options
+        )
+        _ = s405LedgerStore.applyCaseLedgerImport(s405Plan1)
+
+        // 再以 .appendNew 模式重导入同一份台账，验证 archiveNumber 去重且全部项目通过 isArchiveNumberAvailable
+        var s405AppendOptions = s405Options
+        s405AppendOptions.mode = .appendNew
+        let s405Plan2 = CaseLedgerCodec.planImport(
+            workbook: s405Workbook,
+            fileName: "s405-append.xlsx",
+            existingData: s405LedgerStore.data,
+            options: s405AppendOptions
+        )
+        _ = s405LedgerStore.applyCaseLedgerImport(s405Plan2)
+
+        let s405Archives = s405LedgerStore.data.projects.compactMap(\.archiveNumber)
+        let s405AllArchivesUniqueAndAvailable = s405LedgerStore.data.projects.allSatisfy { proj in
+            guard let archive = proj.archiveNumber else { return false }
+            return s405LedgerStore.isArchiveNumberAvailable(archive, excludingProjectID: proj.id)
+        }
+        check("40.5b .appendNew 台账导入自动去重 archiveNumber 且每案满足 isArchiveNumberAvailable",
+              s405LedgerStore.data.projects.count == 8
+              && s405Archives.count == 8
+              && Set(s405Archives).count == 8
+              && s405Archives.contains("202603001")
+              && s405Archives.contains("202603001-2")
+              && s405AllArchivesUniqueAndAvailable)
+
+        let baofengMatches = s405LedgerStore.data.persons.filter { $0.name == "包锋" }
+        let zhouMatches = s405LedgerStore.data.persons.filter { $0.name == "周双身份" }
+        let wangMatches = s405LedgerStore.data.persons.filter { $0.name == "王经理" }
+        let chenMatches = s405LedgerStore.data.persons.filter { $0.name == "陈律师" }
+        check("40.5c 同名当事人与联系人（包锋/周双身份）零重名且保留当事人 kind，纯经办人保留律师/内部联系人 kind",
+              baofengMatches.count == 1
+              && baofengMatches[0].kind == .natural
+              && baofengMatches[0].phone == "13700003333"
+              && zhouMatches.count == 1
+              && zhouMatches[0].kind == .natural
+              && wangMatches.count == 1
+              && wangMatches[0].kind == .internalContact
+              && chenMatches.count == 1
+              && chenMatches[0].kind == .lawyer)
+
+        // 40.5d availableCaseStages 去重破产债权申报并覆盖诉前保全/再审
+        let s405StageStore = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("s405-stages.json")),
+            useSeedOnly: true,
+            initialDataOverride: AppData(
+                projects: [
+                    Project(
+                        name: "破产案",
+                        color: .blue,
+                        proceedings: [CaseProceeding(stage: .bankruptcyClaim, caseNumber: "(2026)苏05破1号")]
+                    ),
+                    Project(
+                        name: "诉前保全案",
+                        color: .green,
+                        proceedings: [CaseProceeding(stage: .preLitigationPreservation, caseNumber: "(2026)苏05财保1号")]
+                    ),
+                    Project(
+                        name: "再审案",
+                        color: .purple,
+                        proceedings: [CaseProceeding(stage: .retrial, caseNumber: "(2026)苏民再1号")]
+                    ),
+                ],
+                nodes: []
+            )
+        )
+        let s405Stages = s405StageStore.availableCaseStages()
+        let s405StageNames = s405Stages.map(\.stage)
+        let bankruptcyPillCount = s405StageNames.filter { $0.contains("破产") || $0.contains("债权申报") }.count
+        s405StageStore.caseFilter.stage = "诉前保全"
+        let matchedPreservation = s405StageStore.scopedProjects.map(\.name)
+        s405StageStore.caseFilter.stage = "再审"
+        let matchedRetrial = s405StageStore.scopedProjects.map(\.name)
+        s405StageStore.caseFilter.stage = "破产债权申报"
+        let matchedBankruptcy = s405StageStore.scopedProjects.map(\.name)
+        check("40.5d availableCaseStages 破产债权申报仅出 1 枚筛选胶囊且覆盖诉前保全/再审",
+              bankruptcyPillCount == 1
+              && s405StageNames.contains("破产债权申报")
+              && s405StageNames.contains("诉前保全")
+              && s405StageNames.contains("再审")
+              && matchedPreservation == ["诉前保全案"]
+              && matchedRetrial == ["再审案"]
+              && matchedBankruptcy == ["破产案"])
+
+        // 40.5e StandardLedgerExporter：closedDate + note 共存仍输出 .dateSerial；nextMilestoneText 按 node.end 排序与格式化
+        let closedDay = s405Cal.date(from: DateComponents(year: 2026, month: 4, day: 20))!
+        let earlierStartLaterEndStart = s405Cal.date(from: DateComponents(year: 2026, month: 5, day: 1))!
+        let earlierStartLaterEndEnd = s405Cal.date(from: DateComponents(year: 2026, month: 5, day: 30))!
+        let laterStartEarlierEndStart = s405Cal.date(from: DateComponents(year: 2026, month: 5, day: 5))!
+        let laterStartEarlierEndEnd = s405Cal.date(from: DateComponents(year: 2026, month: 5, day: 15))!
+
+        let s405ExportProj = Project(
+            name: "导出日期与死线验证案",
+            color: .teal,
+            caseNumber: "旧顶层多行案号1\n旧顶层多行案号2",
+            archiveNumber: "202605001",
+            proceedings: [
+                CaseProceeding(
+                    stage: .firstInstance,
+                    caseNumber: "(2026)苏05民初888号",
+                    court: "苏州工业园区人民法院",
+                    closedDate: closedDay,
+                    closureMethod: .mediation,
+                    note: "调解结案且含程序备注"
+                ),
+            ]
+        )
+        let s405ExportData = AppData(
+            projects: [s405ExportProj],
+            nodes: [
+                Node(
+                    title: "先开始但晚截止节点",
+                    projectID: s405ExportProj.id,
+                    kind: .task,
+                    status: .inProgress,
+                    start: earlierStartLaterEndStart,
+                    end: earlierStartLaterEndEnd,
+                    includesTime: false
+                ),
+                Node(
+                    title: "晚开始但先截止死线",
+                    projectID: s405ExportProj.id,
+                    kind: .milestone,
+                    status: .notStarted,
+                    start: laterStartEarlierEndStart,
+                    end: laterStartEarlierEndEnd,
+                    includesTime: false,
+                    deadlineKind: .statutory
+                ),
+            ]
+        )
+        let s405Specs = StandardLedgerExporter.sheetSpecs(
+            data: s405ExportData,
+            preset: .fullArchive,
+            now: s405Ref,
+            calendar: s405Cal
+        )
+        let closedColIdx = StandardLedgerExporter.fullOverviewHeaders.firstIndex(of: "结案时间")!
+        let nextMilestoneColIdx = StandardLedgerExporter.fullOverviewHeaders.firstIndex(of: "下一重要节点")!
+        let overviewRow = s405Specs[0].rows[0]
+        let expectedClosedSerial = XlsxReader.excelSerial(from: closedDay, calendar: s405Cal)
+        let exportedNodeListRow = NodeListExport.row(
+            project: s405ExportProj,
+            node: s405ExportData.nodes[1],
+            linkCount: 0,
+            now: s405Ref
+        )
+        check("40.5e StandardLedgerExporter 有 note 时结案时间仍为 .dateSerial，下一重要节点按 node.end 排序，NodeListExport 使用 effectiveCaseNumber",
+              overviewRow[closedColIdx] == .dateSerial(expectedClosedSerial)
+              && overviewRow[nextMilestoneColIdx] == .text("2026-05-15 晚开始但先截止死线")
+              && exportedNodeListRow[1] == "(2026)苏05民初888号")
+
+        // 40.5f CaseModelParsing.parseFlexibleDate 支持 5 种格式并拒绝非法日期与尾部杂字符
+        let expectedFlexDate = s405Cal.date(from: DateComponents(year: 2026, month: 4, day: 5))!
+        check("40.5f 灵活日期解析支持 yyyy-MM-dd / yyyy/M/d / yyyy.M.d / yyyyMMdd / yyyy年M月d日 并拒绝非法输入",
+              CaseModelParsing.parseFlexibleDate("2026-04-05", calendar: s405Cal) == expectedFlexDate
+              && CaseModelParsing.parseFlexibleDate("2026/4/5", calendar: s405Cal) == expectedFlexDate
+              && CaseModelParsing.parseFlexibleDate("2026.4.5", calendar: s405Cal) == expectedFlexDate
+              && CaseModelParsing.parseFlexibleDate("20260405", calendar: s405Cal) == expectedFlexDate
+              && CaseModelParsing.parseFlexibleDate("2026年4月5日", calendar: s405Cal) == expectedFlexDate
+              && CaseModelParsing.parseFlexibleDate("2026-02-30", calendar: s405Cal) == nil
+              && CaseModelParsing.parseFlexibleDate("2026-04-05abc", calendar: s405Cal) == nil
+              && CaseModelParsing.parseFlexibleDate("非日期文本", calendar: s405Cal) == nil)
     }
 }
 

@@ -82,25 +82,33 @@ struct NetworkGraphView: View {
 
     private var emptyState: some View {
         let isFocused = store.focusedProjectID != nil
+        let isFiltered = store.focusedProjectID == nil && store.caseFilter.isActive
         let focusedName = store.focusedProjectID.flatMap { store.project(with: $0)?.name }
         return ContentUnavailableView {
             Label(
                 isFocused
                     ? "「\(focusedName ?? "当前案件")」还没有节点"
-                    : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点"),
+                    : (isFiltered
+                        ? "当前侧栏筛选下暂无可显示的节点"
+                        : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点")),
                 systemImage: "point.3.connected.trianglepath.dotted"
             )
         } description: {
             Text(
                 isFocused
                     ? "可为该案件新建节点，或切回查看全部案件网络图。"
-                    : (store.data.nodes.isEmpty
-                        ? "新建一个节点，开始规划你的案件时间轴。"
-                        : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。")
+                    : (isFiltered
+                        ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
+                        : (store.data.nodes.isEmpty
+                            ? "新建一个节点，开始规划你的案件时间轴。"
+                            : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。"))
             )
         } actions: {
             if isFocused {
                 Button("查看全部案件") { store.focusedProjectID = nil }
+                    .buttonStyle(.bordered)
+            } else if isFiltered {
+                Button("清除侧栏筛选") { store.resetCaseFilter() }
                     .buttonStyle(.bordered)
             } else if !store.data.nodes.isEmpty && !store.showArchivedProjects {
                 Button("显示已归档案件") { store.showArchivedProjects = true }
@@ -270,6 +278,28 @@ struct NetworkGraphView: View {
                         .padding(.top, NetworkLayout.axisHeight + 10)
                         .padding(.trailing, 14)
                         .help("取消单案聚焦，查看全部在办案件网络图")
+                    } else if store.caseFilter.isActive {
+                        Button {
+                            store.resetCaseFilter()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("筛选：\(store.caseFilter.summaryText) (\(scopedProjects.count)案)")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, NetworkLayout.axisHeight + 10)
+                        .padding(.trailing, 14)
+                        .help("清除侧栏筛选，显示全部在办案件")
                     }
                 }
                 .background(WarmCanvasBackground())

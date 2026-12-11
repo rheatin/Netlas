@@ -113,15 +113,24 @@ struct RelationGraphView: View {
     }
 
     private var defaultFocus: RelationFocus? {
-        if let selectedNodeID = store.selectedNodeID, store.node(with: selectedNodeID) != nil {
+        let prefersScoped = store.focusedProjectID == nil && store.caseFilter.isActive
+        if let selectedNodeID = store.selectedNodeID,
+           store.node(with: selectedNodeID) != nil,
+           !prefersScoped || store.scopedNodes.contains(where: { $0.id == selectedNodeID }) {
             return .node(selectedNodeID)
         }
         if let focusedProjectID = store.focusedProjectID, store.project(with: focusedProjectID) != nil {
             return .project(focusedProjectID)
         }
 
+        let nodePool = prefersScoped && !store.scopedNodes.isEmpty
+            ? store.scopedNodes
+            : store.data.nodes
+        let projectPool = prefersScoped && !store.scopedProjects.isEmpty
+            ? store.scopedProjects
+            : store.data.projects
         let degrees = linkDegreeByNode()
-        if let hub = store.data.nodes.sorted(by: { lhs, rhs in
+        if let hub = nodePool.sorted(by: { lhs, rhs in
             let lhsDegree = degrees[lhs.id] ?? 0
             let rhsDegree = degrees[rhs.id] ?? 0
             if lhsDegree != rhsDegree { return lhsDegree > rhsDegree }
@@ -129,10 +138,17 @@ struct RelationGraphView: View {
         }).first {
             return .node(hub.id)
         }
-        if let project = store.data.projects.first {
+        if let project = projectPool.first {
             return .project(project.id)
         }
         return nil
+    }
+
+    private var defaultProjectID: UUID? {
+        if store.focusedProjectID == nil && store.caseFilter.isActive {
+            return store.scopedProjects.first?.id ?? store.data.projects.first?.id
+        }
+        return store.data.projects.first?.id
     }
 
     private func linkDegreeByNode() -> [UUID: Int] {
@@ -209,11 +225,11 @@ struct RelationGraphView: View {
                     case .some(.person(let personID)):
                         if let projectID = store.participations(forPerson: personID).first?.project.id {
                             store.focusInRelationGraph(.project(projectID))
-                        } else if let projectID = store.data.projects.first?.id {
+                        } else if let projectID = defaultProjectID {
                             store.relationFocus = .project(projectID)
                         }
                     case .none:
-                        if let projectID = store.data.projects.first?.id {
+                        if let projectID = defaultProjectID {
                             store.relationFocus = .project(projectID)
                         }
                     }

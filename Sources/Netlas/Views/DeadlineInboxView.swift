@@ -98,6 +98,8 @@ struct DeadlineInboxView: View {
 
                         if let focusedProject {
                             focusCaseBanner(focusedProject)
+                        } else if store.caseFilter.isActive {
+                            sidebarFilterBanner(activeCaseCount: activeCaseCount)
                         }
                     }
 
@@ -115,14 +117,24 @@ struct DeadlineInboxView: View {
                     }
 
                     if allEmpty {
-                        ContentUnavailableView(
-                            "当前无紧急期限风险",
-                            systemImage: "checkmark.shield.fill",
-                            description: Text(
+                        ContentUnavailableView {
+                            Label("当前无紧急期限风险", systemImage: "checkmark.shield.fill")
+                        } description: {
+                            Text(
                                 focusedProject.map { "「\($0.name)」当前在可控范围内。" }
-                                    ?? "所有\(store.vocabulary.allProjectsTitle)均在可控范围内。"
+                                    ?? (store.caseFilter.isActive
+                                        ? "当前侧栏筛选下没有紧急事项。"
+                                        : "所有\(store.vocabulary.allProjectsTitle)均在可控范围内。")
                             )
-                        )
+                        } actions: {
+                            if store.caseFilter.isActive && focusedProject == nil {
+                                Button("清除侧栏筛选") {
+                                    store.resetCaseFilter()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 56)
                     } else {
@@ -199,37 +211,64 @@ struct DeadlineInboxView: View {
         hasher.combine(store.dataRevision)
         hasher.combine(focusedID)
         hasher.combine(store.showArchivedProjects)
+        hasher.combine(store.caseFilter)
         hasher.combine(Int(floor(now.timeIntervalSinceReferenceDate / 60)))
         return hasher.finalize()
     }
 
     private func makeSnapshot(focusedID: UUID?, now: Date) -> InboxSnapshot {
-        let alerts = store.unresolvedAlerts.filter { alert in
-            guard let focusedID else { return true }
-            return store.node(with: alert.sourceNodeID)?.projectID == focusedID
-                || store.node(with: alert.targetNodeID)?.projectID == focusedID
+        let scopedProjectIDs: Set<UUID>?
+        if let focusedID {
+            scopedProjectIDs = [focusedID]
+        } else if store.caseFilter.isActive {
+            scopedProjectIDs = Set(store.scopedProjects.map(\.id))
+        } else {
+            scopedProjectIDs = nil
         }
-        let overdue = store.overdueNodes(now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let reminders7 = store.dueReminders(withinDays: 7, now: now).filter { focusedID == nil || $0.node.projectID == focusedID }
-        let upcoming7 = store.upcomingDeadlines(withinDays: 7, now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let upcoming30 = store.upcomingDeadlines(withinDays: 30, fromOffsetDays: 8, now: now).filter { focusedID == nil || $0.projectID == focusedID }
-        let waiting = store.waitingNodes.filter { focusedID == nil || $0.projectID == focusedID }
+
+        let alerts = store.unresolvedAlerts.filter { alert in
+            guard let scopedProjectIDs else { return true }
+            let sourceProjectID = store.node(with: alert.sourceNodeID)?.projectID
+            let targetProjectID = store.node(with: alert.targetNodeID)?.projectID
+            return sourceProjectID.map(scopedProjectIDs.contains) == true
+                || targetProjectID.map(scopedProjectIDs.contains) == true
+        }
+        let overdue = store.overdueNodes(now: now).filter {
+            scopedProjectIDs?.contains($0.projectID) ?? true
+        }
+        let reminders7 = store.dueReminders(withinDays: 7, now: now).filter {
+            scopedProjectIDs?.contains($0.node.projectID) ?? true
+        }
+        let upcoming7 = store.upcomingDeadlines(withinDays: 7, now: now).filter {
+            scopedProjectIDs?.contains($0.projectID) ?? true
+        }
+        let upcoming30 = store.upcomingDeadlines(withinDays: 30, fromOffsetDays: 8, now: now).filter {
+            scopedProjectIDs?.contains($0.projectID) ?? true
+        }
+        let waiting = store.waitingNodes.filter {
+            scopedProjectIDs?.contains($0.projectID) ?? true
+        }
         let conflicts = store.scheduleConflicts().filter { conflict in
-            guard let focusedID else { return true }
-            return store.node(with: conflict.nodeAID)?.projectID == focusedID
-                || store.node(with: conflict.nodeBID)?.projectID == focusedID
+            guard let scopedProjectIDs else { return true }
+            let projectA = store.node(with: conflict.nodeAID)?.projectID
+            let projectB = store.node(with: conflict.nodeBID)?.projectID
+            return projectA.map(scopedProjectIDs.contains) == true
+                || projectB.map(scopedProjectIDs.contains) == true
         }
         let interestConflicts = store.interestConflicts(includeArchived: true).filter { conflict in
-            guard let focusedID else { return true }
-            return conflict.ourProjectID == focusedID
-                || conflict.opposingProjectID == focusedID
+            guard let scopedProjectIDs else { return true }
+            return scopedProjectIDs.contains(conflict.ourProjectID)
+                || scopedProjectIDs.contains(conflict.opposingProjectID)
         }
         let urgentCount: Int = {
-            guard let focusedID else { return store.urgentBadgeCount(now: now) }
-            let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter { $0.node.projectID == focusedID }.count
+            guard let scopedProjectIDs else { return store.urgentBadgeCount(now: now) }
+            let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter {
+                scopedProjectIDs.contains($0.node.projectID)
+            }.count
             return overdue.count + alerts.count + dueTodayCount
         }()
-        let activeCaseCount = store.data.projects.filter { !$0.isArchived }.count
+        let activeCaseCount = scopedProjectIDs?.count
+            ?? store.data.projects.filter { !$0.isArchived }.count
         return InboxSnapshot(
             alerts: alerts,
             conflicts: conflicts,
@@ -321,6 +360,40 @@ struct DeadlineInboxView: View {
         .overlay {
             Capsule()
                 .strokeBorder(project.displayColor.opacity(0.28), lineWidth: 1)
+        }
+    }
+
+    private func sidebarFilterBanner(activeCaseCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text(
+                "侧栏筛选中：\(store.caseFilter.summaryText)"
+                    + " · 共 \(activeCaseCount) 件\(store.vocabulary.projectNoun)"
+            )
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.resetCaseFilter()
+            } label: {
+                Text("清除筛选")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
         }
     }
 

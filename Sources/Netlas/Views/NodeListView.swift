@@ -96,6 +96,7 @@ struct NodeListView: View {
         hasher.combine(store.dataRevision)
         hasher.combine(store.focusedProjectID)
         hasher.combine(store.showArchivedProjects)
+        hasher.combine(store.caseFilter)
         hasher.combine(trimmedQuery)
         hasher.combine(quickFilter.rawValue)
         hasher.combine(sortOption.rawValue)
@@ -120,10 +121,23 @@ struct NodeListView: View {
 
             if store.scopedNodes.isEmpty {
                 ContentUnavailableView {
-                    Label("还没有节点", systemImage: "list.bullet")
+                    Label(
+                        store.caseFilter.isActive
+                            ? "当前侧栏筛选下没有匹配节点"
+                            : "还没有节点",
+                        systemImage: "list.bullet"
+                    )
                 } description: {
-                    Text("新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。")
+                    Text(
+                        store.caseFilter.isActive
+                            ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
+                            : "新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。"
+                    )
                 } actions: {
+                    if store.caseFilter.isActive {
+                        Button("清除侧栏筛选") { store.resetCaseFilter() }
+                            .buttonStyle(.bordered)
+                    }
                     Button("新建节点") { _ = store.addNode() }
                         .buttonStyle(.borderedProminent)
                 }
@@ -138,6 +152,7 @@ struct NodeListView: View {
                     Button("重置筛选") {
                         searchText = ""
                         quickFilter = .all
+                        store.resetCaseFilter()
                     }
                     .buttonStyle(.bordered)
                 }
@@ -552,6 +567,32 @@ struct NodeListView: View {
                 }
                 .buttonStyle(.plain)
                 .help("退出「\(focusedProject.name)」聚焦，显示\(store.vocabulary.allProjectsTitle)")
+            } else if store.caseFilter.isActive {
+                Button {
+                    store.resetCaseFilter()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.accentColor)
+                        Text("侧栏筛选：\(store.caseFilter.summaryText)")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("清除侧栏筛选，显示全部在办案件节点")
             }
         }
         .padding(.horizontal, 16)

@@ -3938,6 +3938,212 @@ if FileManager.default.fileExists(atPath: s36RealPath),
     print("SKIP  36.4 真实台账文件不存在或无法读取")
 }
 
+// 37. v0.4.4 侧栏多维筛选联动右侧全部视图...
+let s37ProjectAID = UUID()
+let s37ProjectBID = UUID()
+let s37ProjectCID = UUID()
+let s37ProjectDID = UUID()
+let s37ProjectEID = UUID()
+
+func s37Project(
+    id: UUID,
+    name: String,
+    unit: String?,
+    stage: String?,
+    archive: String
+) -> Project {
+    var project = Project(id: id, name: name, color: .blue)
+    project.customFields = [
+        Project.ledgerKeyArchiveNumber: archive,
+        Project.ledgerKeyCaseStage: stage ?? "",
+        Project.ledgerKeyRegistrationUnit: unit ?? "",
+    ]
+    project.ledgerArchiveNumber = archive
+    project.ledgerCaseStage = stage
+    project.ledgerRegistrationUnit = unit
+    return project
+}
+
+func s37Node(id: UUID, title: String, projectID: UUID, status: NodeStatus) -> Node {
+    Node(
+        id: id,
+        title: title,
+        projectID: projectID,
+        kind: .task,
+        status: status,
+        start: anchorNow,
+        end: anchorNow
+    )
+}
+
+let s37NodeAID = UUID()
+let s37NodeBID = UUID()
+let s37NodeCID = UUID()
+let s37NodeDID = UUID()
+let s37Data = AppData(
+    projects: [
+        s37Project(
+            id: s37ProjectAID,
+            name: "A-001 买卖合同案",
+            unit: "二分公司",
+            stage: "一审",
+            archive: "A-001"
+        ),
+        s37Project(
+            id: s37ProjectBID,
+            name: "B-002 执行案",
+            unit: "二分公司",
+            stage: "强制执行",
+            archive: "B-002"
+        ),
+        s37Project(
+            id: s37ProjectCID,
+            name: "C-003 一审转执行",
+            unit: "一分公司",
+            stage: "一审\n执行",
+            archive: "C-003"
+        ),
+        s37Project(
+            id: s37ProjectDID,
+            name: "D-004 未填单位",
+            unit: nil,
+            stage: "一审",
+            archive: "D-004"
+        ),
+        s37Project(
+            id: s37ProjectEID,
+            name: "E-005 仲裁案",
+            unit: "二分公司",
+            stage: "仲裁",
+            archive: "E-005"
+        ),
+    ],
+    nodes: [
+        s37Node(id: s37NodeAID, title: "A 已完成", projectID: s37ProjectAID, status: .done),
+        s37Node(id: s37NodeBID, title: "B 进行中", projectID: s37ProjectBID, status: .inProgress),
+        s37Node(id: s37NodeCID, title: "C 未开始", projectID: s37ProjectCID, status: .notStarted),
+        s37Node(id: s37NodeDID, title: "D 已完成", projectID: s37ProjectDID, status: .done),
+    ]
+)
+
+let s37Store = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s37-filter.json")),
+    useSeedOnly: true,
+    initialDataOverride: s37Data
+)
+
+s37Store.caseFilter.unit = "二分公司"
+let s37UnitProjects = s37Store.scopedProjects
+let s37UnitNodes = s37Store.scopedNodes
+let s37UnitNetwork = s37Store.networkScope()
+check("37.1a 登记单位筛选同步侧栏、节点与网络图作用域",
+      Set(s37UnitProjects.map(\.id)) == Set([s37ProjectAID, s37ProjectBID, s37ProjectEID])
+      && Set(s37UnitNodes.map(\.projectID)) == Set([s37ProjectAID, s37ProjectBID])
+      && Set(s37UnitNetwork.projects.map(\.id)) == Set(s37UnitProjects.map(\.id))
+      && Set(s37UnitNetwork.nodes.map(\.id)) == Set(s37UnitNodes.map(\.id)))
+
+s37Store.caseFilter.unit = SidebarCaseFilter.unassignedUnitKey
+check("37.1a2 未填单位筛选仅命中无登记单位案件",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectDID])
+      && Set(s37Store.scopedNodes.map(\.projectID)) == Set([s37ProjectDID]))
+
+s37Store.resetCaseFilter()
+s37Store.caseFilter.stage = "执行"
+check("37.1b 阶段关键词命中强制执行与一审转执行并排除纯一审",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectBID, s37ProjectCID])
+      && !s37Store.scopedProjects.contains { $0.id == s37ProjectAID }
+      && !s37Store.scopedProjects.contains { $0.id == s37ProjectDID })
+
+s37Store.resetCaseFilter()
+s37Store.caseFilter.onlyWithActionableNodes = true
+check("37.1c 仅待办只保留含未终态节点的案件",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectBID, s37ProjectCID])
+      && s37Store.scopedNodes.allSatisfy { !$0.status.isTerminal }
+      && !s37Store.scopedProjects.contains { $0.id == s37ProjectEID })
+
+s37Store.resetCaseFilter()
+s37Store.caseFilter.unit = "二分公司"
+s37Store.caseFilter.stage = "一审"
+s37Store.caseFilter.searchText = "  二分公司  "
+check("37.1d 单位 + 阶段 + 关键词组合严格交集",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectAID])
+      && s37Store.activeScopeSummary == "二分公司 · 一审 · 「二分公司」")
+
+s37Store.resetCaseFilter()
+check("37.1d2 resetCaseFilter 恢复全部在办案件",
+      !s37Store.caseFilter.isActive
+      && s37Store.scopedProjects.count == s37Data.projects.count
+      && s37Store.scopedNodes.count == s37Data.nodes.count)
+
+s37Store.caseFilter.unit = "一分公司"
+s37Store.focusedProjectID = s37ProjectBID
+let s37FocusedNetwork = s37Store.networkScope()
+check("37.2a 单案聚焦优先于侧栏筛选",
+      s37Store.scopedProjects.map(\.id) == [s37ProjectBID]
+      && Set(s37Store.scopedNodes.map(\.projectID)) == [s37ProjectBID]
+      && Set(s37FocusedNetwork.projects.map(\.id)) == [s37ProjectBID]
+      && Set(s37FocusedNetwork.nodes.map(\.projectID)) == [s37ProjectBID])
+
+let s37ResetStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s37-reset.json")),
+    useSeedOnly: true,
+    initialDataOverride: s37Data
+)
+s37ResetStore.caseFilter.unit = "二分公司"
+s37ResetStore.caseFilter.stage = "执行"
+s37ResetStore.resetToEmptyWorkspace()
+check("37.3a resetToEmptyWorkspace 清空侧栏筛选",
+      !s37ResetStore.caseFilter.isActive
+      && s37ResetStore.data.projects.isEmpty)
+s37ResetStore.caseFilter.searchText = "不会遗留"
+s37ResetStore.loadDemoDataForCurrentTemplate()
+check("37.3a2 loadDemoDataForCurrentTemplate 清空侧栏筛选",
+      !s37ResetStore.caseFilter.isActive
+      && !s37ResetStore.data.projects.isEmpty)
+
+let s37RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+if FileManager.default.fileExists(atPath: s37RealPath),
+   let s37RealData = try? Data(contentsOf: URL(fileURLWithPath: s37RealPath)),
+   let s37RealWorkbook = try? XlsxReader.read(data: s37RealData) {
+    let s37RealStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s37-real-ledger.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    var s37RealOptions = CaseLedgerImportOptions()
+    s37RealOptions.mode = .mergeByKey
+    s37RealOptions.ourEntityKeyword =
+        CaseLedgerCodec.detectDefaultOurEntity(in: s37RealWorkbook) ?? ""
+    s37RealOptions.createInitialNodeWhenEmpty = false
+    s37RealOptions.referenceDate = anchorNow
+    let s37RealPlan = CaseLedgerCodec.planImport(
+        workbook: s37RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: s37RealStore.data,
+        options: s37RealOptions
+    )
+    _ = s37RealStore.applyCaseLedgerImport(s37RealPlan)
+
+    let s37ActiveCount = s37RealStore.activeProjects.count
+    s37RealStore.caseFilter.unit = "二分公司"
+    let s37RealScoped = s37RealStore.scopedProjects
+    let s37RealNetwork = s37RealStore.networkScope()
+    let s37RealStages = s37RealStore.availableCaseStages()
+    check("37.4a 真实 109 案：二分公司单位筛选同步右侧且阶段菜单可用",
+          s37ActiveCount > 0
+          && s37RealScoped.count > 0
+          && s37RealScoped.count < s37ActiveCount
+          && s37RealScoped.allSatisfy { $0.ledgerRegistrationUnit == "二分公司" }
+          && s37RealNetwork.projects.allSatisfy { $0.ledgerRegistrationUnit == "二分公司" }
+          && s37RealNetwork.nodes.allSatisfy { node in
+              s37RealScoped.contains { $0.id == node.projectID }
+          }
+          && s37RealStages.contains { $0.stage == "一审" }
+          && s37RealStages.contains { $0.stage == "执行" })
+} else {
+    print("SKIP  37.4 真实台账文件不存在或无法读取")
+}
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

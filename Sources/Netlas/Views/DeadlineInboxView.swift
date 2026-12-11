@@ -433,12 +433,6 @@ struct DeadlineInboxView: View {
                         lineWidth: isSelected ? 1.5 : 1
                     )
             }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06),
-                radius: 6,
-                x: 0,
-                y: 2
-            )
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -468,7 +462,6 @@ struct DeadlineInboxView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(subtleBorderColor, lineWidth: 1)
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.16 : 0.06), radius: 4, x: 0, y: 1)
     }
 
     private var filteredEmptyCard: some View {
@@ -494,7 +487,6 @@ struct DeadlineInboxView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(subtleBorderColor, lineWidth: 1)
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
     }
 
     // MARK: - Section 1: 跨案联动提醒
@@ -503,7 +495,7 @@ struct DeadlineInboxView: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("跨案联动提醒", count: alerts.count, systemImage: "arrow.triangle.2.circlepath", tint: .indigo)
 
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 ForEach(alerts) { alert in
                     alertCard(alert)
                 }
@@ -592,7 +584,6 @@ struct DeadlineInboxView: View {
                     lineWidth: isSelected ? 2 : 1
                 )
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
         .contextMenu {
             Button("在关系图谱中查看") {
                 store.focusInRelationGraph(.node(alert.targetNodeID))
@@ -611,7 +602,7 @@ struct DeadlineInboxView: View {
                 tint: .red
             )
 
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 ForEach(conflicts) { conflict in
                     conflictCard(conflict)
                 }
@@ -700,7 +691,6 @@ struct DeadlineInboxView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
     }
 
     @ViewBuilder
@@ -753,7 +743,7 @@ struct DeadlineInboxView: View {
                 tint: .red
             )
 
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 ForEach(conflicts) { conflict in
                     interestConflictCard(conflict)
                 }
@@ -830,7 +820,6 @@ struct DeadlineInboxView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(tint.opacity(0.30), lineWidth: 1)
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
     }
 
     @ViewBuilder
@@ -875,7 +864,7 @@ struct DeadlineInboxView: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("已逾期事项", count: nodes.count, systemImage: "exclamationmark.octagon.fill", tint: .red)
 
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 ForEach(nodes) { node in
                     overdueCard(node, now: now)
                 }
@@ -954,7 +943,6 @@ struct DeadlineInboxView: View {
                     lineWidth: isSelected ? 2 : 1
                 )
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.2 : 0.06), radius: 5, x: 0, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contextMenu {
             Button("在关系图谱中查看") {
@@ -1129,7 +1117,6 @@ struct DeadlineInboxView: View {
                     lineWidth: isSelected ? 2 : 1
                 )
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06), radius: 5, x: 0, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contextMenu {
             Button("在关系图谱中查看") {
@@ -1168,7 +1155,6 @@ struct DeadlineInboxView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(subtleBorderColor, lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06), radius: 5, x: 0, y: 2)
         }
     }
 
@@ -1269,7 +1255,6 @@ struct DeadlineInboxView: View {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(subtleBorderColor, lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.06), radius: 5, x: 0, y: 2)
         }
     }
 

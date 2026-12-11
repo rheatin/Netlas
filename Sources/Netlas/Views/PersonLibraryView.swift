@@ -78,59 +78,20 @@ struct PersonLibraryView: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(filteredPersons) { person in
-                            personRow(person)
+                            PersonListRow(
+                                person: person,
+                                isSelected: store.selectedPersonID == person.id,
+                                caseCount: store.caseCount(forPerson: person.id),
+                                conflictCount: store.interestConflicts(involvingPerson: person.id).count,
+                                onSelect: { store.selectedPersonID = person.id }
+                            )
+                            .equatable()
                         }
                     }
                     .padding(8)
                 }
             }
         }
-    }
-
-    private func personRow(_ person: Person) -> some View {
-        let isSelected = store.selectedPersonID == person.id
-        let conflictCount = store.interestConflicts(involvingPerson: person.id).count
-        return HStack(spacing: 9) {
-            Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, alignment: .center)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(person.name)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .lineLimit(1)
-                Text(person.kind.label)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            let count = store.caseCount(forPerson: person.id)
-            if count > 0 {
-                Text("\(count) 案")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            if conflictCount > 0 {
-                Text("冲突")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Color.red, in: Capsule())
-                    .help("涉及 \(conflictCount) 项利害冲突")
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.16))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture { store.selectedPersonID = person.id }
     }
 
     // MARK: - 详情
@@ -308,40 +269,42 @@ struct PersonLibraryView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(participations, id: \.project.id) { entry in
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(entry.project.displayColor)
-                            .frame(width: 8, height: 8)
-                        Text(entry.project.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .lineLimit(1)
-                        if let role = entry.reference.role {
-                            Text(role.label)
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundStyle(chipColor(side: entry.reference.side, project: entry.project))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(chipColor(side: entry.reference.side, project: entry.project).opacity(0.14), in: Capsule())
+                LazyVStack(spacing: 6) {
+                    ForEach(participations, id: \.project.id) { entry in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(entry.project.displayColor)
+                                .frame(width: 8, height: 8)
+                            Text(entry.project.name)
+                                .font(.system(size: 13, weight: .medium))
+                                .lineLimit(1)
+                            if let role = entry.reference.role {
+                                Text(role.label)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(chipColor(side: entry.reference.side, project: entry.project))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(chipColor(side: entry.reference.side, project: entry.project).opacity(0.14), in: Capsule())
+                            }
+                            if let side = entry.reference.side {
+                                Text(side.label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        if let side = entry.reference.side {
-                            Text(side.label)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            store.focusedProjectID = entry.project.id
+                            store.selectedProjectID = entry.project.id
+                            store.requestedView = .list
                         }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.focusedProjectID = entry.project.id
-                        store.selectedProjectID = entry.project.id
-                        store.requestedView = .list
                     }
                 }
             }
@@ -499,6 +462,65 @@ struct PersonLibraryView: View {
         editNote = person.note ?? ""
         newRelationTargetID = nil
         newRelationNote = ""
+    }
+}
+
+/// 自持有等值比较的人员行：选中一人时只重绘旧/新两行，不 diff 全部 131 行。
+private struct PersonListRow: View, Equatable {
+    let person: Person
+    let isSelected: Bool
+    let caseCount: Int
+    let conflictCount: Int
+    let onSelect: () -> Void
+
+    static func == (lhs: PersonListRow, rhs: PersonListRow) -> Bool {
+        lhs.person == rhs.person
+            && lhs.isSelected == rhs.isSelected
+            && lhs.caseCount == rhs.caseCount
+            && lhs.conflictCount == rhs.conflictCount
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 20, alignment: .center)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(person.name)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                Text(person.kind.label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if caseCount > 0 {
+                Text("\(caseCount) 案")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            if conflictCount > 0 {
+                Text("冲突")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.red, in: Capsule())
+                    .help("涉及 \(conflictCount) 项利害冲突")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.16))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture(perform: onSelect)
     }
 }
 

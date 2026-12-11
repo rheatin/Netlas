@@ -4,20 +4,12 @@ import SwiftUI
 /// 侧栏：Case-First 导航器（工作台 + 在办案件 + 已归档案件 + 新建案件入口）。
 /// 侧栏只管理「视图与案件聚焦」，具体节点统一由右侧画布承载，避免与时间轴/列表重复渲染。
 struct SidebarView: View {
-    private enum WorkspaceNavItem: Hashable {
-        case inbox
-        case allCases
-        case persons
-    }
-
     @Bindable var store: AppStore
     @Binding var currentView: AppView
 
     @State private var lastNonInboxView: AppView = .network
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool
-    @State private var hoveredProjectID: UUID?
-    @State private var hoveredNavItem: WorkspaceNavItem?
     @State private var showNewProjectSheet = false
     @State private var pendingDeleteProject: Project?
 
@@ -26,9 +18,10 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        let now = Date()
+        let now = minuteQuantizedNow()
         let activeCases = store.data.projects.filter { !$0.isArchived }
         let archivedCases = store.data.projects.filter(\.isArchived)
+        let statsByProject = projectNodeStatsByID(now: now)
 
         let visibleActiveCases = filteredProjects(from: activeCases)
         let visibleArchivedCases = filteredProjects(from: archivedCases)
@@ -37,9 +30,57 @@ struct SidebarView: View {
 
         List {
             Section {
-                inboxNavRow(urgentCount: urgentCount, hasOverdue: hasOverdue)
-                allCasesNavRow(activeCaseCount: activeCases.count)
-                personsNavRow(personCount: store.data.persons.count)
+                SidebarNavRow(
+                    icon: "bell.badge.fill",
+                    iconColor: urgentCount > 0 ? (hasOverdue ? .red : .orange) : .secondary,
+                    title: "提醒总览",
+                    badgeText: urgentCount > 0 ? "\(urgentCount)" : nil,
+                    badgeColor: .red,
+                    badgeEmphasis: true,
+                    isSelected: currentView == .inbox && store.focusedProjectID == nil,
+                    action: {
+                        store.focusedProjectID = nil
+                        currentView = .inbox
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                .listRowSeparator(.hidden)
+
+                SidebarNavRow(
+                    icon: "square.stack.3d.up.fill",
+                    iconColor: .accentColor,
+                    title: store.vocabulary.allProjectsTitle,
+                    badgeText: "\(activeCases.count)",
+                    badgeColor: .secondary,
+                    badgeEmphasis: false,
+                    isSelected: currentView != .inbox
+                        && currentView != .persons
+                        && store.focusedProjectID == nil,
+                    action: {
+                        store.focusedProjectID = nil
+                        if currentView == .inbox || currentView == .persons {
+                            currentView = lastNonInboxView
+                        }
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                .listRowSeparator(.hidden)
+
+                SidebarNavRow(
+                    icon: "person.2.fill",
+                    iconColor: .secondary,
+                    title: "人员库",
+                    badgeText: store.data.persons.isEmpty ? nil : "\(store.data.persons.count)",
+                    badgeColor: .secondary,
+                    badgeEmphasis: false,
+                    isSelected: currentView == .persons && store.focusedProjectID == nil,
+                    action: {
+                        store.focusedProjectID = nil
+                        currentView = .persons
+                    }
+                )
+                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                .listRowSeparator(.hidden)
             } header: {
                 sectionCaption("工作台")
             }
@@ -57,7 +98,39 @@ struct SidebarView: View {
                         .listRowSeparator(.hidden)
                 } else {
                     ForEach(visibleActiveCases) { project in
-                        activeCaseRow(project, now: now)
+                        let stats = statsByProject[project.id] ?? SidebarProjectStats()
+                        SidebarActiveCaseRow(
+                            project: project,
+                            partyText: nonEmpty(project.caseNumber) ?? nonEmpty(project.court),
+                            nodeCount: stats.total,
+                            doneCount: stats.done,
+                            overdueCount: stats.overdue,
+                            isSelected: store.focusedProjectID == project.id,
+                            projectNoun: store.vocabulary.projectNoun,
+                            onSelect: {
+                                store.focusedProjectID = project.id
+                                if currentView == .inbox || currentView == .persons {
+                                    currentView = lastNonInboxView
+                                }
+                            },
+                            onCreateNode: {
+                                _ = store.addNode(projectID: project.id)
+                            },
+                            onEdit: {
+                                store.editingProjectID = project.id
+                            },
+                            onFocusGraph: {
+                                store.focusInRelationGraph(.project(project.id))
+                            },
+                            onToggleArchive: {
+                                store.toggleArchiveProject(project.id)
+                            },
+                            onDelete: {
+                                pendingDeleteProject = project
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 2.5, leading: 6, bottom: 2.5, trailing: 6))
+                        .listRowSeparator(.hidden)
                     }
                 }
             } header: {
@@ -73,7 +146,32 @@ struct SidebarView: View {
                             : Binding.constant(true)
                     ) {
                         ForEach(visibleArchivedCases) { project in
-                            archivedCaseRow(project)
+                            SidebarArchivedCaseRow(
+                                project: project,
+                                partyText: nonEmpty(project.caseNumber) ?? nonEmpty(project.court),
+                                isSelected: store.focusedProjectID == project.id,
+                                projectNoun: store.vocabulary.projectNoun,
+                                onSelect: {
+                                    store.focusedProjectID = project.id
+                                    if currentView == .inbox || currentView == .persons {
+                                        currentView = lastNonInboxView
+                                    }
+                                },
+                                onFocusGraph: {
+                                    store.focusInRelationGraph(.project(project.id))
+                                },
+                                onToggleArchive: {
+                                    store.toggleArchiveProject(project.id)
+                                },
+                                onEdit: {
+                                    store.editingProjectID = project.id
+                                },
+                                onDelete: {
+                                    pendingDeleteProject = project
+                                }
+                            )
+                            .listRowInsets(EdgeInsets(top: 1.5, leading: 2, bottom: 1.5, trailing: 2))
+                            .listRowSeparator(.hidden)
                         }
                     }
                     .font(.system(size: 11.5, weight: .medium))
@@ -241,7 +339,7 @@ struct SidebarView: View {
 
     private func inboxNavRow(urgentCount: Int, hasOverdue: Bool) -> some View {
         let isSelected = currentView == .inbox && store.focusedProjectID == nil
-        let isHovered = hoveredNavItem == .inbox
+        let isHovered = false
         let bellColor: Color = urgentCount > 0 ? (hasOverdue ? .red : .orange) : .secondary
 
         return HStack(spacing: 9) {
@@ -277,20 +375,13 @@ struct SidebarView: View {
             store.focusedProjectID = nil
             currentView = .inbox
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredNavItem = .inbox
-            } else if hoveredNavItem == .inbox {
-                hoveredNavItem = nil
-            }
-        }
         .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
         .listRowSeparator(.hidden)
     }
 
     private func personsNavRow(personCount: Int) -> some View {
         let isSelected = currentView == .persons && store.focusedProjectID == nil
-        let isHovered = hoveredNavItem == .persons
+        let isHovered = false
 
         return HStack(spacing: 9) {
             Image(systemName: "person.2.fill")
@@ -322,20 +413,13 @@ struct SidebarView: View {
             store.focusedProjectID = nil
             currentView = .persons
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredNavItem = .persons
-            } else if hoveredNavItem == .persons {
-                hoveredNavItem = nil
-            }
-        }
         .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
         .listRowSeparator(.hidden)
     }
 
     private func allCasesNavRow(activeCaseCount: Int) -> some View {
         let isSelected = currentView != .inbox && currentView != .persons && store.focusedProjectID == nil
-        let isHovered = hoveredNavItem == .allCases
+        let isHovered = false
 
         return HStack(spacing: 9) {
             Image(systemName: "square.stack.3d.up.fill")
@@ -367,13 +451,6 @@ struct SidebarView: View {
                 currentView = lastNonInboxView
             }
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredNavItem = .allCases
-            } else if hoveredNavItem == .allCases {
-                hoveredNavItem = nil
-            }
-        }
         .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
         .listRowSeparator(.hidden)
     }
@@ -388,7 +465,7 @@ struct SidebarView: View {
         let ratio: CGFloat = total > 0 ? CGFloat(done) / CGFloat(total) : 0
         let subtitle = nonEmpty(project.caseNumber) ?? nonEmpty(project.court)
         let isSelected = store.focusedProjectID == project.id
-        let isHovered = hoveredProjectID == project.id
+        let isHovered = false
 
         return HStack(alignment: .top, spacing: 10) {
             ZStack {
@@ -499,13 +576,6 @@ struct SidebarView: View {
                 currentView = lastNonInboxView
             }
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredProjectID = project.id
-            } else if hoveredProjectID == project.id {
-                hoveredProjectID = nil
-            }
-        }
         .contextMenu {
             Button("在关系图谱中查看") {
                 store.focusInRelationGraph(.project(project.id))
@@ -530,7 +600,7 @@ struct SidebarView: View {
 
     private func archivedCaseRow(_ project: Project) -> some View {
         let isSelected = store.focusedProjectID == project.id
-        let isHovered = hoveredProjectID == project.id
+        let isHovered = false
         let subtitle = nonEmpty(project.caseNumber) ?? nonEmpty(project.court)
 
         return HStack(spacing: 8) {
@@ -572,13 +642,6 @@ struct SidebarView: View {
                 currentView = lastNonInboxView
             }
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredProjectID = project.id
-            } else if hoveredProjectID == project.id {
-                hoveredProjectID = nil
-            }
-        }
         .contextMenu {
             Button("在关系图谱中查看") {
                 store.focusInRelationGraph(.project(project.id))
@@ -613,6 +676,29 @@ struct SidebarView: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Color.primary.opacity(0.05))
         }
+    }
+
+    // MARK: - Cached Row Stats
+
+    private func minuteQuantizedNow() -> Date {
+        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
+    }
+
+    private func projectNodeStatsByID(now: Date) -> [UUID: SidebarProjectStats] {
+        var statsByProject: [UUID: SidebarProjectStats] = [:]
+        statsByProject.reserveCapacity(store.data.projects.count)
+        for node in store.data.nodes {
+            var stats = statsByProject[node.projectID] ?? SidebarProjectStats()
+            stats.total += 1
+            if node.status == .done {
+                stats.done += 1
+            }
+            if node.isOverdue(relativeTo: now) {
+                stats.overdue += 1
+            }
+            statsByProject[node.projectID] = stats
+        }
+        return statsByProject
     }
 
     // MARK: - Filtering Helpers
@@ -669,5 +755,305 @@ struct SidebarView: View {
             get: { pendingDeleteProject != nil },
             set: { if !$0 { pendingDeleteProject = nil } }
         )
+    }
+}
+
+private struct SidebarProjectStats {
+    var total = 0
+    var done = 0
+    var overdue = 0
+}
+
+private struct SidebarRowSelectionBackground: View {
+    let isSelected: Bool
+    let isHovered: Bool
+    let cornerRadius: CGFloat
+
+    @ViewBuilder
+    var body: some View {
+        if isSelected {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.accentColor.opacity(0.15))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                }
+        } else if isHovered {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        }
+    }
+}
+
+/// 自持有 hover 状态的导航行：光标移动不再触发 SidebarView.body 重建。
+private struct SidebarNavRow: View {
+    let icon: String
+    let iconColor: Color
+    let title: String
+    let badgeText: String?
+    let badgeColor: Color
+    let badgeEmphasis: Bool
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: 20, alignment: .center)
+
+            Text(title)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if let badgeText {
+                if badgeEmphasis {
+                    Text(badgeText)
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 1.5)
+                        .background(badgeColor, in: Capsule())
+                } else {
+                    Text(badgeText)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeColor)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background {
+            SidebarRowSelectionBackground(
+                isSelected: isSelected,
+                isHovered: isHovered,
+                cornerRadius: 8
+            )
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture(perform: action)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 自持有 hover 状态的在办案件行；统计由父视图一次遍历后注入。
+private struct SidebarActiveCaseRow: View {
+    let project: Project
+    let partyText: String?
+    let nodeCount: Int
+    let doneCount: Int
+    let overdueCount: Int
+    let isSelected: Bool
+    let projectNoun: String
+    let onSelect: () -> Void
+    let onCreateNode: () -> Void
+    let onEdit: () -> Void
+    let onFocusGraph: () -> Void
+    let onToggleArchive: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    private var ratio: CGFloat {
+        nodeCount > 0 ? CGFloat(doneCount) / CGFloat(nodeCount) : 0
+    }
+
+    private var partyBadgeColor: Color {
+        switch project.effectivePartySide {
+        case .ours: return project.displayColor
+        case .opposing: return .red
+        case .other, nil: return .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(project.displayColor.opacity(0.16))
+                    .frame(width: 28, height: 28)
+
+                Image(systemName: "briefcase.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(project.displayColor)
+            }
+            .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 4) {
+                    Text(project.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Button(action: onCreateNode) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .help("在「\(project.name)」新建节点")
+
+                        Button(action: onEdit) {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .help("编辑案件信息")
+                    }
+                    .foregroundStyle(.secondary)
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(isHovered)
+                }
+
+                if let partyText {
+                    Text(partyText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.09))
+                            .frame(width: 44, height: 4)
+                        if ratio > 0 {
+                            Capsule()
+                                .fill(project.displayColor)
+                                .frame(width: max(4, 44 * ratio), height: 4)
+                        }
+                    }
+
+                    Text("已完成 \(doneCount)/\(nodeCount)")
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if overdueCount > 0 {
+                        Text("逾\(overdueCount)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                            .help("\(overdueCount) 个节点已逾期")
+                    }
+
+                    if let role = project.effectivePartyRole {
+                        Text(role.label)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(partyBadgeColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(partyBadgeColor.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                            .help(
+                                project.effectivePartySide.map {
+                                    "当事人归属：\($0.label)"
+                                } ?? "当事人诉讼地位"
+                            )
+                    }
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background {
+            SidebarRowSelectionBackground(
+                isSelected: isSelected,
+                isHovered: isHovered,
+                cornerRadius: 10
+            )
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture(perform: onSelect)
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("在关系图谱中查看", action: onFocusGraph)
+            Button("新建节点", action: onCreateNode)
+            Button("编辑\(projectNoun)信息", action: onEdit)
+            Button("归档\(projectNoun)", action: onToggleArchive)
+            Divider()
+            Button("删除\(projectNoun)", role: .destructive, action: onDelete)
+        }
+    }
+}
+
+/// 自持有 hover 状态的归档案件行。
+private struct SidebarArchivedCaseRow: View {
+    let project: Project
+    let partyText: String?
+    let isSelected: Bool
+    let projectNoun: String
+    let onSelect: () -> Void
+    let onFocusGraph: () -> Void
+    let onToggleArchive: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(project.displayColor.opacity(0.12))
+                    .frame(width: 22, height: 22)
+
+                Image(systemName: "briefcase.fill")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(project.displayColor.opacity(0.65))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(project.name)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+
+                if let partyText {
+                    Text(partyText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background {
+            SidebarRowSelectionBackground(
+                isSelected: isSelected,
+                isHovered: isHovered,
+                cornerRadius: 8
+            )
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture(perform: onSelect)
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("在关系图谱中查看", action: onFocusGraph)
+            Button("取消归档", action: onToggleArchive)
+            Button("编辑\(projectNoun)信息", action: onEdit)
+            Divider()
+            Button("删除\(projectNoun)", role: .destructive, action: onDelete)
+        }
     }
 }

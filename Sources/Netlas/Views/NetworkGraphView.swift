@@ -5,6 +5,8 @@ import Observation
 @Observable
 final class NetworkScrollModel {
     var visibleRect: CGRect = .zero
+    var verticalBucket: Int = 0
+    var viewportHeightBucket: Int = 0
 
     func update(to rect: CGRect) {
         if abs(rect.minX - visibleRect.minX) > 0.5
@@ -12,6 +14,14 @@ final class NetworkScrollModel {
             || abs(rect.width - visibleRect.width) > 0.5
             || abs(rect.height - visibleRect.height) > 0.5 {
             visibleRect = rect
+        }
+        let nextBucket = Int(floor(max(0, rect.minY) / 240))
+        let nextHeightBucket = Int(ceil(max(0, rect.height) / 240))
+        if nextBucket != verticalBucket {
+            verticalBucket = nextBucket
+        }
+        if nextHeightBucket != viewportHeightBucket {
+            viewportHeightBucket = nextHeightBucket
         }
     }
 }
@@ -115,6 +125,7 @@ struct NetworkGraphView: View {
                     visibleIDs.contains($0.sourceNodeID) && visibleIDs.contains($0.targetNodeID)
                 }
                 let nodeByID = Dictionary(uniqueKeysWithValues: scopedNodes.map { ($0.id, $0) })
+                let nodesByProject = Dictionary(grouping: scopedNodes, by: \.projectID)
                 let linkCounts = computeLinkCounts(for: visibleLinks)
                 let related = store.relatedNodeIDs(for: store.selectedNodeID)
                 let childCounts = computeChildCounts(for: scopedNodes)
@@ -173,50 +184,33 @@ struct NetworkGraphView: View {
                                     .offset(x: todayX + 4, y: 4)
                             }
 
-                            // 泳道头（公文包色标 + 粗体案名 + 跨案关联标 + 案号 + 节点数 + 逾期红标 + 悬停编辑）
-                            ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
-                                if let projectIndex = layout.laneProjectIndices[safe: index],
-                                   let project = scopedProjects[safe: projectIndex] {
-                                    let projectNodes = scopedNodes.filter { $0.projectID == project.id }
-                                    let overdueCount = projectNodes.filter { $0.isOverdue(relativeTo: now) }.count
-                                    let isCrossCasePartner = store.focusedProjectID != nil && project.id != store.focusedProjectID
-                                    LaneHeaderView(
-                                        project: project,
-                                        nodeCount: projectNodes.count,
-                                        overdueCount: overdueCount,
-                                        isCrossCasePartner: isCrossCasePartner,
-                                        onEdit: { store.editingProjectID = project.id }
-                                    )
-                                    .frame(height: NetworkLayout.laneLabelHeight, alignment: .leading)
-                                    .offset(x: rect.minX, y: rect.minY)
-                                }
-                            }
+                            // 泳道头：>20 条时按 240pt 纵向桶虚拟化，滚动平滑帧零重建。
+                            NetworkVisibleLanesLayer(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                scopedProjects: scopedProjects,
+                                nodesByProject: nodesByProject,
+                                focusedProjectID: store.focusedProjectID,
+                                now: now,
+                                onEdit: { store.editingProjectID = $0 }
+                            )
 
-                            // 节点卡（带快捷右键菜单；用 padding 定位使 ScrollViewReader 精准定位卡面区域）
-                            ForEach(layout.placed, id: \.node.id) { placed in
-                                let cardNode = placed.node
-                                let cardSelected = store.selectedNodeID == cardNode.id
-                                let cardDimmed = related.map { !$0.contains(cardNode.id) } ?? false
-                                NodeCardView(
-                                    colorScheme: colorScheme,
-                                    node: cardNode,
-                                    childCount: childCounts[cardNode.id] ?? 0,
-                                    parentTitle: cardNode.parentID.flatMap { nodeByID[$0]?.title },
-                                    linkCount: linkCounts[cardNode.id] ?? 0,
-                                    isSelected: cardSelected,
-                                    isDimmed: cardDimmed,
-                                    compact: compact,
-                                    now: now,
-                                    vocabulary: store.vocabulary
-                                )
-                                .equatable()
-                                .onTapGesture { store.selectedNodeID = placed.node.id }
-                                .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
-                                .contextMenu { nodeContextMenu(for: placed.node) }
-                                .id(placed.node.id)
-                                .padding(.leading, placed.rect.minX)
-                                .padding(.top, placed.rect.minY)
-                            }
+                            // 节点卡：>20 条时按 240pt 纵向桶虚拟化，选中节点始终保留。
+                            NetworkVisibleCardsLayer(
+                                store: store,
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                nodeByID: nodeByID,
+                                childCounts: childCounts,
+                                linkCounts: linkCounts,
+                                related: related,
+                                selectedNodeID: store.selectedNodeID,
+                                compact: compact,
+                                now: now,
+                                onAddChild: { node, kind in
+                                    addChildNode(parent: node, kind: kind)
+                                }
+                            )
 
                             // 选中节点时的关联交点浮窗胶囊（跨案/特殊关联或有备注时显现）
                             if store.selectedNodeID != nil {
@@ -625,19 +619,16 @@ private struct NetworkViewportCanvasLayer: View {
         let originX = max(0, min(scrollModel.visibleRect.minX, max(0, layout.size.width - canvasW)))
         let originY = max(0, min(scrollModel.visibleRect.minY, max(0, layout.size.height - canvasH)))
 
-        ZStack(alignment: .topLeading) {
-            Canvas { context, _ in
-                drawBackdrop(
-                    &context,
-                    originX: originX,
-                    originY: originY,
-                    canvasW: canvasW,
-                    canvasH: canvasH
-                )
-            }
-            .frame(width: canvasW, height: canvasH)
-
-            Canvas { context, _ in
+        Canvas { context, _ in
+            context.translateBy(x: -originX, y: -originY)
+            drawBackdrop(
+                &context,
+                originX: originX,
+                originY: originY,
+                canvasW: canvasW,
+                canvasH: canvasH
+            )
+            if !layout.edges.isEmpty {
                 drawEdges(
                     &context,
                     originX: originX,
@@ -646,7 +637,6 @@ private struct NetworkViewportCanvasLayer: View {
                     canvasH: canvasH
                 )
             }
-            .frame(width: canvasW, height: canvasH)
         }
         .frame(width: canvasW, height: canvasH, alignment: .topLeading)
         .offset(x: originX, y: originY)
@@ -660,16 +650,17 @@ private struct NetworkViewportCanvasLayer: View {
         canvasW: CGFloat,
         canvasH: CGFloat
     ) {
-        context.translateBy(x: -originX, y: -originY)
         let minX = originX - 80
         let maxX = originX + canvasW + 80
         let minY = originY - 80
         let maxY = originY + canvasH + 80
         let height = layout.size.height
+        let drawMinY = max(0, originY - 20)
+        let drawMaxY = min(height, originY + canvasH + 20)
 
         let bandX0 = max(0, minX)
         let bandX1 = min(layout.size.width, maxX)
-        if bandX1 > bandX0 {
+        if bandX1 > bandX0, drawMinY < NetworkLayout.axisHeight {
             context.fill(
                 Path(CGRect(
                     x: bandX0,
@@ -681,6 +672,7 @@ private struct NetworkViewportCanvasLayer: View {
             )
         }
 
+        var laneDividers = Path()
         for (index, rect) in layout.laneRects.enumerated() {
             guard rect.minY <= maxY, rect.maxY >= minY else { continue }
             let x0 = max(rect.minX, minX)
@@ -692,29 +684,32 @@ private struct NetworkViewportCanvasLayer: View {
                     with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.4))
                 )
             }
-            var divider = Path()
-            divider.move(to: CGPoint(x: x0, y: rect.maxY))
-            divider.addLine(to: CGPoint(x: x1, y: rect.maxY))
-            context.stroke(divider, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+            laneDividers.move(to: CGPoint(x: x0, y: rect.maxY))
+            laneDividers.addLine(to: CGPoint(x: x1, y: rect.maxY))
+        }
+        if !laneDividers.isEmpty {
+            context.stroke(laneDividers, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
         }
 
         if pxPerDay >= 16 {
+            var dayLines = Path()
             for x in layout.dayTicks where x >= minX && x <= maxX {
-                var line = Path()
-                line.move(to: CGPoint(x: x, y: NetworkLayout.axisHeight))
-                line.addLine(to: CGPoint(x: x, y: height))
-                context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+                dayLines.move(to: CGPoint(x: x, y: max(NetworkLayout.axisHeight, drawMinY)))
+                dayLines.addLine(to: CGPoint(x: x, y: drawMaxY))
+            }
+            if !dayLines.isEmpty {
+                context.stroke(dayLines, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
             }
         }
 
         let skipLabels = pxPerDay < 14
+        let drawAxisLabels = originY < NetworkLayout.axisHeight + 40
+        var axisLines = Path()
         for (index, mark) in layout.axisMarks.enumerated() where mark.x >= minX && mark.x <= maxX {
-            var line = Path()
-            line.move(to: CGPoint(x: mark.x, y: 0))
-            line.addLine(to: CGPoint(x: mark.x, y: height))
-            context.stroke(line, with: .color(.secondary.opacity(0.13)), lineWidth: 1)
+            axisLines.move(to: CGPoint(x: mark.x, y: drawMinY))
+            axisLines.addLine(to: CGPoint(x: mark.x, y: drawMaxY))
             let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
-            if (!skipLabels || index % 2 == 0) && !overlapsToday {
+            if drawAxisLabels, (!skipLabels || index % 2 == 0), !overlapsToday {
                 context.draw(
                     Text(mark.label).font(.caption).foregroundStyle(.secondary),
                     at: CGPoint(x: mark.x + 5, y: 15),
@@ -722,8 +717,11 @@ private struct NetworkViewportCanvasLayer: View {
                 )
             }
         }
+        if !axisLines.isEmpty {
+            context.stroke(axisLines, with: .color(.secondary.opacity(0.13)), lineWidth: 1)
+        }
 
-        if bandX1 > bandX0 {
+        if bandX1 > bandX0, drawMinY <= NetworkLayout.axisHeight, drawMaxY >= NetworkLayout.axisHeight {
             var axisBottom = Path()
             axisBottom.move(to: CGPoint(x: bandX0, y: NetworkLayout.axisHeight))
             axisBottom.addLine(to: CGPoint(x: bandX1, y: NetworkLayout.axisHeight))
@@ -732,8 +730,8 @@ private struct NetworkViewportCanvasLayer: View {
 
         if let todayX = layout.todayX, todayX >= minX, todayX <= maxX {
             var line = Path()
-            line.move(to: CGPoint(x: todayX, y: 0))
-            line.addLine(to: CGPoint(x: todayX, y: height))
+            line.move(to: CGPoint(x: todayX, y: drawMinY))
+            line.addLine(to: CGPoint(x: todayX, y: drawMaxY))
             context.stroke(line, with: .color(.red.opacity(0.75)), lineWidth: 1.5)
         }
     }
@@ -745,7 +743,6 @@ private struct NetworkViewportCanvasLayer: View {
         canvasW: CGFloat,
         canvasH: CGFloat
     ) {
-        context.translateBy(x: -originX, y: -originY)
         let visible = CGRect(
             x: originX,
             y: originY,
@@ -779,6 +776,147 @@ private struct NetworkViewportCanvasLayer: View {
             }
         }
         context.opacity = 1
+    }
+}
+
+/// 纵向桶虚拟化泳道头：只在本层读取 verticalBucket，滚动不重建主视图。
+private struct NetworkVisibleLanesLayer: View {
+    let layout: NetworkLayout.Result
+    let scrollModel: NetworkScrollModel
+    let scopedProjects: [Project]
+    let nodesByProject: [UUID: [Node]]
+    let focusedProjectID: UUID?
+    let now: Date
+    let onEdit: (UUID) -> Void
+
+    var body: some View {
+        let virtualize = layout.laneRects.count > 200
+        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
+            ? (
+                CGFloat(scrollModel.verticalBucket) * 240 - 960,
+                CGFloat(scrollModel.verticalBucket + max(scrollModel.viewportHeightBucket, 4)) * 240 + 1200
+            )
+            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let minY = range.minY
+        let maxY = range.maxY
+
+        ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
+            if !virtualize || (rect.maxY >= minY && rect.minY <= maxY),
+               let projectIndex = layout.laneProjectIndices[safe: index],
+               let project = scopedProjects[safe: projectIndex] {
+                let projectNodes = nodesByProject[project.id] ?? []
+                let overdueCount = projectNodes.reduce(into: 0) { count, node in
+                    if node.isOverdue(relativeTo: now) { count += 1 }
+                }
+                let isCrossCasePartner = focusedProjectID != nil && project.id != focusedProjectID
+                LaneHeaderView(
+                    project: project,
+                    nodeCount: projectNodes.count,
+                    overdueCount: overdueCount,
+                    isCrossCasePartner: isCrossCasePartner,
+                    onEdit: { onEdit(project.id) }
+                )
+                .frame(height: NetworkLayout.laneLabelHeight, alignment: .leading)
+                .offset(x: rect.minX, y: rect.minY)
+            }
+        }
+    }
+}
+
+/// 纵向桶虚拟化节点卡层：只在本层读取 verticalBucket，选中节点始终保留。
+private struct NetworkVisibleCardsLayer: View {
+    let store: AppStore
+    let layout: NetworkLayout.Result
+    let scrollModel: NetworkScrollModel
+    let nodeByID: [UUID: Node]
+    let childCounts: [UUID: Int]
+    let linkCounts: [UUID: Int]
+    let related: Set<UUID>?
+    let selectedNodeID: UUID?
+    let compact: Bool
+    let now: Date
+    let onAddChild: (Node, NodeKind) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let virtualize = layout.laneRects.count > 200
+        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
+            ? (
+                CGFloat(scrollModel.verticalBucket) * 240 - 960,
+                CGFloat(scrollModel.verticalBucket + max(scrollModel.viewportHeightBucket, 4)) * 240 + 1200
+            )
+            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let minY = range.minY
+        let maxY = range.maxY
+
+        ForEach(layout.placed, id: \.node.id) { placed in
+            if !virtualize
+                || (placed.rect.maxY >= minY && placed.rect.minY <= maxY)
+                || placed.node.id == selectedNodeID {
+                nodeCard(placed)
+            }
+        }
+    }
+
+    private func nodeCard(_ placed: NetworkLayout.PlacedNode) -> some View {
+        let cardNode = placed.node
+        let cardSelected = selectedNodeID == cardNode.id
+        let cardDimmed = related.map { !$0.contains(cardNode.id) } ?? false
+        return NodeCardView(
+            colorScheme: colorScheme,
+            node: cardNode,
+            childCount: childCounts[cardNode.id] ?? 0,
+            parentTitle: cardNode.parentID.flatMap { nodeByID[$0]?.title },
+            linkCount: linkCounts[cardNode.id] ?? 0,
+            isSelected: cardSelected,
+            isDimmed: cardDimmed,
+            compact: compact,
+            now: now,
+            vocabulary: store.vocabulary
+        )
+        .equatable()
+        .onTapGesture { store.selectedNodeID = placed.node.id }
+        .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
+        .contextMenu { nodeContextMenu(for: placed.node) }
+        .id(placed.node.id)
+        .padding(.leading, placed.rect.minX)
+        .padding(.top, placed.rect.minY)
+    }
+
+    @ViewBuilder
+    private func nodeContextMenu(for node: Node) -> some View {
+        Menu("更改状态") {
+            ForEach(NodeStatus.allCases) { status in
+                Button {
+                    store.setStatus(node.id, status)
+                } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                }
+                .disabled(node.status == status)
+            }
+        }
+        Button {
+            onAddChild(node, .task)
+        } label: {
+            Label("添加子任务", systemImage: NodeKind.task.systemImage)
+        }
+        Button {
+            onAddChild(node, .branch)
+        } label: {
+            Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
+        }
+        Button {
+            store.focusInRelationGraph(.node(node.id))
+        } label: {
+            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
+        }
+        Divider()
+        Button(role: .destructive) {
+            store.pendingDeleteNodeID = node.id
+        } label: {
+            Label("删除节点", systemImage: "trash")
+        }
     }
 }
 

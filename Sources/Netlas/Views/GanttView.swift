@@ -8,10 +8,15 @@ import Observation
 final class GanttScrollModel {
     var offsetX: CGFloat = 0
     var offsetY: CGFloat = 0
+    var verticalBucket: Int = 0
 
     func update(to point: CGPoint) {
         if abs(point.x - offsetX) > 0.05 { offsetX = point.x }
         if abs(point.y - offsetY) > 0.05 { offsetY = point.y }
+        let nextBucket = Int(floor(max(0, point.y) / 240))
+        if nextBucket != verticalBucket {
+            verticalBucket = nextBucket
+        }
     }
 }
 
@@ -140,6 +145,11 @@ struct GanttView: View {
                 }
                 let canvasWidth = max(layout.size.width, proxy.size.width)
                 let groupBandOpacity: Double = colorScheme == .dark ? 0.06 : 0.04
+                let hasAnyLines = !layout.edges.isEmpty
+                    || !layout.parentLinks.isEmpty
+                    || layout.groups.contains { group in
+                        group.rows.contains { $0.summarySpan != nil }
+                    }
 
                 ZStack(alignment: .bottomLeading) {
                     ScrollView([.horizontal, .vertical]) {
@@ -159,24 +169,26 @@ struct GanttView: View {
                                 groupBandOpacity: groupBandOpacity
                             )
 
-                            // 视口尺寸线条层（4 类语义关联边 + 父级汇总括号 + 父子树形连接线）
-                            GanttViewportLinesCanvas(
-                                layout: layout,
-                                scrollModel: scrollModel,
-                                viewport: proxy.size,
-                                canvasWidth: canvasWidth,
-                                nodeByID: nodeByID,
-                                related: related,
-                                now: now,
-                                projectColors: Dictionary(
-                                    uniqueKeysWithValues: scopedProjects.map {
-                                        ($0.id, $0.displayColor)
+                            // 无任何边/括号/树线时完全省略整层 Canvas（Excel 导入常见 0 依赖）。
+                            if hasAnyLines {
+                                GanttViewportLinesCanvas(
+                                    layout: layout,
+                                    scrollModel: scrollModel,
+                                    viewport: proxy.size,
+                                    canvasWidth: canvasWidth,
+                                    nodeByID: nodeByID,
+                                    related: related,
+                                    now: now,
+                                    projectColors: Dictionary(
+                                        uniqueKeysWithValues: scopedProjects.map {
+                                            ($0.id, $0.displayColor)
+                                        }
+                                    ),
+                                    edgeStyle: { edge, nodes, date in
+                                        edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
                                     }
-                                ),
-                                edgeStyle: { edge, nodes, date in
-                                    edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
-                                }
-                            )
+                                )
+                            }
 
                             // 粘性左侧行头列：唯一读取 scrollModel.offset.x 的覆盖层。
                             GanttStickyLeftColumn(
@@ -184,25 +196,25 @@ struct GanttView: View {
                                 viewportHeight: proxy.size.height,
                                 layoutHeight: layout.size.height
                             ) {
-                                ForEach(layout.groups, id: \.project.id) { group in
-                                    groupHeader(group, now: now)
-                                    ForEach(group.rows, id: \.node.id) { row in
-                                        rowHeader(row, related: related, now: now)
-                                    }
-                                }
+                                GanttVisibleRowHeaders(
+                                    layout: layout,
+                                    scrollModel: scrollModel,
+                                    viewportHeight: proxy.size.height,
+                                    activeDragNodeID: activeDrag?.nodeID,
+                                    groupContent: { groupHeader($0, now: now) },
+                                    rowContent: { rowHeader($0, related: related, now: now) }
+                                )
                             }
 
                             // 条形 + 分组底部分隔线（不读取滚动偏移）
-                            ForEach(layout.groups, id: \.project.id) { group in
-                                ForEach(group.rows, id: \.node.id) { row in
-                                    rowBar(row, related: related, now: now)
-                                }
-                                // 分组底部分隔线
-                                Rectangle()
-                                    .fill(Color.secondary.opacity(0.2))
-                                    .frame(width: canvasWidth, height: 1)
-                                    .offset(x: 0, y: group.headerY + group.height - 1)
-                            }
+                            GanttVisibleBars(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                viewportHeight: proxy.size.height,
+                                activeDragNodeID: activeDrag?.nodeID,
+                                canvasWidth: canvasWidth,
+                                rowContent: { rowBar($0, related: related, now: now) }
+                            )
 
                             // 顶部周头（粘性：纵向滚动时跟随）
                             GanttStickyTopHeader(
@@ -1091,6 +1103,83 @@ private struct GanttStickyCornerHeader: View {
     }
 }
 
+/// 纵向桶虚拟化行头层：>200 个分组时只挂载视口附近的分组头与行头，
+/// 保持具体泛型视图类型（无 AnyView 擦除），保留 SwiftUI 结构化 diff。
+private struct GanttVisibleRowHeaders<GroupContent: View, RowContent: View>: View {
+    let layout: GanttLayout.Result
+    let scrollModel: GanttScrollModel
+    let viewportHeight: CGFloat
+    let activeDragNodeID: UUID?
+    @ViewBuilder let groupContent: (GanttLayout.GroupRows) -> GroupContent
+    @ViewBuilder let rowContent: (GanttLayout.RowEntry) -> RowContent
+
+    var body: some View {
+        let virtualize = layout.groups.count > 200
+        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
+            ? (
+                CGFloat(scrollModel.verticalBucket) * 240 - 960,
+                CGFloat(scrollModel.verticalBucket) * 240 + viewportHeight + 1200
+            )
+            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let minY = range.minY
+        let maxY = range.maxY
+
+        ForEach(layout.groups, id: \.project.id) { group in
+            if !virtualize || (group.headerY <= maxY && group.headerY + group.height >= minY) {
+                groupContent(group)
+                ForEach(group.rows, id: \.node.id) { row in
+                    if !virtualize
+                        || (row.y - GanttLayout.rowHeight <= maxY
+                            && row.y + GanttLayout.rowHeight >= minY)
+                        || row.node.id == activeDragNodeID {
+                        rowContent(row)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 纵向桶虚拟化条形层：>200 个分组时只挂载视口附近的条形与分组底部分隔线，
+/// 保持具体泛型视图类型（无 AnyView 擦除），拖拽中的节点始终保留。
+private struct GanttVisibleBars<RowContent: View>: View {
+    let layout: GanttLayout.Result
+    let scrollModel: GanttScrollModel
+    let viewportHeight: CGFloat
+    let activeDragNodeID: UUID?
+    let canvasWidth: CGFloat
+    @ViewBuilder let rowContent: (GanttLayout.RowEntry) -> RowContent
+
+    var body: some View {
+        let virtualize = layout.groups.count > 200
+        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
+            ? (
+                CGFloat(scrollModel.verticalBucket) * 240 - 960,
+                CGFloat(scrollModel.verticalBucket) * 240 + viewportHeight + 1200
+            )
+            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let minY = range.minY
+        let maxY = range.maxY
+
+        ForEach(layout.groups, id: \.project.id) { group in
+            if !virtualize || (group.headerY <= maxY && group.headerY + group.height >= minY) {
+                ForEach(group.rows, id: \.node.id) { row in
+                    if !virtualize
+                        || (row.y - GanttLayout.rowHeight <= maxY
+                            && row.y + GanttLayout.rowHeight >= minY)
+                        || row.node.id == activeDragNodeID {
+                        rowContent(row)
+                    }
+                }
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.2))
+                    .frame(width: canvasWidth, height: 1)
+                    .offset(x: 0, y: group.headerY + group.height - 1)
+            }
+        }
+    }
+}
+
 /// 视口尺寸背景 Canvas：只在本层读取滚动偏移，滚动时正文与 200 根条形不重建。
 /// 画布始终不超过窗口尺寸，避免 14,414 × 9,718 pt 文档触发 Metal 2D 纹理上限。
 private struct GanttViewportBackgroundCanvas: View {
@@ -1132,9 +1221,12 @@ private struct GanttViewportBackgroundCanvas: View {
         let height = layout.size.height
         let minX = originX - 80
         let maxX = originX + canvasW + 80
-        let minY = originY - 80
-        let maxY = originY + canvasH + 80
+        let drawMinY = max(0, originY - 20)
+        let drawMaxY = min(height, originY + canvasH + 20)
+        guard drawMaxY > drawMinY else { return }
+        let bandHeight = drawMaxY - drawMinY
 
+        // 周末带：只填充当前视口纵向范围，避免整幅 6,000pt 填充。
         for range in layout.weekendRanges {
             let x0 = GanttLayout.headerWidth + range.lowerBound
             let x1 = GanttLayout.headerWidth + range.upperBound
@@ -1143,74 +1235,96 @@ private struct GanttViewportBackgroundCanvas: View {
             let clippedX1 = min(x1, maxX)
             guard clippedX1 > clippedX0 else { continue }
             context.fill(
-                Path(CGRect(x: clippedX0, y: 0, width: clippedX1 - clippedX0, height: height)),
+                Path(CGRect(
+                    x: clippedX0,
+                    y: drawMinY,
+                    width: clippedX1 - clippedX0,
+                    height: bandHeight
+                )),
                 with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
             )
         }
 
+        // 日网格：单条批处理 Path，纵向严格钳制在视口范围。
         if pxPerDay >= 16 {
             let dayCount = max(0, Int(ceil(layout.timelineWidth / pxPerDay)))
             let firstDay = max(0, Int(floor((minX - GanttLayout.headerWidth) / pxPerDay)))
             let lastDay = min(dayCount, Int(ceil((maxX - GanttLayout.headerWidth) / pxPerDay)))
             if firstDay <= lastDay {
+                var dayLines = Path()
                 for day in firstDay...lastDay {
                     let x = GanttLayout.headerWidth + CGFloat(day) * pxPerDay
                     guard x >= minX, x <= maxX else { continue }
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: 0))
-                    line.addLine(to: CGPoint(x: x, y: height))
-                    context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+                    dayLines.move(to: CGPoint(x: x, y: drawMinY))
+                    dayLines.addLine(to: CGPoint(x: x, y: drawMaxY))
+                }
+                if !dayLines.isEmpty {
+                    context.stroke(dayLines, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
                 }
             }
         }
 
+        // 周网格：单条批处理 Path。
+        var weekLines = Path()
         for mark in layout.weekMarks {
             let x = GanttLayout.headerWidth + mark.x
             guard x >= minX, x <= maxX else { continue }
-            var line = Path()
-            line.move(to: CGPoint(x: x, y: 0))
-            line.addLine(to: CGPoint(x: x, y: height))
-            context.stroke(line, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+            weekLines.move(to: CGPoint(x: x, y: drawMinY))
+            weekLines.addLine(to: CGPoint(x: x, y: drawMaxY))
+        }
+        if !weekLines.isEmpty {
+            context.stroke(weekLines, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
         }
 
+        // 分组头色带与上下分隔线：只画视口内的部分，分隔线合并为一条 Path。
         let bandMinX = max(GanttLayout.headerWidth, minX)
         let bandMaxX = min(canvasWidth, maxX)
+        var groupDividers = Path()
         if bandMaxX > bandMinX {
             for group in layout.groups {
-                guard group.headerY <= maxY, group.headerY + group.height >= minY else { continue }
-                let bandRect = CGRect(
-                    x: bandMinX,
-                    y: group.headerY,
-                    width: bandMaxX - bandMinX,
-                    height: GanttLayout.groupHeaderHeight
-                )
-                context.fill(
-                    Path(bandRect),
-                    with: .color(group.project.displayColor.opacity(groupBandOpacity))
-                )
-                var topLine = Path()
-                topLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.minY + 0.5))
-                topLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.minY + 0.5))
-                context.stroke(topLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
-
-                var bottomLine = Path()
-                bottomLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.maxY - 0.5))
-                bottomLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.maxY - 0.5))
-                context.stroke(bottomLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
+                guard group.headerY <= drawMaxY,
+                      group.headerY + group.height >= drawMinY else { continue }
+                let bandTop = max(group.headerY, drawMinY)
+                let bandBottom = min(group.headerY + GanttLayout.groupHeaderHeight, drawMaxY)
+                if bandBottom > bandTop {
+                    context.fill(
+                        Path(CGRect(
+                            x: bandMinX,
+                            y: bandTop,
+                            width: bandMaxX - bandMinX,
+                            height: bandBottom - bandTop
+                        )),
+                        with: .color(group.project.displayColor.opacity(groupBandOpacity))
+                    )
+                }
+                let topY = group.headerY + 0.5
+                if topY >= drawMinY, topY <= drawMaxY {
+                    groupDividers.move(to: CGPoint(x: bandMinX, y: topY))
+                    groupDividers.addLine(to: CGPoint(x: bandMaxX, y: topY))
+                }
+                let bottomY = group.headerY + GanttLayout.groupHeaderHeight - 0.5
+                if bottomY >= drawMinY, bottomY <= drawMaxY {
+                    groupDividers.move(to: CGPoint(x: bandMinX, y: bottomY))
+                    groupDividers.addLine(to: CGPoint(x: bandMaxX, y: bottomY))
+                }
             }
+        }
+        if !groupDividers.isEmpty {
+            context.stroke(groupDividers, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
         }
 
         if let todayX = layout.todayX {
             let x = GanttLayout.headerWidth + todayX
-            guard x + pxPerDay >= minX, x <= maxX else { return }
-            context.fill(
-                Path(CGRect(x: x, y: 0, width: pxPerDay, height: height)),
-                with: .color(.red.opacity(0.06))
-            )
-            var line = Path()
-            line.move(to: CGPoint(x: x, y: 0))
-            line.addLine(to: CGPoint(x: x, y: height))
-            context.stroke(line, with: .color(.red), lineWidth: 1.5)
+            if x + pxPerDay >= minX, x <= maxX {
+                context.fill(
+                    Path(CGRect(x: x, y: drawMinY, width: pxPerDay, height: bandHeight)),
+                    with: .color(.red.opacity(0.06))
+                )
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: drawMinY))
+                line.addLine(to: CGPoint(x: x, y: drawMaxY))
+                context.stroke(line, with: .color(.red), lineWidth: 1.5)
+            }
         }
     }
 }

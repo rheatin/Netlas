@@ -61,6 +61,8 @@ struct NodeListView: View {
     @State private var selectedNodeIDs: Set<UUID> = []
     @State private var pendingBatchDelete = false
     @State private var pendingBatchShiftDays: Int?
+    /// 分组结果缓存：数据/范围/搜索/筛选/排序/分钟均不变时复用，点击行或打开 Inspector 不重算。
+    @State private var groupsMemo = LayoutMemo<[(project: Project, nodes: [Node])]>()
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,15 +79,34 @@ struct NodeListView: View {
     /// 当前筛选（搜索 + 快捷筛选 + 案件范围）与排序下的分组结果；
     /// 列表呈现与 Excel 导出共用同一份，保证导出与所见一致。
     private func currentGroups(now: Date) -> [(project: Project, nodes: [Node])] {
-        store.scopedProjects.compactMap { project -> (project: Project, nodes: [Node])? in
-            let nodes = filteredNodes(in: project, now: now)
-            return nodes.isEmpty ? nil : (project: project, nodes: nodes)
+        groupsMemo.resolve(key: groupsKey(now: now)) {
+            store.scopedProjects.compactMap { project -> (project: Project, nodes: [Node])? in
+                let nodes = filteredNodes(in: project, now: now)
+                return nodes.isEmpty ? nil : (project: project, nodes: nodes)
+            }
         }
     }
 
+    private func minuteQuantizedNow() -> Date {
+        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
+    }
+
+    private func groupsKey(now: Date) -> Int {
+        var hasher = Hasher()
+        hasher.combine(store.dataRevision)
+        hasher.combine(store.focusedProjectID)
+        hasher.combine(store.showArchivedProjects)
+        hasher.combine(trimmedQuery)
+        hasher.combine(quickFilter.rawValue)
+        hasher.combine(sortOption.rawValue)
+        hasher.combine(Int(floor(now.timeIntervalSinceReferenceDate / 60)))
+        return hasher.finalize()
+    }
+
     private var populatedBody: some View {
-        let now = Date()
+        let now = minuteQuantizedNow()
         let grouped = currentGroups(now: now)
+        let filterCounts = quickFilterCounts(now: now)
         let visibleIDs = Set(grouped.flatMap { $0.nodes.map(\.id) })
         let activeSelectedIDs = selectedNodeIDs.intersection(visibleIDs)
         let selectedNodes = grouped.flatMap { $0.nodes }.filter {
@@ -93,7 +114,7 @@ struct NodeListView: View {
         }
 
         return VStack(spacing: 0) {
-            filterToolbar(now: now)
+            filterToolbar(now: now, counts: filterCounts, hasGroups: !grouped.isEmpty)
 
             Divider()
 
@@ -364,7 +385,7 @@ struct NodeListView: View {
 
     // MARK: - Top Filter Chrome
 
-    private func filterToolbar(now: Date) -> some View {
+    private func filterToolbar(now: Date, counts: [QuickFilter: Int], hasGroups: Bool) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -402,7 +423,7 @@ struct NodeListView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(QuickFilter.allCases) { filter in
-                        let count = filterCount(filter, now: now)
+                        let count = counts[filter] ?? 0
                         let isSelected = quickFilter == filter
 
                         Button {
@@ -501,7 +522,7 @@ struct NodeListView: View {
                 .background(.regularMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(currentGroups(now: now).isEmpty)
+            .disabled(!hasGroups)
             .help("将当前筛选与排序下的节点明细导出为 Excel (.xlsx)")
 
             if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
@@ -739,8 +760,26 @@ struct NodeListView: View {
         }
     }
 
-    private func filterCount(_ filter: QuickFilter, now: Date) -> Int {
-        store.scopedNodes.filter { matchesQuickFilter($0, filter: filter, now: now) }.count
+    /// 一次线性遍历同时统计全部快捷筛选计数，避免 5 次全表扫描。
+    private func quickFilterCounts(now: Date) -> [QuickFilter: Int] {
+        let nodes = store.scopedNodes
+        var overdue = 0
+        var statutory = 0
+        var waiting = 0
+        var blocked = 0
+        for node in nodes {
+            if node.isOverdue(relativeTo: now) { overdue += 1 }
+            if node.deadlineKind == .statutory && !node.status.isTerminal { statutory += 1 }
+            if node.status == .waiting { waiting += 1 }
+            if node.status == .blocked { blocked += 1 }
+        }
+        return [
+            .all: nodes.count,
+            .overdue: overdue,
+            .statutory: statutory,
+            .waiting: waiting,
+            .blocked: blocked
+        ]
     }
 
     private func filteredNodes(in project: Project, now: Date) -> [Node] {

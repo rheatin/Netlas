@@ -57,7 +57,7 @@ struct RelationGraphView: View {
     @State private var pinchAnchorContent: CGPoint?
     @State private var zoomAnchor: CGPoint?
     @State private var zoomAnchorViewport: UnitPoint = .center
-    @State private var scrollOffset: CGPoint = .zero
+    @State private var scrollOffsetBox = ScrollOffsetBox()
     @State private var highlightedItemID: UUID?
     @State private var lastViewportWidth: CGFloat = 0
     /// 图谱子集与布局缓存：hover / 缩放 / 开合 Inspector 不再重跑 BFS 或布局。
@@ -753,6 +753,7 @@ struct RelationGraphView: View {
                         onSwitchCase: { switchToCase(placed.item) },
                         onOpenPerson: { store.openPerson(placed.item.id) }
                     )
+                    .equatable()
                     .position(x: placed.rect.midX, y: placed.rect.midY)
                 }
 
@@ -788,7 +789,7 @@ struct RelationGraphView: View {
         .onScrollGeometryChange(for: CGPoint.self) { geometry in
             CGPoint(x: max(0, geometry.visibleRect.minX), y: max(0, geometry.visibleRect.minY))
         } action: { _, newValue in
-            scrollOffset = newValue
+            scrollOffsetBox.value = newValue
         }
         .simultaneousGesture(
             magnifyGesture(
@@ -859,6 +860,7 @@ struct RelationGraphView: View {
         layout: RelationLayoutResult
     ) -> CGPoint {
         // 与 graphCanvas 的居中 offset 对齐：渲染位置 = pad + p * zoom − scrollOffset。
+        let scrollOffset = scrollOffsetBox.value
         let padX = RelationGraphEngine.centeringPad(viewport: viewport.width, scaledContent: layout.size.width * zoom)
         let padY = RelationGraphEngine.centeringPad(viewport: viewport.height, scaledContent: layout.size.height * zoom)
         let point = CGPoint(
@@ -1429,6 +1431,11 @@ struct RelationGraphView: View {
     }
 }
 
+/// 滚动偏移不参与 SwiftUI Observation：仅由缩放锚点数学按需读取，滚动时不触发整树重建。
+private final class ScrollOffsetBox {
+    var value: CGPoint = .zero
+}
+
 // MARK: - Relation Card
 
 private struct RelationCardView: View {
@@ -1472,13 +1479,7 @@ private struct RelationCardView: View {
         .frame(width: placed.rect.width, height: placed.rect.height, alignment: .topLeading)
         .background(cardSurface)
         .overlay(cardBorder)
-        .shadow(
-            color: isCenter
-                ? accent.opacity(0.28)
-                : Color.black.opacity(colorScheme == .dark ? 0.34 : 0.10),
-            radius: isCenter ? 16 : 8,
-            y: isCenter ? 4 : 3
-        )
+        .modifier(CenterCardShadow(accent: accent, isCenter: isCenter))
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture(count: 2) {
             if isPersonMode && item.isPerson {
@@ -1951,5 +1952,33 @@ private struct RelationCardView: View {
                 )
             }
         }
+    }
+}
+
+/// 仅中心卡片保留柔和投影；其余卡片用描边区分，避免滚动时逐卡 offscreen blur。
+private struct CenterCardShadow: ViewModifier {
+    let accent: Color
+    let isCenter: Bool
+
+    func body(content: Content) -> some View {
+        if isCenter {
+            content.shadow(color: accent.opacity(0.24), radius: 12, y: 3)
+        } else {
+            content
+        }
+    }
+}
+
+extension RelationCardView: Equatable {
+    static func == (lhs: RelationCardView, rhs: RelationCardView) -> Bool {
+        lhs.placed.item == rhs.placed.item
+            && lhs.placed.rect == rhs.placed.rect
+            && lhs.isCaseMode == rhs.isCaseMode
+            && lhs.isPersonMode == rhs.isPersonMode
+            && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.lod == rhs.lod
+            && lhs.projectNoun == rhs.projectNoun
+            && lhs.primaryLinkKind == rhs.primaryLinkKind
+            && lhs.colorScheme == rhs.colorScheme
     }
 }

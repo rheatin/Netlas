@@ -1105,6 +1105,17 @@ final class AppStore {
         return ExportService.exportCaseLedgerXLSX(xlsx)
     }
 
+    nonisolated static let builtInDemoProjectNames = AppData.builtInDemoProjectNames
+
+    var hasBuiltInDemoProjects: Bool {
+        data.projects.contains { Self.builtInDemoProjectNames.contains($0.name) }
+    }
+
+    /// 纯函数：移除内置示范案件及其专属节点、连线、提醒、人员与人员关系。
+    nonisolated static func dataByRemovingBuiltInDemoProjects(_ data: AppData) -> AppData {
+        AppData.dataByRemovingBuiltInDemoProjects(data)
+    }
+
     @discardableResult
     func applyCaseLedgerImport(_ plan: CaseLedgerImportPlan) -> CaseLedgerImportResult {
         let zero = CaseLedgerImportResult(
@@ -1118,16 +1129,31 @@ final class AppStore {
         flushPendingSave()
         let calendar = Calendar.current
         var next = data
+        var didMutate = false
+        if plan.options.replaceDemoData {
+            let cleaned = Self.dataByRemovingBuiltInDemoProjects(next)
+            if cleaned.projects.count != next.projects.count
+                || cleaned.nodes.count != next.nodes.count
+                || cleaned.persons.count != next.persons.count {
+                next = cleaned
+                didMutate = true
+            }
+        }
         let wasEmpty = next.projects.isEmpty
         if wasEmpty {
             next.workspaceTemplate = .legal
+            didMutate = true
         }
 
         var createdProjects = 0
         var updatedProjects = 0
         var createdNodes = 0
         var createdPersons = 0
-        var didMutate = false
+
+        let existingNameCounts = Dictionary(
+            grouping: next.projects,
+            by: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        ).mapValues(\.count)
 
         var personIDs: [String: UUID] = [:]
         for person in next.persons {
@@ -1280,7 +1306,8 @@ final class AppStore {
                 if !projectReferences.isEmpty {
                     project.parties = projectReferences
                 }
-                if project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let currentName = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if currentName.isEmpty || (existingNameCounts[currentName] ?? 0) > 1 {
                     project.name = row.caseName
                 }
                 project.applyLedgerFieldValues(values)

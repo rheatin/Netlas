@@ -52,7 +52,6 @@ open Netlas.app --args -useSeed YES -initialView relation -selectNode "一审开
 
 - `-useSeed`：载入内置律师示例数据，内存态只读，不覆盖 `data.json`。
 - `-stressTest200`：载入 200 节点压力测试数据集，同样不写盘。
-- `-perfProbe`：启用 `PerfProbe` 帧率探针。
 - `-initialView inbox|network|gantt|list|relation|persons`：指定首屏视图。
 - `-windowSize 1360x840`、`-appearance light|dark`、`-selectNode <标题子串>`：截图与视觉验证辅助参数。
 
@@ -64,7 +63,8 @@ swift build -Xswiftc -warnings-as-errors
 
 # 模型 / Store / 迁移 / 拖拽批处理 / 台账与性能自检（含 Section 37）
 swiftc Sources/Netlas/Models/*.swift Sources/Netlas/Store/*.swift \
-  Sources/Netlas/Layout/RelationGraphEngine.swift Tests/StoreCheck/main.swift \
+  Sources/Netlas/Layout/NetworkLayout.swift Sources/Netlas/Layout/RelationGraphEngine.swift \
+  Tests/StoreCheck/main.swift \
   -o /tmp/netlas-storecheck && /tmp/netlas-storecheck && rm -f /tmp/netlas-storecheck
 
 # 关系图布局与遍历性能基准
@@ -81,7 +81,6 @@ Sources/Netlas/
 ├── Components/                     # 复用控件
 │   ├── CalendarDatePicker.swift
 │   ├── CanvasZoomBar.swift
-│   ├── GeometryKeys.swift
 │   ├── InlineColorPicker.swift
 │   ├── LegendView.swift
 │   ├── NodeCardView.swift
@@ -92,9 +91,9 @@ Sources/Netlas/
 │   ├── NetworkLayout.swift
 │   ├── RelationGraphEngine.swift
 │   └── RelationGraphLayouts.swift
-├── Models/                         # Foundation-only 值类型
+├── Models/                         # 核心值类型与模型
 │   ├── AppData.swift
-│   ├── AppViewCases.swift
+│   ├── AppView.swift
 │   ├── CalendarMonthGrid.swift
 │   ├── CalendarSyncMapping.swift
 │   ├── ColorPicking.swift
@@ -105,11 +104,9 @@ Sources/Netlas/
 │   ├── Node.swift
 │   ├── NodeDetails.swift
 │   ├── NodeKind.swift
-│   ├── NodeKind+Style.swift
 │   ├── NodeLink.swift
 │   ├── NodeListExport.swift
 │   ├── NodeStatus.swift
-│   ├── NodeStatus+Style.swift
 │   ├── Person.swift
 │   ├── Project.swift
 │   ├── SafeDecoding.swift
@@ -119,16 +116,13 @@ Sources/Netlas/
 ├── Store/                          # 持久化、同步、备份与更新
 │   ├── AppStore.swift
 │   ├── CalendarSyncService.swift
-│   ├── DataStore.swift
 │   ├── DocumentStoreService.swift
 │   ├── ExportService.swift
 │   ├── JSONFileStore.swift
-│   ├── PerfProbe.swift
 │   ├── ReminderScheduler.swift
 │   └── UpdateService.swift
 └── Views/                          # 六个工作台视图与编辑器
     ├── AlarmOverlayBanner.swift
-    ├── AppView.swift
     ├── ContentView.swift
     ├── DeadlineInboxView.swift
     ├── DocumentLinkEditorSheet.swift

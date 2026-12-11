@@ -55,7 +55,7 @@ struct DeadlineInboxView: View {
     }
 
     private var populatedBody: some View {
-        let now = minuteQuantizedNow()
+        let now = Date.minuteQuantizedNow
         let focusedProject = store.focusedProjectID.flatMap { store.project(with: $0) }
         let focusedGroup = store.activeCaseGroup
         let focusedID = focusedProject?.id
@@ -97,13 +97,11 @@ struct DeadlineInboxView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         headerSection(now: now, activeCaseCount: activeCaseCount, urgentCount: urgentCount)
 
-                        if let focusedProject {
-                            focusCaseBanner(focusedProject)
-                        } else if let focusedGroup {
-                            groupScopeBanner(focusedGroup, activeCaseCount: activeCaseCount)
-                        } else if store.caseFilter.isActive {
-                            sidebarFilterBanner(activeCaseCount: activeCaseCount)
-                        }
+                        ScopeStatusCapsule(
+                            store: store,
+                            scopedProjectCount: activeCaseCount,
+                            style: .banner
+                        )
                     }
 
                     kpiStrip(
@@ -211,10 +209,6 @@ struct DeadlineInboxView: View {
             }
         }
         .navigationTitle("提醒总览")
-    }
-
-    private func minuteQuantizedNow() -> Date {
-        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
     }
 
     private func inboxSnapshotKey(focusedID: UUID?, now: Date) -> Int {
@@ -332,116 +326,6 @@ struct DeadlineInboxView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
-        }
-    }
-
-    private func focusCaseBanner(_ project: Project) -> some View {
-        let group = store.activeCaseGroup
-        return HStack(spacing: 10) {
-            Circle()
-                .fill(project.displayColor)
-                .frame(width: 8, height: 8)
-
-            Text(group == nil
-                ? "正在聚焦「\(project.name)」"
-                : "案件集「\(group?.name ?? "")」· 正在查看「\(project.name)」")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            if let caseNumber = nonEmpty(project.caseNumber) {
-                Text(caseNumber)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                withAnimation(.snappy(duration: 0.2)) {
-                    store.focusedProjectID = nil
-                }
-            } label: {
-                Text(group == nil
-                    ? "查看全部\(store.vocabulary.projectNoun)"
-                    : "返回案件集")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(project.displayColor.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(project.displayColor.opacity(0.28), lineWidth: 1)
-        }
-    }
-
-    private func sidebarFilterBanner(activeCaseCount: Int) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-
-            Text(
-                "侧栏筛选中：\(store.caseFilter.summaryText)"
-                    + " · 共 \(activeCaseCount) 件\(store.vocabulary.projectNoun)"
-            )
-            .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-
-            Spacer(minLength: 8)
-
-            Button {
-                store.resetCaseFilter()
-            } label: {
-                Text("清除筛选")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
-        }
-    }
-
-    private func groupScopeBanner(_ group: SavedCaseGroup, activeCaseCount: Int) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-
-            Text("案件集「\(group.name)」 · 共 \(activeCaseCount) 件\(store.vocabulary.projectNoun)")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 8)
-
-            Button {
-                store.clearCaseFocus()
-            } label: {
-                Text("退出案件集")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.accentColor.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
         }
     }
 
@@ -613,14 +497,8 @@ struct DeadlineInboxView: View {
     // MARK: - Section 1: 跨案联动提醒
 
     private func alertsSection(_ alerts: [TriggeredAlert]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("跨案联动提醒", count: alerts.count, systemImage: "arrow.triangle.2.circlepath", tint: .indigo)
-
-            LazyVStack(spacing: 10) {
-                ForEach(alerts) { alert in
-                    alertCard(alert)
-                }
-            }
+        inboxSection("跨案联动提醒", count: alerts.count, systemImage: "arrow.triangle.2.circlepath", tint: .indigo) {
+            ForEach(alerts) { alertCard($0) }
         }
     }
 
@@ -631,103 +509,63 @@ struct DeadlineInboxView: View {
         let targetProject = targetNode.flatMap { store.project(with: $0.projectID) }
         let isSelected = store.selectedNodeID == alert.targetNodeID
 
-        return HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                // 来源 -> 目标面包屑
-                HStack(spacing: 6) {
-                    if let sourceProject {
-                        caseBadge(sourceProject)
-                    }
-                    if let sourceNode {
-                        Text(sourceNode.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        return stripedCard(stripe: .indigo, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: isSelected ? .accentColor : subtleBorderColor, borderWidth: isSelected ? 2 : 1) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let sourceProject { caseBadge(sourceProject) }
+                        if let sourceNode {
+                            Text(sourceNode.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.indigo)
+                        if let targetProject { caseBadge(targetProject) }
+                        if let targetNode {
+                            Text(targetNode.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
                     }
 
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.indigo)
+                    Text(alert.message)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                    if let targetProject {
-                        caseBadge(targetProject)
-                    }
-                    if let targetNode {
-                        Text(targetNode.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
+                    Text("触发于 \(DateFormats.shortWithTime.string(from: alert.createdAt))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
-                Text(alert.message)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
 
-                Text("触发于 \(DateFormats.shortWithTime.string(from: alert.createdAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("前往处理") { store.selectedNodeID = alert.targetNodeID }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.indigo)
+                        .controlSize(.small)
+
+                    Button("已读") { store.resolveAlert(alert.id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
-
-            Spacer(minLength: 12)
-
-            HStack(spacing: 8) {
-                Button("前往处理") {
-                    store.selectedNodeID = alert.targetNodeID
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.indigo)
-                .controlSize(.small)
-
-                Button("已读") {
-                    store.resolveAlert(alert.id)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardSurfaceColor)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.indigo)
-                .frame(width: 4)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    isSelected ? Color.accentColor : subtleBorderColor,
-                    lineWidth: isSelected ? 2 : 1
-                )
         }
         .contextMenu {
-            Button("在关系图谱中查看") {
-                store.focusInRelationGraph(.node(alert.targetNodeID))
-            }
+            Button("在关系图谱中查看") { store.focusInRelationGraph(.node(alert.targetNodeID)) }
         }
     }
 
     // MARK: - Section 1.5: 自动排期撞车预警
 
     private func conflictsSection(_ conflicts: [ScheduleConflict]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader(
-                "自动排期撞车预警",
-                count: conflicts.count,
-                systemImage: "calendar.badge.exclamationmark",
-                tint: .red
-            )
-
-            LazyVStack(spacing: 10) {
-                ForEach(conflicts) { conflict in
-                    conflictCard(conflict)
-                }
-            }
+        inboxSection("自动排期撞车预警", count: conflicts.count, systemImage: "calendar.badge.exclamationmark", tint: .red) {
+            ForEach(conflicts) { conflictCard($0) }
         }
     }
 
@@ -742,75 +580,60 @@ struct DeadlineInboxView: View {
             ? DateFormats.shortWithTime.string(from: conflict.conflictDate)
             : DateFormats.short.string(from: conflict.conflictDate)
 
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
+        return stripedCard(stripe: tint, borderColor: tint.opacity(0.28)) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tint)
 
-                Text(conflict.severity.label)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(tint.opacity(0.14), in: Capsule())
+                    Text(conflict.severity.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.14), in: Capsule())
 
-                Text(dateText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Text(dateText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                if conflict.hasExistingConflictLink {
-                    Button("关系图谱") {
-                        store.focusInRelationGraph(.node(conflict.nodeAID))
+                    if conflict.hasExistingConflictLink {
+                        Button("关系图谱") { store.focusInRelationGraph(.node(conflict.nodeAID)) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    } else {
+                        Button("标记冲突连线") {
+                            _ = store.addLink(
+                                sourceID: conflict.nodeAID,
+                                targetID: conflict.nodeBID,
+                                kind: .conflict,
+                                note: conflict.reason,
+                                notifyOnSourceDone: false
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(tint)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Button("标记冲突连线") {
-                        _ = store.addLink(
-                            sourceID: conflict.nodeAID,
-                            targetID: conflict.nodeBID,
-                            kind: .conflict,
-                            note: conflict.reason,
-                            notifyOnSourceDone: false
-                        )
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(tint)
-                    .controlSize(.small)
+                }
+
+                Text(conflict.reason)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    conflictNodePill(nodeA, project: projectA)
+                    Image(systemName: "arrow.left.and.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    conflictNodePill(nodeB, project: projectB)
+                    Spacer(minLength: 0)
                 }
             }
-
-            Text(conflict.reason)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                conflictNodePill(nodeA, project: projectA)
-                Image(systemName: "arrow.left.and.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                conflictNodePill(nodeB, project: projectB)
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardSurfaceColor)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(tint)
-                .frame(width: 4)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         }
     }
 
@@ -856,90 +679,62 @@ struct DeadlineInboxView: View {
     // MARK: - Section 1.6: 利害冲突预警
 
     private func interestConflictsSection(_ conflicts: [InterestConflict]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader(
-                "利害冲突预警",
-                count: conflicts.count,
-                systemImage: "exclamationmark.shield.fill",
-                tint: .red
-            )
-
-            LazyVStack(spacing: 10) {
-                ForEach(conflicts) { conflict in
-                    interestConflictCard(conflict)
-                }
-            }
+        inboxSection("利害冲突预警", count: conflicts.count, systemImage: "exclamationmark.shield.fill", tint: .red) {
+            ForEach(conflicts) { interestConflictCard($0) }
         }
     }
 
     private func interestConflictCard(_ conflict: InterestConflict) -> some View {
         let tint: Color = conflict.kind == .direct ? .red : .orange
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
+        return stripedCard(stripe: tint, borderColor: tint.opacity(0.30)) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tint)
 
-                Text(conflict.kind.label)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(tint.opacity(0.14), in: Capsule())
+                    Text(conflict.kind.label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.14), in: Capsule())
 
-                if conflict.involvesArchivedProject {
-                    Text("含归档案")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    if conflict.involvesArchivedProject {
+                        Text("含归档案")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.secondary.opacity(0.11), in: Capsule())
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button("查看人员") { store.openPerson(conflict.ourPersonID) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                    Button("关系图谱") { store.focusPersonInRelationGraph(conflict.ourPersonID) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(tint)
+                        .controlSize(.small)
+                }
+
+                Text(conflict.summary)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    interestConflictProjectPill(conflict.ourProjectID)
+                    Image(systemName: "arrow.left.and.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.secondary.opacity(0.11), in: Capsule())
+                    interestConflictProjectPill(conflict.opposingProjectID)
+                    Spacer(minLength: 0)
                 }
-
-                Spacer(minLength: 8)
-
-                Button("查看人员") {
-                    store.openPerson(conflict.ourPersonID)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button("关系图谱") {
-                    store.focusPersonInRelationGraph(conflict.ourPersonID)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(tint)
-                .controlSize(.small)
             }
-
-            Text(conflict.summary)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                interestConflictProjectPill(conflict.ourProjectID)
-                Image(systemName: "arrow.left.and.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                interestConflictProjectPill(conflict.opposingProjectID)
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardSurfaceColor)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(tint)
-                .frame(width: 4)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(0.30), lineWidth: 1)
         }
     }
 
@@ -982,14 +777,8 @@ struct DeadlineInboxView: View {
     // MARK: - Section 2: 已逾期事项
 
     private func overdueSection(_ nodes: [Node], now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("已逾期事项", count: nodes.count, systemImage: "exclamationmark.octagon.fill", tint: .red)
-
-            LazyVStack(spacing: 10) {
-                ForEach(nodes) { node in
-                    overdueCard(node, now: now)
-                }
-            }
+        inboxSection("已逾期事项", count: nodes.count, systemImage: "exclamationmark.octagon.fill", tint: .red) {
+            ForEach(nodes) { overdueCard($0, now: now) }
         }
     }
 
@@ -998,81 +787,42 @@ struct DeadlineInboxView: View {
         let progress = node.checklistProgress
         let isSelected = store.selectedNodeID == node.id
 
-        return HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    if let project {
-                        caseBadge(project)
+        return stripedCard(stripe: .red, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: isSelected ? .accentColor : subtleBorderColor, borderWidth: isSelected ? 2 : 1) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        if let project { caseBadge(project) }
+                        if node.deadlineKind == .statutory { statutoryPill }
+                        if progress.total > 0 { checklistPill(done: progress.done, total: progress.total) }
                     }
-                    if node.deadlineKind == .statutory {
-                        statutoryPill
-                    }
-                    if progress.total > 0 {
-                        checklistPill(done: progress.done, total: progress.total)
-                    }
-                }
-
-                Text(node.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                if let summary = node.scopeSummary, !summary.isEmpty {
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(node.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
+                    if let summary = node.scopeSummary, !summary.isEmpty {
+                        Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Text(DateFormats.nodeRange(node)).font(.caption).foregroundStyle(.secondary)
                 }
-
-                Text(DateFormats.nodeRange(node))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 12)
-
-            HStack(spacing: 10) {
-                Text(node.deadlineCountdownLabel(relativeTo: now))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.red.opacity(0.12), in: Capsule())
-
-                Button("标记完成") {
-                    store.setStatus(node.id, .done)
+                Spacer(minLength: 12)
+                HStack(spacing: 10) {
+                    Text(node.deadlineCountdownLabel(relativeTo: now))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.red.opacity(0.12), in: Capsule())
+                    Button("标记完成") { store.setStatus(node.id, .done) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
-        }
-        .padding(.leading, 18)
-        .padding(.trailing, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardSurfaceColor)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.red)
-                .frame(width: 4)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    isSelected ? Color.accentColor : subtleBorderColor,
-                    lineWidth: isSelected ? 2 : 1
-                )
         }
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contextMenu {
-            Button("在关系图谱中查看") {
-                store.focusInRelationGraph(.node(node.id))
-            }
+            Button("在关系图谱中查看") { store.focusInRelationGraph(.node(node.id)) }
         }
-        .onTapGesture {
-            store.selectedNodeID = node.id
-        }
+        .onTapGesture { store.selectedNodeID = node.id }
     }
 
     // MARK: - Section 3: 今日与近 7 日提醒
@@ -1081,18 +831,15 @@ struct DeadlineInboxView: View {
         _ items: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)],
         now: Date
     ) -> some View {
-        let startOfToday = Calendar.current.startOfDay(for: now)
-        let hasPastDue = items.contains { $0.triggerDate < startOfToday }
-        let title = hasPastDue ? "已到期与近 7 日提醒" : "今日与近 7 日提醒"
-
-        return VStack(alignment: .leading, spacing: 10) {
-            sectionHeader(title, count: items.count, systemImage: "bell.badge.fill", tint: .orange)
-
-            LazyVStack(spacing: 8) {
-                ForEach(items, id: \.rule.id) { item in
-                    reminderCard(item, now: now)
-                }
-            }
+        let hasPastDue = items.contains { $0.triggerDate < Calendar.current.startOfDay(for: now) }
+        return inboxSection(
+            hasPastDue ? "已到期与近 7 日提醒" : "今日与近 7 日提醒",
+            count: items.count,
+            systemImage: "bell.badge.fill",
+            tint: .orange,
+            itemSpacing: 8
+        ) {
+            ForEach(items, id: \.rule.id) { reminderCard($0, now: now) }
         }
     }
 
@@ -1107,20 +854,15 @@ struct DeadlineInboxView: View {
         let isSelected = store.selectedNodeID == item.node.id
         let morningHour = store.reminderScheduler.dailyBriefingHour
         let morningMinute = store.reminderScheduler.dailyBriefingMinute
-        let escalation = item.rule.escalationState(
+        let resolved = item.rule.resolvedUrgency(
             for: item.node,
             siblingRules: item.node.reminders,
             now: now,
             morningHour: morningHour,
             morningMinute: morningMinute
         )
-        let isAlarm = item.rule.effectiveUrgency(
-            for: item.node,
-            siblingRules: item.node.reminders,
-            now: now,
-            morningHour: morningHour,
-            morningMinute: morningMinute
-        ) == .alarm
+        let escalation = resolved.state
+        let isAlarm = resolved.urgency == .alarm
 
         return HStack(spacing: 12) {
             ZStack {
@@ -1203,23 +945,12 @@ struct DeadlineInboxView: View {
 
             Spacer(minLength: 10)
 
-            Menu {
-                ForEach(SnoozeOption.allCases) { option in
-                    Button(option.label) {
-                        store.snoozeReminder(
-                            nodeID: item.node.id,
-                            ruleID: item.rule.id,
-                            option: option
-                        )
-                    }
-                }
-            } label: {
-                Label("推迟", systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 11.5))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .controlSize(.small)
+            SnoozeReminderMenu(
+                store: store,
+                nodeID: item.node.id,
+                ruleID: item.rule.id,
+                labelFont: .system(size: 11.5)
+            )
 
             Button("完成提醒") {
                 store.dismissReminder(nodeID: item.node.id, ruleID: item.rule.id)
@@ -1258,24 +989,8 @@ struct DeadlineInboxView: View {
         nodes: [Node],
         now: Date
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader(title, count: nodes.count, systemImage: systemImage, tint: tint)
-
-            VStack(spacing: 0) {
-                ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
-                    deadlineRow(node, now: now)
-                    if index < nodes.count - 1 {
-                        Divider()
-                            .padding(.leading, 40)
-                    }
-                }
-            }
-            .background(cardSurfaceColor)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(subtleBorderColor, lineWidth: 1)
-            }
+        inboxGroupedSection(title, systemImage: systemImage, tint: tint, nodes: nodes) {
+            deadlineRow($0, now: now)
         }
     }
 
@@ -1358,31 +1073,15 @@ struct DeadlineInboxView: View {
     // MARK: - Section 6: 等待外部反馈
 
     private func waitingSection(_ nodes: [Node], now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("等待外部反馈", count: nodes.count, systemImage: "hourglass", tint: .blue)
-
-            VStack(spacing: 0) {
-                ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
-                    waitingRow(node, now: now)
-                    if index < nodes.count - 1 {
-                        Divider()
-                            .padding(.leading, 40)
-                    }
-                }
-            }
-            .background(cardSurfaceColor)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(subtleBorderColor, lineWidth: 1)
-            }
+        inboxGroupedSection("等待外部反馈", systemImage: "hourglass", tint: .blue, nodes: nodes) {
+            waitingRow($0, now: now)
         }
     }
 
     private func waitingRow(_ node: Node, now: Date) -> some View {
         let project = store.project(with: node.projectID)
         let isSelected = store.selectedNodeID == node.id
-        let previewText = nonEmpty(node.scopeSummary) ?? nonEmpty(node.notes)
+        let previewText = node.scopeSummary.trimmedNonEmpty ?? node.notes.trimmedNonEmpty
         let isOverdue = node.isOverdue(relativeTo: now)
 
         return HStack(spacing: 12) {
@@ -1431,6 +1130,67 @@ struct DeadlineInboxView: View {
     }
 
     // MARK: - Shared UI Helpers
+
+    private func inboxSection<Content: View>(
+        _ title: String,
+        count: Int,
+        systemImage: String,
+        tint: Color,
+        itemSpacing: CGFloat = 10,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title, count: count, systemImage: systemImage, tint: tint)
+            LazyVStack(spacing: itemSpacing) { content() }
+        }
+    }
+
+    private func inboxGroupedSection<Row: View>(
+        _ title: String,
+        systemImage: String,
+        tint: Color,
+        nodes: [Node],
+        @ViewBuilder row: @escaping (Node) -> Row
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title, count: nodes.count, systemImage: systemImage, tint: tint)
+            VStack(spacing: 0) {
+                ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+                    row(node)
+                    if index < nodes.count - 1 { Divider().padding(.leading, 40) }
+                }
+            }
+            .background(cardSurfaceColor)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(subtleBorderColor, lineWidth: 1)
+            }
+        }
+    }
+
+    private func stripedCard<Content: View>(
+        stripe: Color,
+        leadingPadding: CGFloat = 16,
+        trailingPadding: CGFloat = 14,
+        verticalPadding: CGFloat = 12,
+        borderColor: Color,
+        borderWidth: CGFloat = 1,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(.leading, leadingPadding)
+            .padding(.trailing, trailingPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardSurfaceColor)
+            .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 4) }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
+            }
+    }
 
     private var cardSurfaceColor: AnyShapeStyle {
         colorScheme == .light
@@ -1514,12 +1274,5 @@ struct DeadlineInboxView: View {
         default:
             return filter.title
         }
-    }
-
-    private func nonEmpty(_ text: String?) -> String? {
-        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
     }
 }

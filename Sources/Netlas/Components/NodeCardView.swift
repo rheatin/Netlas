@@ -315,18 +315,7 @@ struct NodeCardView: View {
     // MARK: - 悬停提示
 
     private var tooltipText: String {
-        var lines: [String] = [node.title]
-        let deadlineSuffix = " · \(vocabulary.deadlineLabel(for: node.deadlineKind))"
-        lines.append("\(DateFormats.nodeRange(node))\(deadlineSuffix)")
-        var statusLine = "\(node.status.label) · \(node.kind.label)"
-        if !node.status.isTerminal {
-            statusLine += " · \(node.deadlineCountdownLabel(relativeTo: now))"
-        }
-        lines.append(statusLine)
-        if let scope = node.scopeSummary, !scope.isEmpty {
-            lines.append(scope)
-        }
-        return lines.joined(separator: "\n")
+        node.tooltipText(now: now, vocabulary: vocabulary)
     }
 }
 

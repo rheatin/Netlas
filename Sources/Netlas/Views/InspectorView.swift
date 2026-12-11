@@ -405,6 +405,45 @@ private struct InspectorProgressBadge: View {
     }
 }
 
+private struct InspectorPickerRow: View {
+    var systemImage: String? = nil
+    let label: String
+    let isSelected: Bool
+    var tint: Color = .primary
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 16)
+                }
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 12)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.10) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct InspectorBasicInfoCard: View {
     let store: AppStore
     let node: Node
@@ -520,12 +559,7 @@ private struct InspectorBasicInfoCard: View {
     private var kindPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(NodeKind.allCases) { kind in
-                pickerRow(
-                    systemImage: kind.systemImage,
-                    label: kind.label,
-                    isSelected: node.kind == kind,
-                    tint: .primary
-                ) {
+                InspectorPickerRow(systemImage: kind.systemImage, label: kind.label, isSelected: node.kind == kind) {
                     inspectorUpdateNode(store, nodeID: nodeID) { $0.kind = kind }
                     showKindPopover = false
                 }
@@ -538,12 +572,7 @@ private struct InspectorBasicInfoCard: View {
     private var statusPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(NodeStatus.allCases) { status in
-                pickerRow(
-                    systemImage: status.systemImage,
-                    label: status.label,
-                    isSelected: node.status == status,
-                    tint: status.color
-                ) {
+                InspectorPickerRow(systemImage: status.systemImage, label: status.label, isSelected: node.status == status, tint: status.color) {
                     inspectorUpdateNode(store, nodeID: nodeID) { $0.status = status }
                     showStatusPopover = false
                 }
@@ -551,40 +580,6 @@ private struct InspectorBasicInfoCard: View {
         }
         .padding(6)
         .frame(width: 180)
-    }
-
-    private func pickerRow(
-        systemImage: String,
-        label: String,
-        isSelected: Bool,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 16)
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 12)
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.10) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private func commitTitle() {
@@ -779,21 +774,11 @@ private struct InspectorDateRow: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                Picker("时", selection: hourBinding) {
-                    ForEach(0..<24, id: \.self) { hour in
-                        Text(String(format: "%02d时", hour)).tag(hour)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 74)
-
-                Picker("分", selection: minuteBinding) {
-                    ForEach(TimeSelection.minuteMenuOptions(currentMinute: currentMinute), id: \.self) { minute in
-                        Text(String(format: "%02d分", minute)).tag(minute)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 74)
+                HourMinutePicker(
+                    hour: hourBinding,
+                    minute: minuteBinding,
+                    minuteOptions: TimeSelection.minuteMenuOptions(currentMinute: currentMinute)
+                )
             }
         }
         .onAppear { syncTimeText() }
@@ -1230,21 +1215,11 @@ private struct InspectorRemindersCard: View {
                 Text("提醒时间")
                     .foregroundStyle(.secondary)
                 Spacer()
-                Picker("时", selection: $newReminderHour) {
-                    ForEach(0..<24, id: \.self) { hour in
-                        Text(String(format: "%02d时", hour)).tag(hour)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 74)
-
-                Picker("分", selection: $newReminderMinute) {
-                    ForEach(TimeSelection.minuteMenuOptions(currentMinute: newReminderMinute), id: \.self) { minute in
-                        Text(String(format: "%02d分", minute)).tag(minute)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 74)
+                HourMinutePicker(
+                    hour: $newReminderHour,
+                    minute: $newReminderMinute,
+                    minuteOptions: TimeSelection.minuteMenuOptions(currentMinute: newReminderMinute)
+                )
             }
         case .minutesBefore:
             HStack(spacing: 6) {
@@ -1290,20 +1265,15 @@ private struct InspectorReminderRow: View {
         let now = Date()
         let morningHour = store.reminderScheduler.dailyBriefingHour
         let morningMinute = store.reminderScheduler.dailyBriefingMinute
-        let escalation = rule.escalationState(
+        let resolved = rule.resolvedUrgency(
             for: node,
             siblingRules: node.reminders,
             now: now,
             morningHour: morningHour,
             morningMinute: morningMinute
         )
-        let isAlarm = rule.effectiveUrgency(
-            for: node,
-            siblingRules: node.reminders,
-            now: now,
-            morningHour: morningHour,
-            morningMinute: morningMinute
-        ) == .alarm
+        let escalation = resolved.state
+        let isAlarm = resolved.urgency == .alarm
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1687,25 +1657,9 @@ private struct InspectorDocumentsCard: View {
     }
 
     private func handleDocumentDrop(_ providers: [NSItemProvider]) -> Bool {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let directURL = item as? URL {
-                    url = directURL
-                } else if let nsURL = item as? NSURL {
-                    url = nsURL as URL
-                } else {
-                    url = nil
-                }
-                guard let url else { return }
-                DispatchQueue.main.async {
-                    store.addAttachments(to: nodeID, urls: [url])
-                }
-            }
+        loadDroppedFileURLs(providers) { url in
+            store.addAttachments(to: nodeID, urls: [url])
         }
-        return true
     }
 }
 
@@ -1766,9 +1720,9 @@ private struct InspectorOrganizationCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(store.data.projects) { project in
-                    pickerButton(
+                    InspectorPickerRow(
                         label: project.isArchived ? "\(project.name)（已归档）" : project.name,
-                        selected: node.projectID == project.id
+                        isSelected: node.projectID == project.id
                     ) {
                         setProject(project.id)
                         showProjectPicker = false
@@ -1784,15 +1738,13 @@ private struct InspectorOrganizationCard: View {
         let candidates = sameCaseParentCandidates(store: store, for: node)
         return ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                pickerButton(label: "无（顶层节点）", selected: node.parentID == nil) {
+                InspectorPickerRow(label: "无（顶层节点）", isSelected: node.parentID == nil) {
                     setParent(nil)
                     showParentPicker = false
                 }
-                if !candidates.isEmpty {
-                    Divider()
-                }
+                if !candidates.isEmpty { Divider() }
                 ForEach(candidates) { candidate in
-                    pickerButton(label: candidate.title, selected: node.parentID == candidate.id) {
+                    InspectorPickerRow(label: candidate.title, isSelected: node.parentID == candidate.id) {
                         setParent(candidate.id)
                         showParentPicker = false
                     }
@@ -1801,34 +1753,6 @@ private struct InspectorOrganizationCard: View {
             .padding(6)
         }
         .frame(width: 250, height: min(340, CGFloat(candidates.count + 1) * 34 + 18))
-    }
-
-    private func pickerButton(
-        label: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 12)
-                if selected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                selected ? Color.accentColor.opacity(0.10) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private func setProject(_ projectID: UUID) {
@@ -2055,12 +1979,17 @@ private func inspectorUpdateNode(
 
 @MainActor
 private func sameCaseParentCandidates(store: AppStore, for node: Node) -> [Node] {
-    // 排除自身及其后代，避免形成父子循环。
+    // 排除自身及其后代（含经由 .dependency 向下可达的节点），避免形成父子/依赖混合循环。
     var excluded: Set<UUID> = [node.id]
     var stack = [node.id]
     while let current = stack.popLast() {
         for child in store.children(of: current) where excluded.insert(child.id).inserted {
             stack.append(child.id)
+        }
+        for link in store.links(from: current) where link.kind == .dependency {
+            if excluded.insert(link.targetNodeID).inserted {
+                stack.append(link.targetNodeID)
+            }
         }
     }
     return store.nodes(in: node.projectID).filter { !excluded.contains($0.id) }

@@ -1,30 +1,4 @@
 import SwiftUI
-import Observation
-
-@MainActor
-@Observable
-final class NetworkScrollModel {
-    var visibleRect: CGRect = .zero
-    var verticalBucket: Int = 0
-    var viewportHeightBucket: Int = 0
-
-    func update(to rect: CGRect) {
-        if abs(rect.minX - visibleRect.minX) > 0.5
-            || abs(rect.minY - visibleRect.minY) > 0.5
-            || abs(rect.width - visibleRect.width) > 0.5
-            || abs(rect.height - visibleRect.height) > 0.5 {
-            visibleRect = rect
-        }
-        let nextBucket = Int(floor(max(0, rect.minY) / 240))
-        let nextHeightBucket = Int(ceil(max(0, rect.height) / 240))
-        if nextBucket != verticalBucket {
-            verticalBucket = nextBucket
-        }
-        if nextHeightBucket != viewportHeightBucket {
-            viewportHeightBucket = nextHeightBucket
-        }
-    }
-}
 
 /// 网络图（PERT）：混合布局（拓扑分层定列 + 时间主轴，见 NetworkLayout v2）；
 /// 泳道按案件/项目分，支持 4 类语义连线（先决依赖 / 共用证据 / 排期冲突 / 关联参考）
@@ -33,7 +7,7 @@ final class NetworkScrollModel {
 /// 性能（2026-12-06 二轮优化保留）：
 /// - 布局结果按全字段哈希缓存（LayoutMemo），滚动/hover 不重算；
 /// - 全部静态背景与边线各自合并为单次 Canvas 绘制；
-/// - 滚动偏移存引用盒（OffsetBox），滚动不触发 body 求值；
+/// - 滚动偏移存无观察字段（rawOffset），滚动不触发 body 求值；
 /// - 节点卡用 `.regularMaterial` 而非逐卡 `.glassEffect`，滚动零采样。
 struct NetworkGraphView: View {
     let store: AppStore
@@ -41,42 +15,18 @@ struct NetworkGraphView: View {
 
     /// 每天像素数 = 时间刻度。默认 30，范围 12–75（即 0.4–2.5 倍）。
     @State private var pxPerDay: CGFloat = 30
-    private let minPxPerDay: CGFloat = 12
-    private let maxPxPerDay: CGFloat = 75
+    private let scaleRange: ClosedRange<CGFloat> = 12...75
     private let basePxPerDay: CGFloat = 30
 
     @State private var layoutMemo = LayoutMemo<NetworkLayout.Result>()
-    @State private var scrollModel = NetworkScrollModel()
-    /// 滚动偏移（引用盒，写入不触发重渲染）；手势锚点数学的读取源。
-    @State private var offsetBox = OffsetBox()
+    @State private var scrollModel = TimelineScrollModel()
     /// 待执行的锚点补偿（捏合/按钮缩放时设置，pxPerDay 变化后在 onChange 里用新布局执行）。
-    @State private var pendingAnchor: ZoomAnchor?
+    @State private var pendingAnchor: TimelineZoomAnchor?
     /// 捏合手势的起始快照（手势期间不许被中间状态污染）。
-    @State private var magnifyStart: MagnifyStart?
+    @State private var magnifyStart: TimelineMagnifyState?
     /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
     @State private var didInitialFit = false
     @State private var hoverDateModel = TimelineHoverDateModel()
-
-    private struct ZoomAnchor {
-        var viewportPoint: CGPoint
-        var contentX: CGFloat
-        var startPxPerDay: CGFloat
-    }
-
-    private struct MagnifyStart {
-        var pxPerDay: CGFloat
-        var anchor: ZoomAnchor
-    }
-
-    fileprivate struct ViewportCueMarker: Identifiable {
-        let nodeID: UUID
-        let minX: CGFloat
-        let maxX: CGFloat
-        let startDate: Date
-        let endDate: Date
-
-        var id: UUID { nodeID }
-    }
 
     var body: some View {
         if store.data.projects.isEmpty {
@@ -92,64 +42,19 @@ struct NetworkGraphView: View {
     }
 
     private var emptyState: some View {
-        let isFocused = store.focusedProjectID != nil
-        let focusedGroup = store.activeCaseGroup
-        let isGrouped = store.focusedProjectID == nil && focusedGroup != nil
-        let isFiltered = store.focusedProjectID == nil && !isGrouped && store.caseFilter.isActive
-        let focusedName = store.focusedProjectID.flatMap { store.project(with: $0)?.name }
-        return ContentUnavailableView {
-            Label(
-                isFocused
-                    ? "「\(focusedName ?? "当前案件")」还没有节点"
-                    : (isGrouped
-                        ? "案件集「\(focusedGroup?.name ?? "")」暂无可显示的节点"
-                        : (isFiltered
-                            ? "当前侧栏筛选下暂无可显示的节点"
-                            : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点"))),
-                systemImage: "point.3.connected.trianglepath.dotted"
-            )
-        } description: {
-            Text(
-                isFocused
-                    ? (focusedGroup == nil
-                        ? "可为该案件新建节点，或切回查看全部案件网络图。"
-                        : "可为该案件新建节点，或返回案件集查看组内网络图。")
-                    : (isGrouped
-                        ? "组内案件可能已归档或尚无节点，可退出案件集查看全部案件。"
-                        : (isFiltered
-                            ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
-                            : (store.data.nodes.isEmpty
-                                ? "新建一个节点，开始规划你的案件时间轴。"
-                                : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。")))
-            )
-        } actions: {
-            if isFocused {
-                Button(focusedGroup == nil ? "查看全部案件" : "返回案件集") {
-                    store.focusedProjectID = nil
-                }
-                    .buttonStyle(.bordered)
-            } else if isGrouped {
-                Button("退出案件集") { store.clearCaseFocus() }
-                    .buttonStyle(.bordered)
-            } else if isFiltered {
-                Button("清除侧栏筛选") { store.resetCaseFilter() }
-                    .buttonStyle(.bordered)
-            } else if !store.data.nodes.isEmpty && !store.showArchivedProjects {
-                Button("显示已归档案件") { store.showArchivedProjects = true }
-                    .buttonStyle(.bordered)
-            }
-            Button("新建节点") { _ = store.addNode() }
-                .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WarmCanvasBackground())
+        ScopedNodesEmptyState(
+            store: store,
+            systemImage: "point.3.connected.trianglepath.dotted",
+            viewNoun: "网络图",
+            unfocusLabel: "查看全部案件"
+        )
         .navigationTitle("网络图")
     }
 
     private func graphBody(scope: (projects: [Project], nodes: [Node])) -> some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
-                let now = minuteQuantizedNow()
+                let now = Date.minuteQuantizedNow
                 let scopedNodes = scope.nodes
                 let scopedProjects = scope.projects
                 let visibleIDs = Set(scopedNodes.map(\.id))
@@ -163,12 +68,10 @@ struct NetworkGraphView: View {
                 let childCounts = computeChildCounts(for: scopedNodes)
                 let layout = layoutMemo.resolve(
                     key: layoutKey(
-                        nodes: scopedNodes,
-                        projects: scopedProjects,
-                        links: visibleLinks,
-                        scale: pxPerDay,
-                        // 点击节点不再让布局失效：布局几何与选中态完全解耦，变暗在 Canvas 层处理。
-                        related: nil
+                        dataRevision: store.dataRevision,
+                        todayDayOrdinal: CalendarDayIndex.dayOrdinal(for: now),
+                        scopeHash: store.layoutScopeHash,
+                        scale: pxPerDay
                     )
                 ) {
                     NetworkLayout.compute(
@@ -181,7 +84,7 @@ struct NetworkGraphView: View {
                     )
                 }
                 let cueMarkers = layout.placed.map { placed in
-                    ViewportCueMarker(
+                    TimelineViewportMarker(
                         nodeID: placed.node.id,
                         minX: placed.rect.minX,
                         maxX: placed.rect.maxX,
@@ -199,7 +102,17 @@ struct NetworkGraphView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.selectedNodeID = nil }
                                 .onContinuousHover { phase in
-                                    handleTimelineHover(phase, layout: layout)
+                                    let timelineMaxX = (layout.dayTicks.last
+                                        ?? (layout.size.width - NetworkLayout.contentPadding)) + pxPerDay
+                                    hoverDateModel.handleHover(
+                                        phase,
+                                        minX: NetworkLayout.contentPadding,
+                                        maxX: timelineMaxX,
+                                        origin: layout.origin,
+                                        pxPerDay: pxPerDay,
+                                        leadingInset: NetworkLayout.contentPadding,
+                                        scrollOffset: scrollModel.rawOffset
+                                    )
                                 }
 
                             NetworkViewportCanvasLayer(
@@ -211,7 +124,12 @@ struct NetworkGraphView: View {
                                 related: related,
                                 now: now,
                                 edgeStyle: { edge, nodes, date in
-                                    edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
+                                    edge.semanticStrokeStyle(
+                                        variant: .network,
+                                        nodeByID: nodes,
+                                        now: date,
+                                        colorScheme: colorScheme
+                                    )
                                 },
                                 parentColor: { parentColor(for: $0) }
                             )
@@ -250,10 +168,7 @@ struct NetworkGraphView: View {
                                 related: related,
                                 selectedNodeID: store.selectedNodeID,
                                 compact: compact,
-                                now: now,
-                                onAddChild: { node, kind in
-                                    addChildNode(parent: node, kind: kind)
-                                }
+                                now: now
                             )
 
                             // 选中节点时的关联交点浮窗胶囊（跨案/特殊关联或有备注时显现）
@@ -277,12 +192,15 @@ struct NetworkGraphView: View {
                         geometry.visibleRect
                     } action: { _, newValue in
                         scrollModel.update(to: newValue)
-                        offsetBox.offset = CGPoint(
-                            x: max(0, newValue.minX),
-                            y: max(0, newValue.minY)
-                        )
                     }
-                    .simultaneousGesture(magnifyGesture(viewport: proxy.size))
+                    .simultaneousGesture(TimelineCanvasControl.magnifyGesture(
+                        viewport: proxy.size,
+                        range: scaleRange,
+                        currentOffsetX: { scrollModel.rawOffset.x },
+                        pxPerDay: $pxPerDay,
+                        magnifyStart: $magnifyStart,
+                        pendingAnchor: $pendingAnchor
+                    ))
 
                     // 横向滚动后原始泳道头会离开视口；这层浮动标签让案件名始终可见。
                     // 不参与命中测试，滚轮/触控板事件直接穿透到画布。
@@ -299,84 +217,16 @@ struct NetworkGraphView: View {
                         .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
                 }
                 .overlay(alignment: .topTrailing) {
-                    if let focusedID = store.focusedProjectID {
-                        let accent = store.project(with: focusedID)?.displayColor ?? .accentColor
-                        let group = store.activeCaseGroup
-                        Button {
-                            store.focusedProjectID = nil
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(accent)
-                                    .frame(width: 7, height: 7)
-                                Text(group == nil
-                                    ? "正在聚焦单案 · 查看全部案件"
-                                    : "返回案件集 · \(group?.name ?? "")")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, NetworkLayout.axisHeight + 10)
-                        .padding(.trailing, 14)
-                        .help(group == nil
-                            ? "取消单案聚焦，查看全部在办案件网络图"
-                            : "返回案件集「\(group?.name ?? "")」总览")
-                    } else if let group = store.activeCaseGroup {
-                        Button {
-                            store.clearCaseFocus()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text("案件集：\(group.name) · \(scopedProjects.count) 案")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, NetworkLayout.axisHeight + 10)
-                        .padding(.trailing, 14)
-                        .help("退出案件集，查看全部在办案件网络图")
-                    } else if store.caseFilter.isActive {
-                        Button {
-                            store.resetCaseFilter()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("筛选：\(store.caseFilter.summaryText) (\(scopedProjects.count)案)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, NetworkLayout.axisHeight + 10)
-                        .padding(.trailing, 14)
-                        .help("清除侧栏筛选，显示全部在办案件")
-                    }
+                    ScopeStatusCapsule(
+                        store: store,
+                        scopedProjectCount: scopedProjects.count,
+                        style: .floatingGlass(
+                            focusLabel: "正在聚焦单案 · 查看全部案件",
+                            contextSuffix: "网络图"
+                        )
+                    )
+                    .padding(.top, NetworkLayout.axisHeight + 10)
+                    .padding(.trailing, 14)
                 }
                 .background(WarmCanvasBackground())
                 .overlay(alignment: .bottomTrailing) {
@@ -406,10 +256,16 @@ struct NetworkGraphView: View {
                     .offset(x: store.selectedNodeID != nil ? -348 : 0)
                 }
                 .overlay(alignment: .top) {
-                    NetworkOffscreenCueBar(
-                        scrollModel: scrollModel,
+                    TimelineOffscreenCueBar(
                         markers: cueMarkers,
-                        onEarlier: { nodeID in
+                        visibleXRange: {
+                            let visible = scrollModel.visibleRect
+                            return visible.width > 0 ? (visible.minX, visible.maxX) : nil
+                        },
+                        earlierHelp: "视口左侧还有更早的节点，点击跳转",
+                        laterHelp: "视口右侧还有更晚的节点，点击跳转",
+                        onEarlier: { _, nodeID in
+                            guard let nodeID else { return }
                             scrollToNode(
                                 nodeID,
                                 viewport: proxy.size,
@@ -418,7 +274,8 @@ struct NetworkGraphView: View {
                                 animated: true
                             )
                         },
-                        onLater: { nodeID in
+                        onLater: { _, nodeID in
+                            guard let nodeID else { return }
                             scrollToNode(
                                 nodeID,
                                 viewport: proxy.size,
@@ -498,43 +355,22 @@ struct NetworkGraphView: View {
                     )
                 }
                 .onChange(of: pxPerDay) { _, newPx in
-                    applyPendingAnchor(
+                    TimelineCanvasControl.applyZoomAnchor(
+                        pendingAnchor,
                         newPx: newPx,
+                        leadingInset: NetworkLayout.contentPadding,
+                        currentOffsetY: scrollModel.rawOffset.y,
                         viewport: proxy.size,
-                        layout: layout,
-                        scrollProxy: scrollProxy
+                        contentSize: layout.size,
+                        canvasID: "netlas-network-canvas",
+                        proxy: scrollProxy
                     )
                 }
             }
         }
     }
 
-    // MARK: - 语义边样式与交点浮窗
-
-    private func edgeStrokeStyle(
-        for edge: NetworkLayout.Edge,
-        nodeByID: [UUID: Node],
-        now: Date
-    ) -> (color: Color, stroke: StrokeStyle) {
-        let kind = edge.linkKind ?? .dependency
-        switch kind {
-        case .dependency:
-            let sourceAlert = nodeByID[edge.fromID].map {
-                $0.status == .blocked || $0.isOverdue(relativeTo: now)
-            } ?? false
-            let color = sourceAlert ? Color.red.opacity(0.85) : Color.primary.opacity(0.82)
-            return (color, StrokeStyle(lineWidth: 2.0, dash: edge.isCrossProject ? [6, 4] : []))
-        case .sharedEvidence:
-            return (.teal, StrokeStyle(lineWidth: 2.0, dash: [6, 3, 2, 3]))
-        case .conflict:
-            return (.red, StrokeStyle(lineWidth: 2.4, dash: [4, 3]))
-        case .reference:
-            let color: Color = colorScheme == .dark
-                ? Color(red: 0.60, green: 0.62, blue: 1.0)
-                : .indigo.opacity(0.85)
-            return (color, StrokeStyle(lineWidth: 1.8, dash: [3, 4]))
-        }
-    }
+    // MARK: - 交点浮窗
 
     private struct CalloutItem: Identifiable {
         let id: UUID
@@ -546,45 +382,6 @@ struct NetworkGraphView: View {
     private func touchesSelection(edge: NetworkLayout.Edge, related: Set<UUID>?) -> Bool {
         guard let related else { return true }
         return related.contains(edge.fromID) && related.contains(edge.toID)
-    }
-
-    /// 每分钟量化一次当前时间：卡片等值比较不会因为毫秒级 Date 变化而整画布重渲染。
-    private func minuteQuantizedNow() -> Date {
-        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
-    }
-
-    private func handleTimelineHover(
-        _ phase: HoverPhase,
-        layout: NetworkLayout.Result
-    ) {
-        switch phase {
-        case .active(let location):
-            // 上限取时间轴自身的右边界（最后一个日刻度 + 一天），而非整张画布宽度：
-            // 拓扑层卡片可能比时间轴更宽，右侧留白不应被换算成不存在的未来日期。
-            let timelineMaxX = (layout.dayTicks.last
-                ?? (layout.size.width - NetworkLayout.contentPadding)) + pxPerDay
-            guard location.x >= NetworkLayout.contentPadding,
-                  location.x <= timelineMaxX,
-                  let date = TimelineViewportMath.date(
-                      atContentX: location.x,
-                      origin: layout.origin,
-                      pxPerDay: pxPerDay,
-                      leadingInset: NetworkLayout.contentPadding
-                  )
-            else {
-                hoverDateModel.hide()
-                return
-            }
-            hoverDateModel.update(
-                viewportPoint: CGPoint(
-                    x: location.x - scrollModel.visibleRect.minX,
-                    y: location.y - scrollModel.visibleRect.minY
-                ),
-                date: date
-            )
-        case .ended:
-            hoverDateModel.hide()
-        }
     }
 
     private func calloutEdges(from edges: [NetworkLayout.Edge], related: Set<UUID>?) -> [CalloutItem] {
@@ -650,103 +447,24 @@ struct NetworkGraphView: View {
         return counts
     }
 
-    // MARK: - 右键快捷菜单
-
-    @ViewBuilder
-    private func nodeContextMenu(for node: Node) -> some View {
-        Menu("更改状态") {
-            ForEach(NodeStatus.allCases) { status in
-                Button {
-                    store.setStatus(node.id, status)
-                } label: {
-                    Label(status.label, systemImage: status.systemImage)
-                }
-                .disabled(node.status == status)
-            }
-        }
-        Button {
-            addChildNode(parent: node, kind: .task)
-        } label: {
-            Label("添加子任务", systemImage: NodeKind.task.systemImage)
-        }
-        Button {
-            addChildNode(parent: node, kind: .branch)
-        } label: {
-            Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
-        }
-        Button {
-            store.focusInRelationGraph(.node(node.id))
-        } label: {
-            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
-        }
-        Divider()
-        Button(role: .destructive) {
-            store.pendingDeleteNodeID = node.id
-        } label: {
-            Label("删除节点", systemImage: "trash")
-        }
-    }
-
-    private func addChildNode(parent: Node, kind: NodeKind) {
-        let cal = Calendar.current
-        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
-        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
-        let title = kind == .branch ? "新条件分支" : "新子任务"
-        // 清空当前选中以避免 addNode 误创建无关先决依赖
-        store.selectedNodeID = nil
-        var created = store.addNode(title: title, projectID: parent.projectID)
-        created.kind = kind
-        created.parentID = parent.id
-        created.start = start
-        created.end = end
-        created.includesTime = false
-        store.updateNode(created)
-    }
-
     // MARK: - 缩放（锚点补偿）
 
-    private func magnifyGesture(viewport: CGSize) -> some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                if magnifyStart == nil {
-                    let anchorPoint = CGPoint(
-                        x: value.startAnchor.x * viewport.width,
-                        y: value.startAnchor.y * viewport.height
-                    )
-                    magnifyStart = MagnifyStart(
-                        pxPerDay: pxPerDay,
-                        anchor: ZoomAnchor(
-                            viewportPoint: anchorPoint,
-                            contentX: offsetBox.offset.x + anchorPoint.x,
-                            startPxPerDay: pxPerDay
-                        )
-                    )
-                }
-                guard let start = magnifyStart else { return }
-                pendingAnchor = start.anchor
-                pxPerDay = min(maxPxPerDay, max(minPxPerDay, start.pxPerDay * value.magnification))
-            }
-            .onEnded { _ in
-                magnifyStart = nil
-                pendingAnchor = nil
-            }
-    }
-
     private func zoomBy(_ factor: CGFloat, viewport: CGSize) {
-        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
-        pendingAnchor = ZoomAnchor(
-            viewportPoint: center,
-            contentX: offsetBox.offset.x + center.x,
-            startPxPerDay: pxPerDay
+        TimelineCanvasControl.zoomBy(
+            factor,
+            viewport: viewport,
+            range: scaleRange,
+            currentOffsetX: scrollModel.rawOffset.x,
+            pxPerDay: &pxPerDay,
+            pendingAnchor: &pendingAnchor
         )
-        pxPerDay = min(maxPxPerDay, max(minPxPerDay, pxPerDay * factor))
     }
 
     private func fitToWindow(viewport: CGSize, layoutWidth: CGFloat) {
         pendingAnchor = nil
         guard layoutWidth > 1 else { return }
         let target = pxPerDay * (viewport.width - 8) / layoutWidth
-        pxPerDay = min(maxPxPerDay, max(minPxPerDay, target))
+        pxPerDay = TimelineCanvasControl.clamp(target, in: scaleRange)
     }
 
     /// 快速回到当前焦点：选中节点优先；否则按“时间最近、密度次之”选一个簇中心。
@@ -835,35 +553,7 @@ struct NetworkGraphView: View {
                 scrollProxy.scrollTo("netlas-network-canvas", anchor: anchor)
             }
         } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                scrollProxy.scrollTo("netlas-network-canvas", anchor: anchor)
-            }
-        }
-    }
-
-    private func applyPendingAnchor(
-        newPx: CGFloat,
-        viewport: CGSize,
-        layout: NetworkLayout.Result,
-        scrollProxy: ScrollViewProxy
-    ) {
-        guard let anchor = pendingAnchor else { return }
-        let days = (anchor.contentX - NetworkLayout.contentPadding) / anchor.startPxPerDay
-        let newContentX = NetworkLayout.contentPadding + days * newPx
-        let newOffsetX = newContentX - anchor.viewportPoint.x
-        let maxOffsetX = max(0, layout.size.width - viewport.width)
-        let fractionX = maxOffsetX > 0 ? min(1, max(0, newOffsetX / maxOffsetX)) : 0
-        let maxOffsetY = max(0, layout.size.height - viewport.height)
-        let fractionY = maxOffsetY > 0 ? min(1, max(0, offsetBox.offset.y / maxOffsetY)) : 0
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrollProxy.scrollTo(
-                "netlas-network-canvas",
-                anchor: UnitPoint(x: fractionX, y: fractionY)
-            )
+            TimelineCanvasControl.scrollInstant(canvasID: "netlas-network-canvas", anchor: anchor, proxy: scrollProxy)
         }
     }
 
@@ -879,7 +569,7 @@ struct NetworkGraphView: View {
 /// 视口尺寸 Canvas：只在本层读取 scrollModel，滚动时父视图与节点卡不重建。
 private struct NetworkViewportCanvasLayer: View {
     let layout: NetworkLayout.Result
-    let scrollModel: NetworkScrollModel
+    let scrollModel: TimelineScrollModel
     let viewport: CGSize
     let pxPerDay: CGFloat
     let nodeByID: [UUID: Node]
@@ -966,38 +656,60 @@ private struct NetworkViewportCanvasLayer: View {
             context.stroke(laneDividers, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
         }
 
-        if pxPerDay >= 16 {
-            var dayLines = Path()
-            for x in layout.dayTicks where x >= minX && x <= maxX {
-                dayLines.move(to: CGPoint(x: x, y: max(NetworkLayout.axisHeight, drawMinY)))
-                dayLines.addLine(to: CGPoint(x: x, y: drawMaxY))
-            }
-            if !dayLines.isEmpty {
-                context.stroke(dayLines, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+        if pxPerDay >= 16, !layout.dayTicks.isEmpty {
+            let firstIdx = max(0, Int(floor((minX - NetworkLayout.contentPadding) / pxPerDay)))
+            let lastIdx = min(layout.dayTicks.count - 1, Int(ceil((maxX - NetworkLayout.contentPadding) / pxPerDay)))
+            if firstIdx <= lastIdx {
+                var dayLines = Path()
+                let tickMinY = max(NetworkLayout.axisHeight, drawMinY)
+                for idx in firstIdx...lastIdx {
+                    let x = layout.dayTicks[idx]
+                    guard x >= minX && x <= maxX else { continue }
+                    dayLines.move(to: CGPoint(x: x, y: tickMinY))
+                    dayLines.addLine(to: CGPoint(x: x, y: drawMaxY))
+                }
+                if !dayLines.isEmpty {
+                    context.stroke(dayLines, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+                }
             }
         }
 
         let skipLabels = pxPerDay < 14
         let drawAxisLabels = originY < NetworkLayout.axisHeight + 40
-        let firstVisibleLabelIndex = layout.axisMarks.indices.first { index in
-            let mark = layout.axisMarks[index]
-            guard mark.x >= minX, mark.x <= maxX else { return false }
-            let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
-            if overlapsToday { return false }
-            if skipLabels && index % 2 != 0 { return false }
-            return true
+        let marks = layout.axisMarks
+        var startMarkIndex = 0
+        var hiMarkIndex = marks.count
+        while startMarkIndex < hiMarkIndex {
+            let mid = (startMarkIndex + hiMarkIndex) >> 1
+            if marks[mid].x < minX {
+                startMarkIndex = mid + 1
+            } else {
+                hiMarkIndex = mid
+            }
         }
+        var endMarkIndex = startMarkIndex
+        while endMarkIndex < marks.count && marks[endMarkIndex].x <= maxX {
+            endMarkIndex += 1
+        }
+        let firstVisibleLabelIndex: Int? = {
+            for index in startMarkIndex..<endMarkIndex {
+                let mark = marks[index]
+                let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
+                if overlapsToday { continue }
+                if skipLabels && index % 2 != 0 { continue }
+                return index
+            }
+            return nil
+        }()
         var axisLines = Path()
-        for (index, mark) in layout.axisMarks.enumerated() where mark.x >= minX && mark.x <= maxX {
+        for index in startMarkIndex..<endMarkIndex {
+            let mark = marks[index]
             axisLines.move(to: CGPoint(x: mark.x, y: drawMinY))
             axisLines.addLine(to: CGPoint(x: mark.x, y: drawMaxY))
             let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
             if drawAxisLabels, (!skipLabels || index % 2 == 0), !overlapsToday {
                 let isFirstVisible = firstVisibleLabelIndex == index
-                let isYearStart = Calendar.current.component(.month, from: mark.date) == 1
-                let label = (isFirstVisible || isYearStart)
-                    ? "\(Calendar.current.component(.year, from: mark.date))年\(mark.label)"
-                    : mark.label
+                let label = (isFirstVisible || mark.isYearStart) ? mark.yearLabel : mark.label
                 context.draw(
                     Text(label)
                         .font(isFirstVisible ? .caption.bold() : .caption)
@@ -1041,7 +753,7 @@ private struct NetworkViewportCanvasLayer: View {
         ).insetBy(dx: -120, dy: -120)
 
         for edge in layout.edges {
-            guard edge.line.boundingRect.intersects(visible) else { continue }
+            guard edge.bounds.intersects(visible) else { continue }
             let dimmed = !(related.map {
                 $0.contains(edge.fromID) && $0.contains(edge.toID)
             } ?? true)
@@ -1072,7 +784,7 @@ private struct NetworkViewportCanvasLayer: View {
 /// 纵向桶虚拟化泳道头：只在本层读取 verticalBucket，滚动不重建主视图。
 private struct NetworkVisibleLanesLayer: View {
     let layout: NetworkLayout.Result
-    let scrollModel: NetworkScrollModel
+    let scrollModel: TimelineScrollModel
     let scopedProjects: [Project]
     let nodesByProject: [UUID: [Node]]
     let focusedProjectID: UUID?
@@ -1080,15 +792,8 @@ private struct NetworkVisibleLanesLayer: View {
     let onEdit: (UUID) -> Void
 
     var body: some View {
-        let virtualize = layout.laneRects.count > 200
-        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
-            ? (
-                CGFloat(scrollModel.verticalBucket) * 240 - 960,
-                CGFloat(scrollModel.verticalBucket + max(scrollModel.viewportHeightBucket, 4)) * 240 + 1200
-            )
-            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
-        let minY = range.minY
-        let maxY = range.maxY
+        let virtualize = layout.placed.count > 60
+        let (minY, maxY) = scrollModel.verticalRange(virtualize: virtualize)
 
         ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
             if !virtualize || (rect.maxY >= minY && rect.minY <= maxY),
@@ -1117,7 +822,7 @@ private struct NetworkVisibleLanesLayer: View {
 /// 这层只读滚动偏移、不参与命中测试，因此不会阻挡画布滚动。
 private struct NetworkFloatingLaneHeaders: View {
     let layout: NetworkLayout.Result
-    let scrollModel: NetworkScrollModel
+    let scrollModel: TimelineScrollModel
     let projects: [Project]
     let nodesByProject: [UUID: [Node]]
     let viewportHeight: CGFloat
@@ -1191,7 +896,7 @@ private struct NetworkFloatingLaneHeaders: View {
 private struct NetworkVisibleCardsLayer: View {
     let store: AppStore
     let layout: NetworkLayout.Result
-    let scrollModel: NetworkScrollModel
+    let scrollModel: TimelineScrollModel
     let nodeByID: [UUID: Node]
     let childCounts: [UUID: Int]
     let linkCounts: [UUID: Int]
@@ -1199,20 +904,12 @@ private struct NetworkVisibleCardsLayer: View {
     let selectedNodeID: UUID?
     let compact: Bool
     let now: Date
-    let onAddChild: (Node, NodeKind) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let virtualize = layout.laneRects.count > 200
-        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
-            ? (
-                CGFloat(scrollModel.verticalBucket) * 240 - 960,
-                CGFloat(scrollModel.verticalBucket + max(scrollModel.viewportHeightBucket, 4)) * 240 + 1200
-            )
-            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
-        let minY = range.minY
-        let maxY = range.maxY
+        let virtualize = layout.placed.count > 60
+        let (minY, maxY) = scrollModel.verticalRange(virtualize: virtualize)
 
         ForEach(layout.placed, id: \.node.id) { placed in
             if !virtualize
@@ -1242,45 +939,10 @@ private struct NetworkVisibleCardsLayer: View {
         .equatable()
         .onTapGesture { store.selectedNodeID = placed.node.id }
         .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
-        .contextMenu { nodeContextMenu(for: placed.node) }
+        .contextMenu { NodeContextMenu(store: store, node: placed.node) }
         .id(placed.node.id)
         .padding(.leading, placed.rect.minX)
         .padding(.top, placed.rect.minY)
-    }
-
-    @ViewBuilder
-    private func nodeContextMenu(for node: Node) -> some View {
-        Menu("更改状态") {
-            ForEach(NodeStatus.allCases) { status in
-                Button {
-                    store.setStatus(node.id, status)
-                } label: {
-                    Label(status.label, systemImage: status.systemImage)
-                }
-                .disabled(node.status == status)
-            }
-        }
-        Button {
-            onAddChild(node, .task)
-        } label: {
-            Label("添加子任务", systemImage: NodeKind.task.systemImage)
-        }
-        Button {
-            onAddChild(node, .branch)
-        } label: {
-            Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
-        }
-        Button {
-            store.focusInRelationGraph(.node(node.id))
-        } label: {
-            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
-        }
-        Divider()
-        Button(role: .destructive) {
-            store.pendingDeleteNodeID = node.id
-        } label: {
-            Label("删除节点", systemImage: "trash")
-        }
     }
 }
 
@@ -1363,57 +1025,8 @@ private struct LaneHeaderView: View {
     }
 }
 
-/// 网络图左右离屏节点提示。只读取滚动模型，滚动时不重建卡片与连线。
-private struct NetworkOffscreenCueBar: View {
-    let scrollModel: NetworkScrollModel
-    let markers: [NetworkGraphView.ViewportCueMarker]
-    let onEarlier: (UUID) -> Void
-    let onLater: (UUID) -> Void
-
-    var body: some View {
-        let visible = scrollModel.visibleRect
-        let earlier = markers.filter { $0.maxX < visible.minX + 8 }
-        let later = markers.filter { $0.minX > visible.maxX - 8 }
-        let earlierTarget = earlier.min { $0.startDate < $1.startDate }
-        let laterTarget = later.max { $0.endDate < $1.endDate }
-
-        Group {
-            if visible.width > 0, earlierTarget != nil || laterTarget != nil {
-                HStack(spacing: 8) {
-                    if let earlierTarget {
-                        TimelineCuePill(
-                            title: "更早 \(earlier.count)",
-                            date: earlierTarget.startDate,
-                            systemImage: "arrow.left",
-                            tint: .orange,
-                            help: "视口左侧还有更早的节点，点击跳转",
-                            action: { onEarlier(earlierTarget.nodeID) }
-                        )
-                    }
-                    if let laterTarget {
-                        TimelineCuePill(
-                            title: "更晚 \(later.count)",
-                            date: laterTarget.endDate,
-                            systemImage: "arrow.right",
-                            tint: .blue,
-                            help: "视口右侧还有更晚的节点，点击跳转",
-                            action: { onLater(laterTarget.nodeID) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 private extension Array {
     subscript(safe index: Int) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
-}
-
-/// 滚动偏移的引用盒：滚动是高频事件，写它不能触发 body 求值，
-/// 但手势数学需要随时读到最新值。
-final class OffsetBox {
-    var offset: CGPoint = .zero
 }

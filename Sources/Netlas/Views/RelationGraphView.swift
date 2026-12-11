@@ -283,8 +283,8 @@ struct RelationGraphView: View {
             let lhsConflicts = conflictCount(for: lhs.id)
             let rhsConflicts = conflictCount(for: rhs.id)
             if lhsConflicts != rhsConflicts { return lhsConflicts > rhsConflicts }
-            let lhsCases = store.caseCount(forPerson: lhs.id)
-            let rhsCases = store.caseCount(forPerson: rhs.id)
+            let lhsCases = store.referenceCount(forPerson: lhs.id)
+            let rhsCases = store.referenceCount(forPerson: rhs.id)
             if lhsConflicts == 0, rhsConflicts == 0 {
                 let lhsBridge = lhsCases >= 2 && lhsCases <= RelationGraphEngine.maxPartyCliqueProjects
                 let rhsBridge = rhsCases >= 2 && rhsCases <= RelationGraphEngine.maxPartyCliqueProjects
@@ -448,61 +448,66 @@ struct RelationGraphView: View {
     }
 
     private var archiveToggle: some View {
-        Button {
-            includeArchived.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "archivebox")
-                    .foregroundStyle(includeArchived ? Color.orange : Color.secondary)
-                Text("穿透归档")
-                    .foregroundStyle(includeArchived ? Color.primary : Color.secondary)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                includeArchived ? Color.primary.opacity(0.10) : Color.clear,
-                in: Capsule()
-            )
-            .overlay {
-                Capsule().strokeBorder(
-                    Color.primary.opacity(includeArchived ? 0.10 : 0.12),
-                    lineWidth: 1
-                )
-            }
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(includeArchived ? "当前会穿透显示历史归档关联项" : "当前隐藏历史归档关联项")
+        filterTogglePill(
+            isOn: $includeArchived,
+            systemImage: "archivebox",
+            title: "穿透归档",
+            iconTint: .orange,
+            bgTint: .primary,
+            bgOpacity: 0.10,
+            borderTint: .primary,
+            borderOnOpacity: 0.10,
+            helpOn: "当前会穿透显示历史归档关联项",
+            helpOff: "当前隐藏历史归档关联项"
+        )
     }
 
     private var partyLinksToggle: some View {
-        Button {
-            includePartyLinks.toggle()
-        } label: {
+        filterTogglePill(
+            isOn: $includePartyLinks,
+            systemImage: "person.2.fill",
+            title: "含当事人关联",
+            iconTint: .teal,
+            bgTint: .teal,
+            bgOpacity: 0.12,
+            borderTint: .teal,
+            borderOnOpacity: 0.22,
+            helpOn: "当前显示共享当事人与 1 跳人员关系合成的跨案连线",
+            helpOff: "当前隐藏共享当事人与人员关系合成连线"
+        )
+    }
+
+    private func filterTogglePill(
+        isOn: Binding<Bool>,
+        systemImage: String,
+        title: String,
+        iconTint: Color,
+        bgTint: Color,
+        bgOpacity: Double,
+        borderTint: Color,
+        borderOnOpacity: Double,
+        helpOn: String,
+        helpOff: String
+    ) -> some View {
+        let active = isOn.wrappedValue
+        return Button { isOn.wrappedValue.toggle() } label: {
             HStack(spacing: 4) {
-                Image(systemName: "person.2.fill")
-                    .foregroundStyle(includePartyLinks ? Color.teal : Color.secondary)
-                Text("含当事人关联")
-                    .foregroundStyle(includePartyLinks ? Color.primary : Color.secondary)
+                Image(systemName: systemImage)
+                    .foregroundStyle(active ? iconTint : .secondary)
+                Text(title)
+                    .foregroundStyle(active ? .primary : .secondary)
             }
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(
-                includePartyLinks ? Color.teal.opacity(0.12) : Color.clear,
-                in: Capsule()
-            )
+            .background(active ? bgTint.opacity(bgOpacity) : .clear, in: Capsule())
             .overlay {
-                Capsule().strokeBorder(
-                    Color.teal.opacity(includePartyLinks ? 0.22 : 0.12),
-                    lineWidth: 1
-                )
+                Capsule().strokeBorder(borderTint.opacity(active ? borderOnOpacity : 0.12), lineWidth: 1)
             }
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .help(includePartyLinks ? "当前显示共享当事人与 1 跳人员关系合成的跨案连线" : "当前隐藏共享当事人与人员关系合成连线")
+        .help(active ? helpOn : helpOff)
     }
 
     private var linkKindMenu: some View {
@@ -925,11 +930,7 @@ struct RelationGraphView: View {
                     scrollProxy.scrollTo("relation-zoom-anchor", anchor: zoomAnchorViewport)
                 }
             } else {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollProxy.scrollTo("relation-zoom-anchor", anchor: zoomAnchorViewport)
-                }
+                TimelineCanvasControl.scrollInstant(canvasID: "relation-zoom-anchor", anchor: zoomAnchorViewport, proxy: scrollProxy)
             }
         }
     }
@@ -1062,11 +1063,7 @@ struct RelationGraphView: View {
                     scrollProxy.scrollTo("relation-canvas", anchor: unit)
                 }
             } else {
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    scrollProxy.scrollTo("relation-canvas", anchor: unit)
-                }
+                TimelineCanvasControl.scrollInstant(canvasID: "relation-canvas", anchor: unit, proxy: scrollProxy)
             }
         }
     }
@@ -1131,29 +1128,12 @@ struct RelationGraphView: View {
     }
 
     private func edgeStyle(for edge: RelationEdge) -> (color: Color, stroke: StrokeStyle) {
-        if edge.isConflictHighlight {
-            return (.red, StrokeStyle(lineWidth: 2.6, lineCap: .round, dash: [4, 3]))
-        }
-        switch edge.kind {
-        case .dependency:
-            return (
-                Color.primary.opacity(0.82),
-                StrokeStyle(
-                    lineWidth: 2,
-                    lineCap: .round,
-                    dash: edge.isCrossProject ? [7, 5] : []
-                )
-            )
-        case .sharedEvidence:
-            return (.teal, StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 3, 2, 3]))
-        case .conflict:
-            return (.red, StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [4, 3]))
-        case .reference:
-            let color: Color = colorScheme == .dark
-                ? Color(red: 0.60, green: 0.62, blue: 1.0)
-                : .indigo.opacity(0.85)
-            return (color, StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [2, 4]))
-        }
+        edge.kind.edgeStrokeStyle(
+            variant: .relation,
+            isCrossProject: edge.isCrossProject,
+            isConflictHighlight: edge.isConflictHighlight,
+            colorScheme: colorScheme
+        )
     }
 
     private func columnHeaders(
@@ -1746,94 +1726,34 @@ private struct RelationCardView: View {
         }
     }
 
+    private var personIcon: String { item.personKind == .natural ? "person.fill" : "building.2.fill" }
+
     private var personKindBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
-                .font(.system(size: 8.5))
-            Text(item.personKind?.label ?? "人员")
-                .font(.system(size: 9.5, weight: .semibold))
-        }
-        .foregroundStyle(accent)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(accent.opacity(0.12), in: Capsule())
+        capsuleBadge(icon: personIcon, text: item.personKind?.label ?? "人员", tint: accent)
     }
 
     private var compactPersonBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
-                .font(.system(size: 8.5))
-            Text(item.personKind?.label ?? "人员")
-                .font(.system(size: 9.5, weight: .medium))
-        }
-        .foregroundStyle(accent)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(accent.opacity(0.10), in: Capsule())
+        capsuleBadge(icon: personIcon, text: item.personKind?.label ?? "人员", tint: accent, weight: .medium, bgOpacity: 0.10)
     }
 
     private var personCaseBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "briefcase.fill")
-                .font(.system(size: 8.5))
-            Text("\(item.nodeCount) 案")
-                .font(.system(size: 9.5, weight: .semibold))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(Color.secondary.opacity(0.10), in: Capsule())
+        capsuleBadge(icon: "briefcase.fill", text: "\(item.nodeCount) 案", tint: .secondary, bgOpacity: 0.10)
     }
 
     private var conflictBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 8.5))
-            Text("冲突 \(item.conflictCount)")
-                .font(.system(size: 9.5, weight: .bold))
-        }
-        .foregroundStyle(.red)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(Color.red.opacity(0.13), in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(Color.red.opacity(0.24), lineWidth: 0.75)
-        }
+        capsuleBadge(icon: "exclamationmark.triangle.fill", text: "冲突 \(item.conflictCount)", tint: .red, weight: .bold, bgOpacity: 0.13, borderOpacity: 0.24)
     }
 
     private var archivedBadge: some View {
-        Text("已归档 · \(item.yearLabel)")
-            .font(.system(size: 8.5, weight: .semibold))
-            .foregroundStyle(archivedTint)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(archivedTint.opacity(0.14), in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(archivedTint.opacity(0.28), lineWidth: 0.75)
-            }
+        capsuleBadge(text: "已归档 · \(item.yearLabel)", tint: archivedTint, fontSize: 8.5, bgOpacity: 0.14, borderOpacity: 0.28)
     }
 
     private var overdueBadge: some View {
-        Text("逾期")
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(.red)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color.red.opacity(0.12), in: Capsule())
+        capsuleBadge(text: "逾期", tint: .red)
     }
 
     private var documentBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "paperclip")
-                .font(.system(size: 8, weight: .semibold))
-            Text("\(item.attachmentCount)")
-                .font(.system(size: 9, weight: .semibold))
-                .monospacedDigit()
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(Color.secondary.opacity(0.11), in: Capsule())
+        capsuleBadge(icon: "paperclip", iconSize: 8, iconWeight: .semibold, text: "\(item.attachmentCount)", tint: .secondary, fontSize: 9, bgOpacity: 0.11)
     }
 
     private func indicator(systemImage: String, color: Color) -> some View {
@@ -1843,58 +1763,55 @@ private struct RelationCardView: View {
     }
 
     private func compactKindBadge(_ kind: LinkKind) -> some View {
-        let color = kindAccent(kind)
-        return HStack(spacing: 3) {
-            Image(systemName: kind.systemImage)
-                .font(.system(size: 8.5, weight: .semibold))
-            Text(kind.label)
-                .font(.system(size: 9.5, weight: .medium))
-        }
-        .foregroundStyle(color)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(color.opacity(0.10), in: Capsule())
+        capsuleBadge(icon: kind.systemImage, iconWeight: .semibold, text: kind.label, tint: kindAccent(kind), weight: .medium, bgOpacity: 0.10)
     }
 
     private func kindAccent(_ kind: LinkKind) -> Color {
         switch kind {
-        case .dependency:
-            return .secondary
-        case .sharedEvidence:
-            return .teal
-        case .conflict:
-            return .red
-        case .reference:
-            return colorScheme == .dark
-                ? Color(red: 0.64, green: 0.66, blue: 1.0)
-                : .indigo
+        case .dependency: return .secondary
+        case .sharedEvidence: return .teal
+        case .conflict: return .red
+        case .reference: return colorScheme == .dark ? Color(red: 0.64, green: 0.66, blue: 1.0) : .indigo
         }
     }
 
     private var nodeCountBadge: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "square.stack.3d.up.fill")
-                .font(.system(size: 8.5))
-            Text("\(item.nodeCount) 个节点")
-                .font(.system(size: 9.5, weight: .semibold))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(Color.secondary.opacity(0.10), in: Capsule())
+        capsuleBadge(icon: "square.stack.3d.up.fill", text: "\(item.nodeCount) 个节点", tint: .secondary, bgOpacity: 0.10)
     }
 
     private func statusBadge(_ status: NodeStatus) -> some View {
+        capsuleBadge(icon: status.systemImage, text: status.label, tint: status.color)
+    }
+
+    private func capsuleBadge(
+        icon: String? = nil,
+        iconSize: CGFloat = 8.5,
+        iconWeight: Font.Weight = .regular,
+        text: String,
+        tint: Color,
+        fontSize: CGFloat = 9.5,
+        weight: Font.Weight = .semibold,
+        bgOpacity: Double = 0.12,
+        borderOpacity: Double? = nil
+    ) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: status.systemImage)
-                .font(.system(size: 8.5))
-            Text(status.label)
-                .font(.system(size: 9.5, weight: .semibold))
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: iconSize, weight: iconWeight))
+            }
+            Text(text)
+                .font(.system(size: fontSize, weight: weight))
+                .monospacedDigit()
         }
-        .foregroundStyle(status.color)
+        .foregroundStyle(tint)
         .padding(.horizontal, 5)
         .padding(.vertical, 1.5)
-        .background(status.color.opacity(0.12), in: Capsule())
+        .background(tint.opacity(bgOpacity), in: Capsule())
+        .overlay {
+            if let borderOpacity {
+                Capsule().strokeBorder(tint.opacity(borderOpacity), lineWidth: 0.75)
+            }
+        }
     }
 
     @ViewBuilder

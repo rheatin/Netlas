@@ -21,10 +21,9 @@ struct CaseLedgerImportSheet: View {
     @State private var isInitialLoadInProgress = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        ModalSheetChrome {
             header
-            Divider()
-
+        } content: {
             if let parseError {
                 errorState(parseError)
             } else if let plan {
@@ -48,9 +47,24 @@ struct CaseLedgerImportSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            Divider()
-            footer
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: "确认导入（\(plan?.rows.count ?? 0) 件）",
+                primaryDisabled: plan == nil || plan?.rows.isEmpty == true,
+                primaryDefaultAction: false,
+                onCancel: { dismiss() },
+                onPrimary: {
+                    guard let plan else { return }
+                    _ = store.applyCaseLedgerImport(plan)
+                    dismiss()
+                }
+            ) {
+                if let plan, !plan.rows.isEmpty {
+                    Text("共 \(plan.rows.count) 件案件待导入")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .frame(width: 680)
         .frame(minHeight: 520, maxHeight: 760)
@@ -84,8 +98,6 @@ struct CaseLedgerImportSheet: View {
                     .background(Color.primary.opacity(0.05), in: Capsule())
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     private func kpiStrip(_ plan: CaseLedgerImportPlan) -> some View {
@@ -318,31 +330,6 @@ struct CaseLedgerImportSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(28)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let plan, !plan.rows.isEmpty {
-                Text("共 \(plan.rows.count) 件案件待导入")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("取消") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Button("确认导入（\(plan?.rows.count ?? 0) 件）") {
-                guard let plan else { return }
-                _ = store.applyCaseLedgerImport(plan)
-                dismiss()
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(plan == nil || plan?.rows.isEmpty == true)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
     }
 
     private func loadWorkbook() {

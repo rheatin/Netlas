@@ -37,17 +37,13 @@ struct DocumentLinkEditorSheet: View {
     private var canSave: Bool { !trimmedName.isEmpty && urlIsValid }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ModalSheetChrome {
             HStack {
                 Text(link == nil ? "添加文档链接" : "编辑文档链接")
                     .font(.headline)
                 Spacer()
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-
-            Divider()
-
+        } content: {
             Form {
                 Section("链接信息") {
                     TextField("名称", text: $name, prompt: Text("例：证据目录（WPS）"))
@@ -81,25 +77,13 @@ struct DocumentLinkEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
-
-            Divider()
-
-            HStack {
-                Spacer()
-                Button("取消") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button(link == nil ? "添加" : "保存") {
-                    save()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: link == nil ? "添加" : "保存",
+                primaryDisabled: !canSave,
+                onCancel: { dismiss() },
+                onPrimary: save
+            )
         }
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
@@ -109,9 +93,7 @@ struct DocumentLinkEditorSheet: View {
         let succeeded: Bool
         if var existing = link {
             existing.name = trimmedName
-            existing.note = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? nil
-                : note.trimmingCharacters(in: .whitespacesAndNewlines)
+            existing.note = note.trimmedNonEmpty
             existing.urlString = trimmedURL
             succeeded = store.updateDocumentLink(nodeID: nodeID, link: existing)
         } else {

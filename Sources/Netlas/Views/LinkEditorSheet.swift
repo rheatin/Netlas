@@ -72,34 +72,15 @@ struct LinkEditorSheet: View {
     }
 
     private var validationError: String? {
-        guard let endpoints = resolvedEndpoints else {
-            return "请先选择一个关联节点"
-        }
-        guard endpoints.sourceID != endpoints.targetID else {
-            return "不能将节点关联到自身"
-        }
-
-        let ignoreID = existingLink?.id
-        let isDuplicate = store.data.links.contains {
-            $0.id != ignoreID
-                && $0.sourceNodeID == endpoints.sourceID
-                && $0.targetNodeID == endpoints.targetID
-                && $0.kind == kind
-        }
-        if isDuplicate {
-            return "该依赖关系会形成循环或已存在"
-        }
-
-        if kind.enforcesAcyclic {
-            if let ignoreID {
-                if wouldCreateCycle(from: endpoints.sourceID, to: endpoints.targetID, ignoring: ignoreID) {
-                    return "该依赖关系会形成循环或已存在"
-                }
-            } else if !store.canLink(from: endpoints.sourceID, to: endpoints.targetID, kind: kind) {
-                return "该依赖关系会形成循环或已存在"
-            }
-        }
-        return nil
+        guard let endpoints = resolvedEndpoints else { return "请先选择一个关联节点" }
+        guard endpoints.sourceID != endpoints.targetID else { return "不能将节点关联到自身" }
+        let ok = store.canLink(
+            from: endpoints.sourceID,
+            to: endpoints.targetID,
+            kind: kind,
+            ignoringLinkID: existingLink?.id
+        )
+        return ok ? nil : "该依赖关系会形成循环或已存在"
     }
 
     private var canSave: Bool {
@@ -107,11 +88,22 @@ struct LinkEditorSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-
-            Divider()
-
+        ModalSheetChrome {
+            HStack(spacing: 10) {
+                Image(systemName: kind.systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(kind.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isEditing ? "编辑节点关联" : "添加关联 / 跨案交集")
+                        .font(.headline)
+                    Text("当前节点：\(currentNode.title)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+        } content: {
             Form {
                 Section("关联方向与对象") {
                     Picker("方向", selection: $direction) {
@@ -172,51 +164,16 @@ struct LinkEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
-
-            Divider()
-
-            footerBar
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: isEditing ? "保存" : "添加",
+                primaryDisabled: !canSave,
+                onCancel: { dismiss() },
+                onPrimary: save
+            )
         }
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: kind.systemImage)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(kind.color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(isEditing ? "编辑节点关联" : "添加关联 / 跨案交集")
-                    .font(.headline)
-                Text("当前节点：\(currentNode.title)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    private var footerBar: some View {
-        HStack {
-            Spacer()
-            Button("取消") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Button(isEditing ? "保存" : "添加") {
-                save()
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!canSave)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
     }
 
     private func displayTitle(for node: Node) -> String {
@@ -235,20 +192,6 @@ struct LinkEditorSheet: View {
         case .reference:
             return "无强制先后顺序，用于跨案策略参照与结案复盘回溯。"
         }
-    }
-
-    private func wouldCreateCycle(from sourceID: UUID, to targetID: UUID, ignoring linkID: UUID) -> Bool {
-        var visited: Set<UUID> = []
-        var stack = [targetID]
-        while let current = stack.popLast() {
-            if current == sourceID { return true }
-            guard visited.insert(current).inserted else { continue }
-            let nextIDs = store.data.links
-                .filter { $0.id != linkID && $0.kind == .dependency && $0.sourceNodeID == current }
-                .map(\.targetNodeID)
-            stack.append(contentsOf: nextIDs)
-        }
-        return false
     }
 
     private func save() {

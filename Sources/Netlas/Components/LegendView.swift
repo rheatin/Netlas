@@ -1,19 +1,5 @@
 import SwiftUI
 
-/// 状态徽章：图标 + 文字标签（状态不只靠颜色，色盲也能分辨）。
-struct StatusBadge: View {
-    let status: NodeStatus
-
-    var body: some View {
-        Label {
-            Text(status.label)
-        } icon: {
-            Image(systemName: status.systemImage)
-        }
-        .foregroundStyle(status.color)
-    }
-}
-
 /// 菱形（里程碑符号）。
 struct DiamondShape: Shape {
     func path(in rect: CGRect) -> Path {

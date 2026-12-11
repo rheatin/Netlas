@@ -1,67 +1,109 @@
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// 时间轴顶栏：与内容一起横向滚动，纵向保持随内容滚动。
-/// 首个可见周以及每年 1 月都显示年份，避免用户只能看到月日。
+/// 时间轴顶栏：按水平视口 O(log W + visible) 裁剪，仅渲染可见周刻度；
+/// 首个可见周以及每年 1 月显示年份，使用预计算标签避免滚动帧调用 Calendar。
 struct TimelineViewportHeader: View {
     let layout: GanttLayout.Result
     let pxPerDay: CGFloat
     let headerWidth: CGFloat
+    var offsetX: CGFloat = 0
+    var viewportWidth: CGFloat = .greatestFiniteMagnitude
 
     var body: some View {
+        let effectiveWidth = viewportWidth.isFinite ? max(1, viewportWidth) : layout.size.width
+        let weekWidth = max(1, pxPerDay * 7)
+        let visibleMinMarkX = offsetX - weekWidth
+        let visibleMaxMarkX = offsetX + effectiveWidth - headerWidth + weekWidth
+        let range = visibleWeekRange(minMarkX: visibleMinMarkX, maxMarkX: visibleMaxMarkX)
+        let firstVisibleIndex = resolveFirstVisibleIndex(in: range)
+
         ZStack(alignment: .topLeading) {
             Color(nsColor: .controlBackgroundColor)
-                .frame(width: layout.size.width, height: GanttLayout.weekHeaderHeight)
+                .frame(width: effectiveWidth, height: GanttLayout.weekHeaderHeight)
 
-            ForEach(Array(layout.weekMarks.enumerated()), id: \.offset) { index, mark in
+            ForEach(range, id: \.self) { index in
+                let mark = layout.weekMarks[index]
                 if !isHiddenByTodayLabel(mark) {
-                    let label = (isFirstVisible(mark) || isYearStart(mark.date))
-                        ? "\(Calendar.current.component(.year, from: mark.date))年\(mark.label)"
-                        : mark.label
+                    let isFirst = index == firstVisibleIndex
+                    let label = (isFirst || mark.isYearStart) ? mark.yearLabel : mark.label
                     Text(label)
-                        .font(isFirstVisible(mark) ? .caption.bold() : .caption)
-                        .foregroundStyle(isFirstVisible(mark) ? .primary : .secondary)
-                        .frame(width: pxPerDay * 7, alignment: .leading)
+                        .font(isFirst ? .caption.bold() : .caption)
+                        .foregroundStyle(isFirst ? .primary : .secondary)
+                        .frame(width: weekWidth, alignment: .leading)
                         .padding(.leading, 4)
-                        .offset(x: headerWidth + mark.x, y: 0)
+                        .offset(x: headerWidth + mark.x - offsetX, y: 0)
                         .frame(height: GanttLayout.weekHeaderHeight)
                 }
             }
 
             if let todayX = layout.todayX {
-                Text("今天")
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
-                    .frame(width: 40, alignment: .trailing)
-                    .offset(x: headerWidth + todayX - 44, y: 3)
+                let badgeX = headerWidth + todayX - 44 - offsetX
+                if badgeX >= -60 && badgeX <= effectiveWidth + 60 {
+                    Text("今天")
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+                        .frame(width: 40, alignment: .trailing)
+                        .offset(x: badgeX, y: 3)
+                }
             }
         }
+        .frame(width: effectiveWidth, height: GanttLayout.weekHeaderHeight, alignment: .topLeading)
+        .clipped()
     }
 
-    private func isFirstVisible(_ mark: GanttLayout.Result.WeekMark) -> Bool {
-        layout.weekMarks.first(where: {
-            !isHiddenByTodayLabel($0) && !isBeforeHeader($0)
-        }).map {
-            $0.x == mark.x
-        } ?? false
+    private func visibleWeekRange(minMarkX: CGFloat, maxMarkX: CGFloat) -> Range<Int> {
+        let marks = layout.weekMarks
+        guard !marks.isEmpty else { return 0..<0 }
+
+        var lo = 0
+        var hi = marks.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if marks[mid].x < minMarkX {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let start = lo
+
+        lo = start
+        hi = marks.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if marks[mid].x <= maxMarkX {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return start..<lo
     }
 
-    private func isBeforeHeader(_ mark: GanttLayout.Result.WeekMark) -> Bool {
-        mark.x + headerWidth < -pxPerDay * 7
+    private func resolveFirstVisibleIndex(in range: Range<Int>) -> Int? {
+        guard !range.isEmpty else { return nil }
+        var fallback: Int?
+        for index in range {
+            let mark = layout.weekMarks[index]
+            if isHiddenByTodayLabel(mark) { continue }
+            if fallback == nil { fallback = index }
+            if mark.x >= offsetX - 4 {
+                return index
+            }
+        }
+        return fallback
     }
 
     private func isHiddenByTodayLabel(_ mark: GanttLayout.Result.WeekMark) -> Bool {
         guard let todayX = layout.todayX else { return false }
         let distance = todayX - mark.x
         return distance >= 0 && distance < 60
-    }
-
-    private func isYearStart(_ date: Date) -> Bool {
-        Calendar.current.component(.month, from: date) == 1
     }
 }
 
@@ -109,6 +151,38 @@ final class TimelineHoverDateModel {
         pendingPoint = nil
         if date != nil { date = nil }
         if point != nil { point = nil }
+    }
+
+    func handleHover(
+        _ phase: HoverPhase,
+        minX: CGFloat,
+        maxX: CGFloat,
+        origin: Date,
+        pxPerDay: CGFloat,
+        leadingInset: CGFloat,
+        scrollOffset: CGPoint
+    ) {
+        switch phase {
+        case .active(let location):
+            guard location.x >= minX,
+                  location.x <= maxX,
+                  let date = TimelineViewportMath.date(
+                      atContentX: location.x,
+                      origin: origin,
+                      pxPerDay: pxPerDay,
+                      leadingInset: leadingInset
+                  )
+            else {
+                hide()
+                return
+            }
+            update(
+                viewportPoint: CGPoint(x: location.x - scrollOffset.x, y: location.y - scrollOffset.y),
+                date: date
+            )
+        case .ended:
+            hide()
+        }
     }
 
     private func scheduleReveal() {
@@ -218,5 +292,876 @@ struct TimelineCuePill: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+/// 甘特/网络图共用的左右离屏节点提示栏。
+/// 仅在自身 `body` 内读取滚动模型的可见范围，滚动时不触发外层画布重建，且零额外数组分配。
+struct TimelineOffscreenCueBar: View {
+    let markers: [TimelineViewportMarker]
+    let visibleXRange: () -> (minX: CGFloat, maxX: CGFloat)?
+    let earlierHelp: String
+    let laterHelp: String
+    let onEarlier: (Date, UUID?) -> Void
+    let onLater: (Date, UUID?) -> Void
+
+    var body: some View {
+        if let range = visibleXRange() {
+            let summary = TimelineViewportMath.offscreenSummary(
+                markers: markers,
+                visibleMinX: range.minX,
+                visibleMaxX: range.maxX
+            )
+            if !summary.isEmpty {
+                HStack(spacing: 8) {
+                    if summary.earlierCount > 0, let date = summary.earlierDate {
+                        TimelineCuePill(
+                            title: "更早 \(summary.earlierCount)",
+                            date: date,
+                            systemImage: "arrow.left",
+                            tint: .orange,
+                            help: earlierHelp,
+                            action: { onEarlier(date, summary.earlierNodeID) }
+                        )
+                    }
+                    if summary.laterCount > 0, let date = summary.laterDate {
+                        TimelineCuePill(
+                            title: "更晚 \(summary.laterCount)",
+                            date: date,
+                            systemImage: "arrow.right",
+                            tint: .blue,
+                            help: laterHelp,
+                            action: { onLater(date, summary.laterNodeID) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Shared Semantic Edge Stroke Style
+
+extension LinkKind {
+    enum EdgeStrokeVariant {
+        case gantt
+        case network
+        case relation
+    }
+
+    func edgeStrokeStyle(
+        variant: EdgeStrokeVariant,
+        isCrossProject: Bool,
+        sourceAlert: Bool = false,
+        isConflictHighlight: Bool = false,
+        colorScheme: ColorScheme = .light
+    ) -> (color: Color, stroke: StrokeStyle) {
+        let cap: CGLineCap = variant == .relation ? .round : .butt
+        if isConflictHighlight {
+            return (.red, StrokeStyle(lineWidth: 2.6, lineCap: cap, dash: [4, 3]))
+        }
+        switch self {
+        case .dependency:
+            let color: Color = sourceAlert
+                ? .red.opacity(0.85)
+                : (variant == .gantt
+                    ? (isCrossProject ? .secondary : .primary.opacity(0.75))
+                    : .primary.opacity(0.82))
+            let dash: [CGFloat]
+            if !isCrossProject {
+                dash = []
+            } else {
+                switch variant {
+                case .gantt: dash = [5, 4]
+                case .network: dash = [6, 4]
+                case .relation: dash = [7, 5]
+                }
+            }
+            return (color, StrokeStyle(lineWidth: variant == .gantt ? 1.75 : 2.0, lineCap: cap, dash: dash))
+        case .sharedEvidence:
+            return (.teal, StrokeStyle(lineWidth: variant == .gantt ? 1.85 : 2.0, lineCap: cap, dash: [6, 3, 2, 3]))
+        case .conflict:
+            return (.red, StrokeStyle(lineWidth: variant == .gantt ? 2.2 : 2.4, lineCap: cap, dash: [4, 3]))
+        case .reference:
+            let color: Color = (variant != .gantt && colorScheme == .dark)
+                ? Color(red: 0.60, green: 0.62, blue: 1.0)
+                : .indigo.opacity(0.85)
+            let dash: [CGFloat] = variant == .relation ? [2, 4] : [3, 4]
+            return (color, StrokeStyle(lineWidth: variant == .gantt ? 1.6 : 1.8, lineCap: cap, dash: dash))
+        }
+    }
+}
+
+extension NetworkLayout.Edge {
+    func semanticStrokeStyle(
+        variant: LinkKind.EdgeStrokeVariant,
+        nodeByID: [UUID: Node],
+        now: Date,
+        colorScheme: ColorScheme = .light
+    ) -> (color: Color, stroke: StrokeStyle) {
+        let kind = linkKind ?? .dependency
+        let sourceAlert = kind == .dependency
+            && (nodeByID[fromID].map { $0.status == .blocked || $0.isOverdue(relativeTo: now) } ?? false)
+        return kind.edgeStrokeStyle(
+            variant: variant,
+            isCrossProject: isCrossProject,
+            sourceAlert: sourceAlert,
+            colorScheme: colorScheme
+        )
+    }
+}
+
+// MARK: - Shared Scope Capsule & Scoped Empty State
+
+/// 单案聚焦 / 案件集 / 侧栏筛选 状态胶囊：甘特、网络图、列表与风险收件箱共用唯一实现。
+struct ScopeStatusCapsule: View {
+    enum Style {
+        case floatingGlass(focusLabel: String, contextSuffix: String)
+        case toolbarChip
+        case banner
+    }
+
+    private struct Descriptor {
+        let tint: Color
+        let dotColor: Color?
+        let icon: String?
+        let title: String
+        let subtitle: String?
+        let help: String
+        let actionTitle: String
+        let action: () -> Void
+    }
+
+    let store: AppStore
+    let scopedProjectCount: Int
+    let style: Style
+
+    var body: some View {
+        if let desc = resolveDescriptor() {
+            switch style {
+            case .floatingGlass, .toolbarChip:
+                let isGlass = if case .floatingGlass = style { true } else { false }
+                Button(action: desc.action) {
+                    HStack(spacing: isGlass ? 6 : 5) {
+                        leadingBadge(desc, dotSize: isGlass ? 7 : 6.5, iconSize: isGlass ? 11 : 11.5, iconWeight: isGlass ? .semibold : .regular)
+                        Text(desc.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: isGlass ? 12 : 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, isGlass ? 12 : 10)
+                    .padding(.vertical, isGlass ? 6 : 5)
+                    .modifier(ScopeChipChrome(isGlass: isGlass, tint: desc.tint))
+                }
+                .buttonStyle(.plain)
+                .help(desc.help)
+
+            case .banner:
+                HStack(spacing: 10) {
+                    leadingBadge(desc, dotSize: 8, iconSize: 12, iconWeight: .semibold)
+                    Text(desc.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let subtitle = desc.subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Button(desc.actionTitle, action: desc.action)
+                        .font(.system(size: 12, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(desc.tint.opacity(0.08), in: Capsule())
+                .overlay { Capsule().strokeBorder(desc.tint.opacity(0.28), lineWidth: 1) }
+            }
+        }
+    }
+
+    private struct ScopeChipChrome: ViewModifier {
+        let isGlass: Bool
+        let tint: Color
+
+        func body(content: Content) -> some View {
+            if isGlass {
+                content
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            } else {
+                content
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func leadingBadge(
+        _ desc: Descriptor,
+        dotSize: CGFloat,
+        iconSize: CGFloat,
+        iconWeight: Font.Weight
+    ) -> some View {
+        if let dotColor = desc.dotColor {
+            Circle().fill(dotColor).frame(width: dotSize, height: dotSize)
+        } else if let icon = desc.icon {
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private func resolveDescriptor() -> Descriptor? {
+        let group = store.activeCaseGroup
+        if let focusedID = store.focusedProjectID {
+            let project = store.project(with: focusedID)
+            let accent = project?.displayColor ?? .accentColor
+            switch style {
+            case .floatingGlass(let focusLabel, let contextSuffix):
+                return Descriptor(
+                    tint: accent,
+                    dotColor: accent,
+                    icon: nil,
+                    title: group == nil ? focusLabel : "返回案件集 · \(group?.name ?? "")",
+                    subtitle: nil,
+                    help: group == nil
+                        ? "取消单案聚焦，\(contextSuffix.isEmpty ? "显示全部在办案件" : "查看全部在办案件\(contextSuffix)")"
+                        : "返回案件集「\(group?.name ?? "")」总览",
+                    actionTitle: "",
+                    action: { store.focusedProjectID = nil }
+                )
+            case .toolbarChip:
+                guard let project else { return nil }
+                return Descriptor(
+                    tint: accent,
+                    dotColor: accent,
+                    icon: nil,
+                    title: group == nil ? "查看全部\(store.vocabulary.projectNoun)" : "返回案件集",
+                    subtitle: nil,
+                    help: group == nil
+                        ? "退出「\(project.name)」聚焦，显示\(store.vocabulary.allProjectsTitle)"
+                        : "返回案件集「\(group?.name ?? "")」总览",
+                    actionTitle: "",
+                    action: { withAnimation(.snappy(duration: 0.18)) { store.focusedProjectID = nil } }
+                )
+            case .banner:
+                guard let project else { return nil }
+                return Descriptor(
+                    tint: accent,
+                    dotColor: accent,
+                    icon: nil,
+                    title: group == nil
+                        ? "正在聚焦「\(project.name)」"
+                        : "案件集「\(group?.name ?? "")」· 正在查看「\(project.name)」",
+                    subtitle: project.caseNumber.trimmedNonEmpty,
+                    help: "",
+                    actionTitle: group == nil ? "查看全部\(store.vocabulary.projectNoun)" : "返回案件集",
+                    action: { withAnimation(.snappy(duration: 0.2)) { store.focusedProjectID = nil } }
+                )
+            }
+        }
+        if let group {
+            let title: String
+            let help: String
+            switch style {
+            case .floatingGlass(_, let contextSuffix):
+                title = "案件集：\(group.name) · \(scopedProjectCount) 案"
+                help = "退出案件集，\(contextSuffix.isEmpty ? "显示全部在办案件" : "查看全部在办案件\(contextSuffix)")"
+            case .toolbarChip:
+                title = "案件集：\(group.name) · \(scopedProjectCount) 案"
+                help = "退出案件集，显示全部在办案件节点"
+            case .banner:
+                title = "案件集「\(group.name)」 · 共 \(scopedProjectCount) 件\(store.vocabulary.projectNoun)"
+                help = ""
+            }
+            return Descriptor(
+                tint: .accentColor,
+                dotColor: nil,
+                icon: "folder.fill",
+                title: title,
+                subtitle: nil,
+                help: help,
+                actionTitle: "退出案件集",
+                action: { store.clearCaseFocus() }
+            )
+        }
+        if store.caseFilter.isActive {
+            switch style {
+            case .floatingGlass:
+                return Descriptor(
+                    tint: .accentColor,
+                    dotColor: nil,
+                    icon: nil,
+                    title: "筛选：\(store.caseFilter.summaryText) (\(scopedProjectCount)案)",
+                    subtitle: nil,
+                    help: "清除侧栏筛选，显示全部在办案件",
+                    actionTitle: "",
+                    action: { store.resetCaseFilter() }
+                )
+            case .toolbarChip:
+                return Descriptor(
+                    tint: .accentColor,
+                    dotColor: nil,
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    title: "侧栏筛选：\(store.caseFilter.summaryText)",
+                    subtitle: nil,
+                    help: "清除侧栏筛选，显示全部在办案件节点",
+                    actionTitle: "",
+                    action: { store.resetCaseFilter() }
+                )
+            case .banner:
+                return Descriptor(
+                    tint: .accentColor,
+                    dotColor: nil,
+                    icon: "line.3.horizontal.decrease.circle.fill",
+                    title: "侧栏筛选中：\(store.caseFilter.summaryText) · 共 \(scopedProjectCount) 件\(store.vocabulary.projectNoun)",
+                    subtitle: nil,
+                    help: "",
+                    actionTitle: "清除筛选",
+                    action: { store.resetCaseFilter() }
+                )
+            }
+        }
+        return nil
+    }
+}
+
+/// 甘特、网络图与列表共用的 4 分支作用域空状态（单案聚焦 / 案件集 / 侧栏筛选 / 全部或仅归档）。
+struct ScopedNodesEmptyState: View {
+    let store: AppStore
+    let systemImage: String
+    let viewNoun: String
+    let unfocusLabel: String
+    var emptyNodesDescription: String = "新建一个节点，开始规划你的案件时间轴。"
+
+    var body: some View {
+        let isFocused = store.focusedProjectID != nil
+        let focusedGroup = store.activeCaseGroup
+        let isGrouped = store.focusedProjectID == nil && focusedGroup != nil
+        let isFiltered = store.focusedProjectID == nil && !isGrouped && store.caseFilter.isActive
+        let focusedName = store.focusedProjectID.flatMap { store.project(with: $0)?.name }
+
+        ContentUnavailableView {
+            Label(
+                isFocused
+                    ? "「\(focusedName ?? "当前案件")」还没有节点"
+                    : (isGrouped
+                        ? "案件集「\(focusedGroup?.name ?? "")」暂无可显示的节点"
+                        : (isFiltered
+                            ? "当前侧栏筛选下暂无可显示的节点"
+                            : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点"))),
+                systemImage: systemImage
+            )
+        } description: {
+            Text(
+                isFocused
+                    ? (focusedGroup == nil
+                        ? "可为该案件新建节点，或切回查看全部案件的\(viewNoun)。"
+                        : "可为该案件新建节点，或返回案件集查看组内\(viewNoun)。")
+                    : (isGrouped
+                        ? "组内案件可能已归档或尚无节点，可退出案件集查看全部案件。"
+                        : (isFiltered
+                            ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
+                            : (store.data.nodes.isEmpty
+                                ? emptyNodesDescription
+                                : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。")))
+            )
+        } actions: {
+            if isFocused {
+                Button(focusedGroup == nil ? unfocusLabel : "返回案件集") {
+                    store.focusedProjectID = nil
+                }
+                .buttonStyle(.bordered)
+            } else if isGrouped {
+                Button("退出案件集") { store.clearCaseFocus() }
+                    .buttonStyle(.bordered)
+            } else if isFiltered {
+                Button("清除侧栏筛选") { store.resetCaseFilter() }
+                    .buttonStyle(.bordered)
+            } else if !store.data.nodes.isEmpty && !store.showArchivedProjects {
+                Button("显示已归档案件") { store.showArchivedProjects = true }
+                    .buttonStyle(.bordered)
+            }
+            Button("新建节点") { _ = store.addNode() }
+                .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WarmCanvasBackground())
+    }
+}
+
+/// 推迟提醒快捷菜单：闹钟横幅与期限收件箱共用。
+struct SnoozeReminderMenu: View {
+    let store: AppStore
+    let nodeID: UUID
+    let ruleID: UUID
+    var labelFont: Font? = nil
+
+    var body: some View {
+        Menu {
+            ForEach(SnoozeOption.allCases) { option in
+                Button(option.label) {
+                    store.snoozeReminder(nodeID: nodeID, ruleID: ruleID, option: option)
+                }
+            }
+        } label: {
+            Label("推迟", systemImage: "clock.arrow.circlepath")
+                .font(labelFont)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .controlSize(.small)
+    }
+}
+
+// MARK: - Shared Timeline Scroll / Zoom / Context Menu
+
+/// 甘特与网络图共用的滚动偏移持有者：连续坐标仅被固定 Chrome/Canvas 观察，
+/// 正文条形与卡片只读 240pt 量化桶，手势数学直接读无观察 `rawOffset`。
+@MainActor
+@Observable
+final class TimelineScrollModel {
+    var offsetX: CGFloat = 0
+    var offsetY: CGFloat = 0
+    var visibleRect: CGRect = .zero
+    var verticalBucket: Int = 0
+    var viewportHeightBucket: Int = 0
+    @ObservationIgnored var rawOffset: CGPoint = .zero
+
+    func update(to point: CGPoint) {
+        let clamped = CGPoint(x: max(0, point.x), y: max(0, point.y))
+        rawOffset = clamped
+        if abs(clamped.x - offsetX) > 0.05 { offsetX = clamped.x }
+        if abs(clamped.y - offsetY) > 0.05 { offsetY = clamped.y }
+        let nextBucket = Int(floor(clamped.y / 240))
+        if nextBucket != verticalBucket { verticalBucket = nextBucket }
+    }
+
+    func update(to rect: CGRect) {
+        rawOffset = CGPoint(x: max(0, rect.minX), y: max(0, rect.minY))
+        if abs(rect.minX - visibleRect.minX) > 0.5
+            || abs(rect.minY - visibleRect.minY) > 0.5
+            || abs(rect.width - visibleRect.width) > 0.5
+            || abs(rect.height - visibleRect.height) > 0.5 {
+            visibleRect = rect
+        }
+        let nextBucket = Int(floor(max(0, rect.minY) / 240))
+        let nextHeightBucket = Int(ceil(max(0, rect.height) / 240))
+        if nextBucket != verticalBucket { verticalBucket = nextBucket }
+        if nextHeightBucket != viewportHeightBucket { viewportHeightBucket = nextHeightBucket }
+    }
+
+    func verticalRange(virtualize: Bool, viewportHeight: CGFloat? = nil) -> (minY: CGFloat, maxY: CGFloat) {
+        guard virtualize else { return (-.greatestFiniteMagnitude, .greatestFiniteMagnitude) }
+        let baseY = CGFloat(verticalBucket) * 240
+        let maxY = viewportHeight.map { baseY + $0 + 1200 }
+            ?? (CGFloat(verticalBucket + max(viewportHeightBucket, 4)) * 240 + 1200)
+        return (baseY - 960, maxY)
+    }
+}
+
+struct TimelineZoomAnchor {
+    var viewportPoint: CGPoint
+    var contentX: CGFloat
+    var startPxPerDay: CGFloat
+}
+
+struct TimelineMagnifyState {
+    var pxPerDay: CGFloat
+    var anchor: TimelineZoomAnchor
+}
+
+enum TimelineCanvasControl {
+    static func clamp(_ value: CGFloat, in range: ClosedRange<CGFloat>) -> CGFloat {
+        min(range.upperBound, max(range.lowerBound, value))
+    }
+
+    static func scrollInstant(canvasID: String, anchor: UnitPoint, proxy: ScrollViewProxy) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(canvasID, anchor: anchor)
+        }
+    }
+
+    static func zoomBy(
+        _ factor: CGFloat,
+        viewport: CGSize,
+        range: ClosedRange<CGFloat>,
+        currentOffsetX: CGFloat,
+        pxPerDay: inout CGFloat,
+        pendingAnchor: inout TimelineZoomAnchor?
+    ) {
+        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        pendingAnchor = TimelineZoomAnchor(
+            viewportPoint: center,
+            contentX: currentOffsetX + center.x,
+            startPxPerDay: pxPerDay
+        )
+        pxPerDay = clamp(pxPerDay * factor, in: range)
+    }
+
+    static func magnifyGesture(
+        viewport: CGSize,
+        range: ClosedRange<CGFloat>,
+        currentOffsetX: @escaping () -> CGFloat,
+        pxPerDay: Binding<CGFloat>,
+        magnifyStart: Binding<TimelineMagnifyState?>,
+        pendingAnchor: Binding<TimelineZoomAnchor?>
+    ) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                if magnifyStart.wrappedValue == nil {
+                    let point = CGPoint(
+                        x: value.startAnchor.x * viewport.width,
+                        y: value.startAnchor.y * viewport.height
+                    )
+                    let cur = pxPerDay.wrappedValue
+                    magnifyStart.wrappedValue = TimelineMagnifyState(
+                        pxPerDay: cur,
+                        anchor: TimelineZoomAnchor(
+                            viewportPoint: point,
+                            contentX: currentOffsetX() + point.x,
+                            startPxPerDay: cur
+                        )
+                    )
+                }
+                guard let start = magnifyStart.wrappedValue else { return }
+                pendingAnchor.wrappedValue = start.anchor
+                pxPerDay.wrappedValue = clamp(start.pxPerDay * value.magnification, in: range)
+            }
+            .onEnded { _ in
+                magnifyStart.wrappedValue = nil
+                pendingAnchor.wrappedValue = nil
+            }
+    }
+
+    static func applyZoomAnchor(
+        _ anchor: TimelineZoomAnchor?,
+        newPx: CGFloat,
+        leadingInset: CGFloat,
+        currentOffsetY: CGFloat,
+        viewport: CGSize,
+        contentSize: CGSize,
+        canvasID: String,
+        proxy: ScrollViewProxy
+    ) {
+        guard let anchor else { return }
+        let days = (anchor.contentX - leadingInset) / anchor.startPxPerDay
+        let newOffsetX = leadingInset + days * newPx - anchor.viewportPoint.x
+        let maxOffsetX = max(0, contentSize.width - viewport.width)
+        let fractionX = maxOffsetX > 0 ? min(1, max(0, newOffsetX / maxOffsetX)) : 0
+        let maxOffsetY = max(0, contentSize.height - viewport.height)
+        let fractionY = maxOffsetY > 0 ? min(1, max(0, currentOffsetY / maxOffsetY)) : 0
+        scrollInstant(canvasID: canvasID, anchor: UnitPoint(x: fractionX, y: fractionY), proxy: proxy)
+    }
+}
+
+extension AppStore {
+    /// 为父节点快速追加子任务或条件分支（清空当前选中，避免误建无关先决依赖）。
+    func addChildNode(parent: Node, kind: NodeKind) {
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
+        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        selectedNodeID = nil
+        guard var created = addNode(title: kind == .branch ? "新条件分支" : "新子任务", projectID: parent.projectID) else {
+            return
+        }
+        created.kind = kind
+        created.parentID = parent.id
+        created.start = start
+        created.end = end
+        created.includesTime = false
+        updateNode(created)
+    }
+}
+
+/// 甘特、网络图与列表共用的节点右键快捷菜单。
+struct NodeContextMenu: View {
+    let store: AppStore
+    let node: Node
+    var includeChildActions: Bool = true
+
+    var body: some View {
+        Menu(includeChildActions ? "更改状态" : "设置状态") {
+            ForEach(NodeStatus.allCases) { status in
+                Button { store.setStatus(node.id, status) } label: {
+                    Label(status.label, systemImage: status.systemImage)
+                }
+                .disabled(includeChildActions && node.status == status)
+            }
+        }
+        if includeChildActions {
+            Button { store.addChildNode(parent: node, kind: .task) } label: {
+                Label("添加子任务", systemImage: NodeKind.task.systemImage)
+            }
+            Button { store.addChildNode(parent: node, kind: .branch) } label: {
+                Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
+            }
+        } else {
+            Divider()
+        }
+        Button { store.focusInRelationGraph(.node(node.id)) } label: {
+            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
+        }
+        if includeChildActions { Divider() }
+        Button(role: .destructive) { store.pendingDeleteNodeID = node.id } label: {
+            Label("删除节点", systemImage: "trash")
+        }
+    }
+}
+
+// MARK: - Shared Modal Sheet Chrome, Pickers & Utilities
+
+struct ModalSheetChrome<Header: View, Content: View, Footer: View>: View {
+    var footerVerticalPadding: CGFloat = 12
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let footer: () -> Footer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header()
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+            Divider()
+            content()
+            Divider()
+            footer()
+                .padding(.horizontal, 20)
+                .padding(.vertical, footerVerticalPadding)
+        }
+    }
+}
+
+struct ModalSheetConfirmFooter<Leading: View>: View {
+    let primaryTitle: String
+    var primaryDisabled: Bool = false
+    var primaryDefaultAction: Bool = true
+    let onCancel: () -> Void
+    let onPrimary: () -> Void
+    @ViewBuilder let leading: () -> Leading
+
+    var body: some View {
+        HStack(spacing: 10) {
+            leading()
+            Spacer()
+            Button("取消", action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            if primaryDefaultAction {
+                Button(primaryTitle, action: onPrimary)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(primaryDisabled)
+            } else {
+                Button(primaryTitle, action: onPrimary)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(primaryDisabled)
+            }
+        }
+    }
+}
+
+extension ModalSheetConfirmFooter where Leading == EmptyView {
+    init(
+        primaryTitle: String,
+        primaryDisabled: Bool = false,
+        primaryDefaultAction: Bool = true,
+        onCancel: @escaping () -> Void,
+        onPrimary: @escaping () -> Void
+    ) {
+        self.init(
+            primaryTitle: primaryTitle,
+            primaryDisabled: primaryDisabled,
+            primaryDefaultAction: primaryDefaultAction,
+            onCancel: onCancel,
+            onPrimary: onPrimary,
+            leading: { EmptyView() }
+        )
+    }
+}
+
+/// 空白欢迎页与偏好设置共用的 2 列行业模板选择网格。
+struct WorkspaceTemplateGrid: View {
+    enum FooterStyle { case chips, termLines }
+
+    let store: AppStore
+    let footerStyle: FooterStyle
+
+    var body: some View {
+        let spacing: CGFloat = footerStyle == .chips ? 12 : 10
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: spacing), GridItem(.flexible(), spacing: spacing)],
+            spacing: spacing
+        ) {
+            ForEach(WorkspaceTemplate.allCases) { template in
+                templateCard(template)
+            }
+        }
+    }
+
+    private func templateCard(_ template: WorkspaceTemplate) -> some View {
+        let selected = store.data.workspaceTemplate == template
+        let vocabulary = template.vocabulary
+        let isChips = footerStyle == .chips
+        let radius: CGFloat = isChips ? 12 : 10
+
+        return Button { store.setWorkspaceTemplate(template) } label: {
+            VStack(alignment: .leading, spacing: isChips ? 8 : 7) {
+                HStack(spacing: isChips ? 8 : 7) {
+                    Image(systemName: template.systemImage)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    Text(template.title)
+                        .font(.system(size: isChips ? 13.5 : 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: isChips ? 13 : 12))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                Text(template.subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if isChips {
+                    Spacer(minLength: 2)
+                    HStack(spacing: 5) {
+                        ForEach([vocabulary.projectNoun, vocabulary.codeLabel, vocabulary.hardDeadlineLabel], id: \.self) { text in
+                            Text(text)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                    }
+                } else {
+                    Divider().opacity(0.5)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach([("称呼", vocabulary.projectNoun), ("编号", vocabulary.codeLabel), ("死线", vocabulary.hardDeadlineLabel)], id: \.0) { label, value in
+                            HStack(spacing: 4) {
+                                Text(label).foregroundStyle(.tertiary)
+                                Text(value).foregroundStyle(.secondary)
+                            }
+                            .font(.system(size: 9.5))
+                            .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .padding(isChips ? 12 : 11)
+            .frame(maxWidth: .infinity, minHeight: isChips ? 128 : 130, alignment: .topLeading)
+            .background(
+                selected ? Color.accentColor.opacity(isChips ? 0.09 : 0.08) : Color.primary.opacity(0.035),
+                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        selected ? Color.accentColor.opacity(isChips ? 0.6 : 0.55) : Color.secondary.opacity(0.16),
+                        lineWidth: selected ? (isChips ? 1.5 : 1.4) : 1
+                    )
+            }
+        }
+        .buttonStyle(.plain)
+        .help("切换为「\(template.title)」工作区模板")
+    }
+}
+
+/// 详情页与设置页共用的「时 / 分」下拉选择器对。
+struct HourMinutePicker: View {
+    @Binding var hour: Int
+    @Binding var minute: Int
+    let minuteOptions: [Int]
+    var pickerWidth: CGFloat = 74
+    var disabled: Bool = false
+
+    var body: some View {
+        Picker("时", selection: $hour) {
+            ForEach(0..<24, id: \.self) { h in
+                Text(String(format: "%02d时", h)).tag(h)
+            }
+        }
+        .labelsHidden()
+        .frame(width: pickerWidth)
+        .disabled(disabled)
+
+        Picker("分", selection: $minute) {
+            ForEach(minuteOptions, id: \.self) { m in
+                Text(String(format: "%02d分", m)).tag(m)
+            }
+        }
+        .labelsHidden()
+        .frame(width: pickerWidth)
+        .disabled(disabled)
+    }
+}
+
+/// 卷宗文件拖放 URL 解析（InspectorView 与 DocumentManagerSheet 共用）。
+func loadDroppedFileURLs(
+    _ providers: [NSItemProvider],
+    onURL: @escaping @MainActor (URL) -> Void
+) -> Bool {
+    for provider in providers {
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL? = if let data = item as? Data {
+                URL(dataRepresentation: data, relativeTo: nil)
+            } else if let directURL = item as? URL {
+                directURL
+            } else if let nsURL = item as? NSURL {
+                nsURL as URL
+            } else {
+                nil
+            }
+            guard let url else { return }
+            DispatchQueue.main.async { onURL(url) }
+        }
+    }
+    return true
+}
+
+extension View {
+    /// 载入示范数据 / 清空工作区 确认弹窗（ContentView 与 WorkspaceSettingsSheet 共用）。
+    func workspaceResetDialogs(
+        store: AppStore,
+        showDemo: Binding<Bool>,
+        showClear: Binding<Bool>,
+        demoMessage: String? = nil,
+        onDemoLoaded: (() -> Void)? = nil,
+        onCleared: (() -> Void)? = nil
+    ) -> some View {
+        self
+            .confirmationDialog("载入当前行业示范数据？", isPresented: showDemo, titleVisibility: .visible) {
+                Button("替换为示范数据", role: .destructive) {
+                    store.loadDemoDataForCurrentTemplate()
+                    onDemoLoaded?()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(demoMessage ?? "当前数据将被「\(store.data.workspaceTemplate.title)」示范数据替换，可使用 ⌘Z 撤销。")
+            }
+            .confirmationDialog("清空为空白工作区？", isPresented: showClear, titleVisibility: .visible) {
+                Button("清空并回到空白页", role: .destructive) {
+                    store.resetToEmptyWorkspace()
+                    onCleared?()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将清空当前所有\(store.vocabulary.projectNoun)、节点与关联，保留「\(store.data.workspaceTemplate.title)」行业模板与每日自动备份。可使用 ⌘Z 撤销。")
+            }
     }
 }

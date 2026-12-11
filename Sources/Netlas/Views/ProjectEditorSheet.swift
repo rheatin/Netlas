@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// 编辑器内的当事人草稿行：要么引用人员库已有人员，要么是待新建的人员姓名。
-struct PartyDraft: Identifiable {
+struct PartyDraft: Identifiable, Equatable {
     var id = UUID()
     var personId: UUID?
     var newName: String = ""
@@ -40,6 +40,7 @@ struct ProjectEditorSheet: View {
     @State private var ledgerClosedDate: String
     @State private var ledgerLawyerContact: String
     @State private var ledgerCaseSummary: String
+    @State private var liveConflicts: [InterestConflict] = []
 
     init(store: AppStore, project: Project? = nil) {
         self.store = store
@@ -111,8 +112,8 @@ struct ProjectEditorSheet: View {
         }
     }
 
-    private var liveConflicts: [InterestConflict] {
-        store.interestConflictsForDraft(
+    private func refreshLiveConflicts() {
+        liveConflicts = store.interestConflictsForDraft(
             projectID: project?.id,
             draftParties: resolvedDraftPartiesForCheck,
             draftName: name
@@ -120,11 +121,9 @@ struct ProjectEditorSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ModalSheetChrome {
             headerBar
-
-            Divider()
-
+        } content: {
             Form {
                 Section("\(vocabulary.projectNoun)信息") {
                     TextField("\(vocabulary.projectNoun)名称", text: $name, prompt: Text("例：\(vocabulary.projectNoun)名称"))
@@ -360,15 +359,33 @@ struct ProjectEditorSheet: View {
             }
             .formStyle(.grouped)
             .animation(.easeInOut(duration: 0.22), value: color == .custom)
-
-            Divider()
-
-            footerBar
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: isEditing ? "保存" : "创建",
+                primaryDisabled: !canSave,
+                onCancel: { dismiss() },
+                onPrimary: save
+            )
         }
         // 高度只给上限不给理想值：内容过高（取色器展开、多名当事人）时 Form 内部滚动，
         // 页脚（取消/保存）始终钉在 sheet 底部，不被撑出窗口。
         .frame(width: 440)
         .frame(maxHeight: 680)
+        .onAppear {
+            refreshLiveConflicts()
+        }
+        .onChange(of: partyDrafts) { _, _ in
+            refreshLiveConflicts()
+        }
+        .onChange(of: name) { _, _ in
+            refreshLiveConflicts()
+        }
+        .onChange(of: isArchived) { _, _ in
+            refreshLiveConflicts()
+        }
+        .onChange(of: store.dataRevision) { _, _ in
+            refreshLiveConflicts()
+        }
     }
 
     // MARK: - 标识颜色格
@@ -495,32 +512,6 @@ struct ProjectEditorSheet: View {
             .background(Color.primary.opacity(0.05), in: Capsule())
             .accessibilityLabel("标识颜色：\(color == .custom ? "自定义 \(workingCustomHex)" : color.label)")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
-
-    private var footerBar: some View {
-        HStack {
-            Spacer()
-            Button("取消") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Button(isEditing ? "保存" : "创建") {
-                save()
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!canSave)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-    }
-
-    private func normalizedOptional(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// 草稿行 → 存储层原子提交输入：新建行现场建人员，已有行引用人员库；空名行跳过。
@@ -561,8 +552,8 @@ struct ProjectEditorSheet: View {
             name: trimmedName,
             color: color,
             customColorHex: color == .custom ? workingCustomHex : nil,
-            caseNumber: normalizedOptional(caseNumber),
-            court: normalizedOptional(court),
+            caseNumber: caseNumber.trimmedNonEmpty,
+            court: court.trimmedNonEmpty,
             parties: editorPartyInputs(),
             blueprintID: isEditing ? nil : selectedBlueprintID,
             folderPath: folderBinding.path,

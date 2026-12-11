@@ -81,7 +81,7 @@ struct PersonLibraryView: View {
                             PersonListRow(
                                 person: person,
                                 isSelected: store.selectedPersonID == person.id,
-                                caseCount: store.caseCount(forPerson: person.id),
+                                caseCount: store.referenceCount(forPerson: person.id),
                                 conflictCount: store.interestConflicts(involvingPerson: person.id).count,
                                 onSelect: { store.selectedPersonID = person.id }
                             )
@@ -251,8 +251,8 @@ struct PersonLibraryView: View {
                 let name = editName.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty { updated.name = name }
                 updated.kind = editKind
-                updated.phone = editPhone.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                updated.note = editNote.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                updated.phone = editPhone.trimmedNonEmpty
+                updated.note = editNote.trimmedNonEmpty
                 store.updatePerson(updated)
             }
             .buttonStyle(.bordered)
@@ -357,7 +357,7 @@ struct PersonLibraryView: View {
                             fromId: person.id,
                             toId: targetID,
                             type: newRelationType,
-                            note: newRelationNote.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                            note: newRelationNote.trimmedNonEmpty
                         )
                         if added == nil {
                             relationError = "该人员关系已存在"
@@ -522,8 +522,4 @@ private struct PersonListRow: View, Equatable {
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture(perform: onSelect)
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

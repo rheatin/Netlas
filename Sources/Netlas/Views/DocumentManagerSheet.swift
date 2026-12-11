@@ -45,9 +45,9 @@ struct DocumentManagerSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ModalSheetChrome(footerVerticalPadding: 10) {
             header
-            Divider()
+        } content: {
             filterBar
             if boundFolder != nil {
                 Divider()
@@ -55,8 +55,17 @@ struct DocumentManagerSheet: View {
             }
             Divider()
             documentList
-            Divider()
-            footer
+        } footer: {
+            HStack(spacing: 8) {
+                Image(systemName: "link")
+                    .font(.system(size: 10))
+                Text("默认原地引用，改名或移动不断链；移除仅解除关联，不删除原件。")
+                    .font(.system(size: 10.5))
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .foregroundStyle(.secondary)
         }
         .frame(width: 680, height: 520)
         .background(WarmCanvasBackground())
@@ -103,8 +112,6 @@ struct DocumentManagerSheet: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     // MARK: - Filters
@@ -398,25 +405,6 @@ struct DocumentManagerSheet: View {
         .fixedSize()
     }
 
-    // MARK: - Footer
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "link")
-                .font(.system(size: 10))
-            Text("默认原地引用，改名或移动不断链；移除仅解除关联，不删除原件。")
-                .font(.system(size: 10.5))
-            Spacer()
-            Button("完成") {
-                dismiss()
-            }
-            .keyboardShortcut(.defaultAction)
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-    }
-
     // MARK: - Actions
 
     private func addPickedFiles() {
@@ -437,29 +425,13 @@ struct DocumentManagerSheet: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        for provider in providers {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let directURL = item as? URL {
-                    url = directURL
-                } else if let nsURL = item as? NSURL {
-                    url = nsURL as URL
-                } else {
-                    url = nil
-                }
-                guard let url else { return }
-                DispatchQueue.main.async {
-                    store.addAttachments(
-                        to: nodeID,
-                        urls: [url],
-                        moveIntoCaseFolder: moveIntoCaseFolder && boundFolder != nil
-                    )
-                }
-            }
+        loadDroppedFileURLs(providers) { url in
+            store.addAttachments(
+                to: nodeID,
+                urls: [url],
+                moveIntoCaseFolder: moveIntoCaseFolder && boundFolder != nil
+            )
         }
-        return true
     }
 
     // MARK: - Bindings

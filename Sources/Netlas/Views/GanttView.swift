@@ -1,25 +1,5 @@
 import AppKit
 import SwiftUI
-import Observation
-
-/// 甘特滚动偏移的唯一持有者：只被固定 Chrome/虚拟化桶读取。
-/// 普通条形与正文不读取它，横向滚动不会重建 200 根条形。
-@MainActor
-@Observable
-final class GanttScrollModel {
-    var offsetX: CGFloat = 0
-    var offsetY: CGFloat = 0
-    var verticalBucket: Int = 0
-
-    func update(to point: CGPoint) {
-        if abs(point.x - offsetX) > 0.05 { offsetX = point.x }
-        if abs(point.y - offsetY) > 0.05 { offsetY = point.y }
-        let nextBucket = Int(floor(max(0, point.y) / 240))
-        if nextBucket != verticalBucket {
-            verticalBucket = nextBucket
-        }
-    }
-}
 
 /// 时间轴（甘特网格）：按案件/项目分组的行，周网格线，条形按 6 种状态语义着色，
 /// 逾期绯红警示、法定死线盾牌标、清单进度与倒计时微标、4 类关联语义边线，今天红线。
@@ -46,17 +26,16 @@ struct GanttView: View {
 
     /// 每天像素数 = 时间刻度。默认 22，范围 9–55（即 0.4–2.5 倍）。
     @State private var pxPerDay: CGFloat = 22
-    @State private var scrollModel = GanttScrollModel()
+    @State private var scrollModel = TimelineScrollModel()
     /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
     @State private var didInitialFit = false
-    private let minScale: CGFloat = 9
-    private let maxScale: CGFloat = 55
+    private let scaleRange: ClosedRange<CGFloat> = 9...55
     private let baseScale: CGFloat = 22
 
     @State private var layoutMemo = LayoutMemo<GanttLayout.Result>()
     /// 待执行的锚点补偿（与 NetworkGraphView 同一套缩放数学）。
-    @State private var pendingAnchor: ZoomAnchor?
-    @State private var magnifyStart: (pxPerDay: CGFloat, anchor: ZoomAnchor)?
+    @State private var pendingAnchor: TimelineZoomAnchor?
+    @State private var magnifyStart: TimelineMagnifyState?
     @State private var activeDrag: ActiveBarDrag?
     @State private var pendingStatutoryReschedule: PendingStatutoryReschedule?
     @State private var hoverDateModel = TimelineHoverDateModel()
@@ -64,12 +43,6 @@ struct GanttView: View {
 
     private var nodeListWidth: CGFloat {
         showsNodeList ? GanttLayout.headerWidth : 0
-    }
-
-    struct ZoomAnchor {
-        var viewportPoint: CGPoint
-        var contentX: CGFloat
-        var startPxPerDay: CGFloat
     }
 
     var body: some View {
@@ -85,64 +58,19 @@ struct GanttView: View {
     }
 
     private var emptyState: some View {
-        let isFocused = store.focusedProjectID != nil
-        let focusedGroup = store.activeCaseGroup
-        let isGrouped = store.focusedProjectID == nil && focusedGroup != nil
-        let isFiltered = store.focusedProjectID == nil && !isGrouped && store.caseFilter.isActive
-        let focusedName = store.focusedProjectID.flatMap { store.project(with: $0)?.name }
-        return ContentUnavailableView {
-            Label(
-                isFocused
-                    ? "「\(focusedName ?? "当前案件")」还没有节点"
-                    : (isGrouped
-                        ? "案件集「\(focusedGroup?.name ?? "")」暂无可显示的节点"
-                        : (isFiltered
-                            ? "当前侧栏筛选下暂无可显示的节点"
-                            : (store.data.nodes.isEmpty ? "还没有节点" : "当前没有在办案件节点"))),
-                systemImage: "chart.bar"
-            )
-        } description: {
-            Text(
-                isFocused
-                    ? (focusedGroup == nil
-                        ? "可为该案件新建节点，或切回查看全部案件的时间轴。"
-                        : "可为该案件新建节点，或返回案件集查看组内时间轴。")
-                    : (isGrouped
-                        ? "组内案件可能已归档或尚无节点，可退出案件集查看全部案件。"
-                        : (isFiltered
-                            ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
-                            : (store.data.nodes.isEmpty
-                                ? "新建一个节点，开始规划你的案件时间轴。"
-                                : "所有包含节点的案件已归档，可切换显示已归档案件或新建节点。")))
-            )
-        } actions: {
-            if isFocused {
-                Button(focusedGroup == nil ? "显示全部案件" : "返回案件集") {
-                    store.focusedProjectID = nil
-                }
-                    .buttonStyle(.bordered)
-            } else if isGrouped {
-                Button("退出案件集") { store.clearCaseFocus() }
-                    .buttonStyle(.bordered)
-            } else if isFiltered {
-                Button("清除侧栏筛选") { store.resetCaseFilter() }
-                    .buttonStyle(.bordered)
-            } else if !store.data.nodes.isEmpty && !store.showArchivedProjects {
-                Button("显示已归档案件") { store.showArchivedProjects = true }
-                    .buttonStyle(.bordered)
-            }
-            Button("新建节点") { _ = store.addNode() }
-                .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WarmCanvasBackground())
+        ScopedNodesEmptyState(
+            store: store,
+            systemImage: "chart.bar",
+            viewNoun: "时间轴",
+            unfocusLabel: "显示全部案件"
+        )
         .navigationTitle("时间轴")
     }
 
     private var ganttBody: some View {
         ScrollViewReader { scrollProxy in
             GeometryReader { proxy in
-                let now = minuteQuantizedNow()
+                let now = Date.minuteQuantizedNow
                 let scopedNodes = store.scopedNodes
                 let scopedProjects = store.scopedProjects
                 let scopedIDs = Set(scopedNodes.map(\.id))
@@ -154,12 +82,10 @@ struct GanttView: View {
 
                 let layout = layoutMemo.resolve(
                     key: layoutKey(
-                        nodes: scopedNodes,
-                        projects: scopedProjects,
-                        links: visibleLinks,
+                        dataRevision: store.dataRevision,
+                        todayDayOrdinal: CalendarDayIndex.dayOrdinal(for: now),
+                        scopeHash: store.layoutScopeHash,
                         scale: pxPerDay,
-                        // 选中态不再参与布局哈希：点击节点时时间轴几何 100% 复用。
-                        related: nil,
                         headerWidth: nodeListWidth
                     )
                 ) {
@@ -199,7 +125,15 @@ struct GanttView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.selectedNodeID = nil }
                                 .onContinuousHover { phase in
-                                    handleTimelineHover(phase, layout: layout)
+                                    hoverDateModel.handleHover(
+                                        phase,
+                                        minX: nodeListWidth,
+                                        maxX: nodeListWidth + layout.timelineWidth,
+                                        origin: layout.origin,
+                                        pxPerDay: pxPerDay,
+                                        leadingInset: nodeListWidth,
+                                        scrollOffset: scrollModel.rawOffset
+                                    )
                                 }
 
                             // 视口尺寸背景 Canvas（周末带 / 日·周网格线 / 分组横带 / 今天列）
@@ -230,7 +164,11 @@ struct GanttView: View {
                                         }
                                     ),
                                     edgeStyle: { edge, nodes, date in
-                                        edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
+                                        edge.semanticStrokeStyle(
+                                            variant: .gantt,
+                                            nodeByID: nodes,
+                                            now: date
+                                        )
                                     }
                                 )
                             }
@@ -256,99 +194,33 @@ struct GanttView: View {
                         )
                         .id("netlas-gantt-canvas")
                         .background {
-                            ScrollOffsetObserver { point in
-                                scrollModel.update(to: CGPoint(
-                                    x: max(0, point.x),
-                                    y: max(0, point.y)
-                                ))
-                            }
+                            ScrollOffsetObserver { scrollModel.update(to: $0) }
                         }
                     }
-                    .simultaneousGesture(magnifyGesture(viewport: proxy.size))
+                    .simultaneousGesture(TimelineCanvasControl.magnifyGesture(
+                        viewport: proxy.size,
+                        range: scaleRange,
+                        currentOffsetX: { scrollModel.rawOffset.x },
+                        pxPerDay: $pxPerDay,
+                        magnifyStart: $magnifyStart,
+                        pendingAnchor: $pendingAnchor
+                    ))
 
                     LegendView()
                         .padding(12)
                         .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
                 }
                 .overlay(alignment: .topTrailing) {
-                    if let focusedID = store.focusedProjectID {
-                        let accent = store.project(with: focusedID)?.displayColor ?? .accentColor
-                        let group = store.activeCaseGroup
-                        Button {
-                            store.focusedProjectID = nil
-                        } label: {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(accent)
-                                    .frame(width: 7, height: 7)
-                                Text(group == nil
-                                    ? "聚焦案件 · 显示全部"
-                                    : "返回案件集 · \(group?.name ?? "")")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, GanttLayout.weekHeaderHeight + 10)
-                        .padding(.trailing, 14)
-                        .help(group == nil
-                            ? "取消单案聚焦，显示全部在办案件"
-                            : "返回案件集「\(group?.name ?? "")」总览")
-                    } else if let group = store.activeCaseGroup {
-                        Button {
-                            store.clearCaseFocus()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text("案件集：\(group.name) · \(scopedProjects.count) 案")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, GanttLayout.weekHeaderHeight + 10)
-                        .padding(.trailing, 14)
-                        .help("退出案件集，显示全部在办案件")
-                    } else if store.caseFilter.isActive {
-                        Button {
-                            store.resetCaseFilter()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text("筛选：\(store.caseFilter.summaryText) (\(scopedProjects.count)案)")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .glassEffect(.regular.interactive(), in: .capsule)
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, GanttLayout.weekHeaderHeight + 10)
-                        .padding(.trailing, 14)
-                        .help("清除侧栏筛选，显示全部在办案件")
-                    }
+                    ScopeStatusCapsule(
+                        store: store,
+                        scopedProjectCount: scopedProjects.count,
+                        style: .floatingGlass(
+                            focusLabel: "聚焦案件 · 显示全部",
+                            contextSuffix: ""
+                        )
+                    )
+                    .padding(.top, GanttLayout.weekHeaderHeight + 10)
+                    .padding(.trailing, 14)
                 }
                 .background(WarmCanvasBackground())
                 .overlay(alignment: .bottomTrailing) {
@@ -404,12 +276,15 @@ struct GanttView: View {
                         : "展开左侧节点列表")
                 }
                 .overlay(alignment: .top) {
-                    GanttTimelineCueBar(
-                        scrollModel: scrollModel,
-                        viewportWidth: proxy.size.width,
+                    TimelineOffscreenCueBar(
                         markers: viewportMarkers,
-                        headerWidth: nodeListWidth,
-                        onEarlier: { date in
+                        visibleXRange: {
+                            let minX = scrollModel.offsetX - nodeListWidth
+                            return (minX, minX + proxy.size.width)
+                        },
+                        earlierHelp: "视口左侧还有更早的节点，点击跳到最早处",
+                        laterHelp: "视口右侧还有更晚的节点，点击跳到最晚处",
+                        onEarlier: { date, _ in
                             scrollTimeline(
                                 to: date,
                                 alignment: earlierRevealAlignment(viewport: proxy.size),
@@ -422,7 +297,7 @@ struct GanttView: View {
                                 )
                             )
                         },
-                        onLater: { date in
+                        onLater: { date, _ in
                             scrollTimeline(
                                 to: date,
                                 alignment: laterRevealAlignment(viewport: proxy.size),
@@ -504,11 +379,15 @@ struct GanttView: View {
                     }
                 }
                 .onChange(of: pxPerDay) { _, newPx in
-                    applyPendingAnchor(
+                    TimelineCanvasControl.applyZoomAnchor(
+                        pendingAnchor,
                         newPx: newPx,
+                        leadingInset: nodeListWidth,
+                        currentOffsetY: scrollModel.rawOffset.y,
                         viewport: proxy.size,
-                        layout: layout,
-                        scrollProxy: scrollProxy
+                        contentSize: layout.size,
+                        canvasID: "netlas-gantt-canvas",
+                        proxy: scrollProxy
                     )
                 }
                 .confirmationDialog(
@@ -540,71 +419,17 @@ struct GanttView: View {
         }
     }
 
-    // MARK: - 语义边样式（与 NetworkGraphView 一致）
-
-    /// 每分钟量化一次：卡片等值比较不会被毫秒级 Date 击穿。
-    private func minuteQuantizedNow() -> Date {
-        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
-    }
-
-    private func edgeStrokeStyle(
-        for edge: NetworkLayout.Edge,
-        nodeByID: [UUID: Node],
-        now: Date
-    ) -> (color: Color, stroke: StrokeStyle) {
-        let kind = edge.linkKind ?? .dependency
-        switch kind {
-        case .dependency:
-            let sourceAlert = nodeByID[edge.fromID].map {
-                $0.status == .blocked || $0.isOverdue(relativeTo: now)
-            } ?? false
-            let color: Color = sourceAlert
-                ? .red.opacity(0.85)
-                : (edge.isCrossProject ? .secondary : .primary.opacity(0.75))
-            return (color, StrokeStyle(lineWidth: 1.75, dash: edge.isCrossProject ? [5, 4] : []))
-        case .sharedEvidence:
-            return (.teal, StrokeStyle(lineWidth: 1.85, dash: [6, 3, 2, 3]))
-        case .conflict:
-            return (.red, StrokeStyle(lineWidth: 2.2, dash: [4, 3]))
-        case .reference:
-            return (.indigo.opacity(0.85), StrokeStyle(lineWidth: 1.6, dash: [3, 4]))
-        }
-    }
-
     // MARK: - 缩放（锚点补偿，x = headerWidth + 天数 × 刻度）
 
-    private func magnifyGesture(viewport: CGSize) -> some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                if magnifyStart == nil {
-                    let anchorPoint = CGPoint(
-                        x: value.startAnchor.x * viewport.width,
-                        y: value.startAnchor.y * viewport.height
-                    )
-                    magnifyStart = (pxPerDay, ZoomAnchor(
-                        viewportPoint: anchorPoint,
-                        contentX: scrollModel.offsetX + anchorPoint.x,
-                        startPxPerDay: pxPerDay
-                    ))
-                }
-                guard let start = magnifyStart else { return }
-                pendingAnchor = start.anchor
-                pxPerDay = min(maxScale, max(minScale, start.pxPerDay * value.magnification))
-            }
-            .onEnded { _ in
-                magnifyStart = nil
-                pendingAnchor = nil
-            }
-    }
-
     private func zoomBy(_ factor: CGFloat, viewport: CGSize) {
-        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
-        pendingAnchor = ZoomAnchor(
-            viewportPoint: center,
-            contentX: scrollModel.offsetX + center.x,
-            startPxPerDay: pxPerDay
+        TimelineCanvasControl.zoomBy(
+            factor,
+            viewport: viewport,
+            range: scaleRange,
+            currentOffsetX: scrollModel.rawOffset.x,
+            pxPerDay: &pxPerDay,
+            pendingAnchor: &pendingAnchor
         )
-        pxPerDay = min(maxScale, max(minScale, pxPerDay * factor))
     }
 
     private func fitToWindow(viewport: CGSize, layout: GanttLayout.Result) {
@@ -612,7 +437,7 @@ struct GanttView: View {
         let timeline = layout.size.width - nodeListWidth - 40
         guard timeline > 1 else { return }
         let target = pxPerDay * (viewport.width - nodeListWidth - 48) / timeline
-        pxPerDay = min(maxScale, max(minScale, target))
+        pxPerDay = TimelineCanvasControl.clamp(target, in: scaleRange)
     }
 
     /// 首次打开：短跨度完整铺满窗口；长跨度锚定今天或最密集/最接近今天的一组节点。
@@ -746,69 +571,8 @@ struct GanttView: View {
         return min(1, max(0, scrollModel.offsetY / maxOffsetY))
     }
 
-    private func handleTimelineHover(
-        _ phase: HoverPhase,
-        layout: GanttLayout.Result
-    ) {
-        switch phase {
-        case .active(let location):
-            guard location.x >= nodeListWidth,
-                  location.x <= nodeListWidth + layout.timelineWidth,
-                  let date = TimelineViewportMath.date(
-                      atContentX: location.x,
-                      origin: layout.origin,
-                      pxPerDay: pxPerDay,
-                      leadingInset: nodeListWidth
-                  )
-            else {
-                hoverDateModel.hide()
-                return
-            }
-            hoverDateModel.update(
-                viewportPoint: CGPoint(
-                    x: location.x - scrollModel.offsetX,
-                    y: location.y - scrollModel.offsetY
-                ),
-                date: date
-            )
-        case .ended:
-            hoverDateModel.hide()
-        }
-    }
-
-    private func scrollToTimelineAnchor(
-        _ anchor: UnitPoint,
-        scrollProxy: ScrollViewProxy
-    ) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrollProxy.scrollTo("netlas-gantt-canvas", anchor: anchor)
-        }
-    }
-
-    private func applyPendingAnchor(
-        newPx: CGFloat,
-        viewport: CGSize,
-        layout: GanttLayout.Result,
-        scrollProxy: ScrollViewProxy
-    ) {
-        guard let anchor = pendingAnchor else { return }
-        let days = (anchor.contentX - nodeListWidth) / anchor.startPxPerDay
-        let newContentX = nodeListWidth + days * newPx
-        let newOffsetX = newContentX - anchor.viewportPoint.x
-        let maxOffsetX = max(0, layout.size.width - viewport.width)
-        let fractionX = maxOffsetX > 0 ? min(1, max(0, newOffsetX / maxOffsetX)) : 0
-        let maxOffsetY = max(0, layout.size.height - viewport.height)
-        let fractionY = maxOffsetY > 0 ? min(1, max(0, scrollModel.offsetY / maxOffsetY)) : 0
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrollProxy.scrollTo(
-                "netlas-gantt-canvas",
-                anchor: UnitPoint(x: fractionX, y: fractionY)
-            )
-        }
+    private func scrollToTimelineAnchor(_ anchor: UnitPoint, scrollProxy: ScrollViewProxy) {
+        TimelineCanvasControl.scrollInstant(canvasID: "netlas-gantt-canvas", anchor: anchor, proxy: scrollProxy)
     }
 
     // MARK: - 分组头
@@ -898,10 +662,10 @@ struct GanttView: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu { nodeContextMenu(for: node) }
+        .contextMenu { NodeContextMenu(store: store, node: node) }
         .offset(y: row.y - GanttLayout.rowHeight / 2)
         .zIndex(2)
-        .help(tooltipText(for: node, now: now))
+        .help(node.tooltipText(now: now))
     }
 
     // MARK: - 条形 / 里程碑
@@ -1002,14 +766,14 @@ struct GanttView: View {
         .zIndex(drag == nil ? 0 : 5)
         .onTapGesture { store.selectedNodeID = node.id }
         .onTapGesture(count: 2) { store.selectedNodeID = node.id }
-        .contextMenu { nodeContextMenu(for: node) }
-        .help(tooltipText(for: node, now: now))
+        .contextMenu { NodeContextMenu(store: store, node: node) }
+        .help(node.tooltipText(now: now))
     }
 
     private func barDragGesture(node: Node, mode: GanttLayout.DragMode) -> some Gesture {
         DragGesture(minimumDistance: mode == .move ? 5 : 4)
             .onChanged { value in
-                let delta = GanttLayout.dayDelta(
+                let delta = NodeScheduleMath.dayDelta(
                     translationX: value.translation.width,
                     pxPerDay: pxPerDay
                 )
@@ -1019,7 +783,7 @@ struct GanttView: View {
                 }
             }
             .onEnded { value in
-                let delta = GanttLayout.dayDelta(
+                let delta = NodeScheduleMath.dayDelta(
                     translationX: value.translation.width,
                     pxPerDay: pxPerDay
                 )
@@ -1030,7 +794,7 @@ struct GanttView: View {
 
     private func commitDrag(node: Node, mode: GanttLayout.DragMode, deltaDays: Int) {
         guard deltaDays != 0 else { return }
-        let shifted = GanttLayout.shiftedDates(
+        let shifted = NodeScheduleMath.shiftedDates(
             for: node,
             mode: mode,
             deltaDays: deltaDays
@@ -1052,7 +816,7 @@ struct GanttView: View {
     }
 
     private func previewPill(node: Node, drag: ActiveBarDrag) -> some View {
-        let shifted = GanttLayout.shiftedDates(
+        let shifted = NodeScheduleMath.shiftedDates(
             for: node,
             mode: drag.mode,
             deltaDays: drag.deltaDays
@@ -1098,161 +862,50 @@ struct GanttView: View {
         isStatutoryActive: Bool
     ) -> some View {
         let color = node.status.color
-        let showLeadingIcon = width >= 26
-        let showTrailingShield = isStatutoryActive && width >= 18
-
-        return Group {
-            switch node.status {
-            case .done:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color)
-                    .overlay(alignment: .leading) {
-                        if showLeadingIcon {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.leading, 5)
-                        }
-                    }
-            case .inProgress:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color)
-                    .overlay(alignment: .leading) {
-                        if showLeadingIcon {
-                            Image(systemName: "clock.fill")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.leading, 5)
-                        }
-                    }
-            case .blocked:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color)
-                    .overlay(alignment: .leading) {
-                        if showLeadingIcon {
-                            Image(systemName: "exclamationmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.leading, 5)
-                        }
-                    }
-            case .waiting:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color.opacity(0.20))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(color, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    }
-                    .overlay(alignment: .leading) {
-                        if showLeadingIcon {
-                            Image(systemName: "hourglass")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(color)
-                                .padding(.leading, 5)
-                        }
-                    }
-            case .notStarted:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color.opacity(0.14))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(color, lineWidth: 1.5)
-                    }
-            case .skipped:
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(color.opacity(0.07))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 5)
-                            .strokeBorder(
-                                color.opacity(0.55),
-                                style: StrokeStyle(lineWidth: 1.2, dash: [3, 3])
-                            )
-                    }
-            }
+        let spec: (fillOpacity: Double, strokeOpacity: Double, strokeWidth: CGFloat, dash: [CGFloat], icon: String?, iconSize: CGFloat, iconColor: Color) = switch node.status {
+        case .done: (1, 0, 0, [], "checkmark", 10, .white)
+        case .inProgress: (1, 0, 0, [], "clock.fill", 9.5, .white)
+        case .blocked: (1, 0, 0, [], "exclamationmark", 10, .white)
+        case .waiting: (0.20, 1, 1.5, [4, 3], "hourglass", 9.5, color)
+        case .notStarted: (0.14, 1, 1.5, [], nil, 0, .clear)
+        case .skipped: (0.07, 0.55, 1.2, [3, 3], nil, 0, .clear)
         }
-        .overlay {
-            if isOverdue {
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Color.red, lineWidth: 1.8)
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if showTrailingShield {
-                Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(isOverdue ? .red : .orange)
-                    .padding(2)
-                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.88), in: Circle())
-                    .padding(.trailing, 3)
-            }
-        }
-    }
 
-    // MARK: - 右键快捷菜单与悬停提示
-
-    @ViewBuilder
-    private func nodeContextMenu(for node: Node) -> some View {
-        Menu("更改状态") {
-            ForEach(NodeStatus.allCases) { status in
-                Button {
-                    store.setStatus(node.id, status)
-                } label: {
-                    Label(status.label, systemImage: status.systemImage)
+        return RoundedRectangle(cornerRadius: 5)
+            .fill(color.opacity(spec.fillOpacity))
+            .overlay {
+                if spec.strokeWidth > 0 {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(
+                            color.opacity(spec.strokeOpacity),
+                            style: StrokeStyle(lineWidth: spec.strokeWidth, dash: spec.dash)
+                        )
                 }
-                .disabled(node.status == status)
             }
-        }
-        Button {
-            addChildNode(parent: node, kind: .task)
-        } label: {
-            Label("添加子任务", systemImage: NodeKind.task.systemImage)
-        }
-        Button {
-            addChildNode(parent: node, kind: .branch)
-        } label: {
-            Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
-        }
-        Button {
-            store.focusInRelationGraph(.node(node.id))
-        } label: {
-            Label("在关系图谱中查看", systemImage: "point.3.connected.trianglepath.dotted")
-        }
-        Divider()
-        Button(role: .destructive) {
-            store.pendingDeleteNodeID = node.id
-        } label: {
-            Label("删除节点", systemImage: "trash")
-        }
-    }
-
-    private func addChildNode(parent: Node, kind: NodeKind) {
-        let cal = Calendar.current
-        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
-        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
-        let title = kind == .branch ? "新条件分支" : "新子任务"
-        store.selectedNodeID = nil
-        var created = store.addNode(title: title, projectID: parent.projectID)
-        created.kind = kind
-        created.parentID = parent.id
-        created.start = start
-        created.end = end
-        created.includesTime = false
-        store.updateNode(created)
-    }
-
-    private func tooltipText(for node: Node, now: Date) -> String {
-        var lines: [String] = [node.title]
-        let deadlineSuffix = node.deadlineKind == .statutory ? " · 法定死线" : " · 计划时间"
-        lines.append("\(DateFormats.nodeRange(node))\(deadlineSuffix)")
-        var statusLine = "\(node.status.label) · \(node.kind.label)"
-        if !node.status.isTerminal {
-            statusLine += " · \(node.deadlineCountdownLabel(relativeTo: now))"
-        }
-        lines.append(statusLine)
-        if let scope = node.scopeSummary, !scope.isEmpty {
-            lines.append(scope)
-        }
-        return lines.joined(separator: "\n")
+            .overlay(alignment: .leading) {
+                if width >= 26, let icon = spec.icon {
+                    Image(systemName: icon)
+                        .font(.system(size: spec.iconSize, weight: .bold))
+                        .foregroundStyle(spec.iconColor)
+                        .padding(.leading, 5)
+                }
+            }
+            .overlay {
+                if isOverdue {
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(Color.red, lineWidth: 1.8)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if isStatutoryActive && width >= 18 {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(isOverdue ? .red : .orange)
+                        .padding(2)
+                        .background(Color(nsColor: .windowBackgroundColor).opacity(0.88), in: Circle())
+                        .padding(.trailing, 3)
+                }
+            }
     }
 }
 
@@ -1283,50 +936,6 @@ private struct GanttResizeHandle: View {
             if isHovering {
                 isHovering = false
                 NSCursor.pop()
-            }
-        }
-    }
-}
-
-/// 视口外的更早/更晚节点提示。只读取滚动模型，滚动时不会重建条形或分组。
-private struct GanttTimelineCueBar: View {
-    let scrollModel: GanttScrollModel
-    let viewportWidth: CGFloat
-    let markers: [TimelineViewportMarker]
-    let headerWidth: CGFloat
-    let onEarlier: (Date) -> Void
-    let onLater: (Date) -> Void
-
-    var body: some View {
-        let visibleMinX = scrollModel.offsetX - headerWidth
-        let summary = TimelineViewportMath.offscreenSummary(
-            markers: markers,
-            visibleMinX: visibleMinX,
-            visibleMaxX: visibleMinX + viewportWidth
-        )
-
-        if !summary.isEmpty {
-            HStack(spacing: 8) {
-                if summary.earlierCount > 0, let date = summary.earlierDate {
-                    TimelineCuePill(
-                        title: "更早 \(summary.earlierCount)",
-                        date: date,
-                        systemImage: "arrow.left",
-                        tint: .orange,
-                        help: "视口左侧还有更早的节点，点击跳到最早处",
-                        action: { onEarlier(date) }
-                    )
-                }
-                if summary.laterCount > 0, let date = summary.laterDate {
-                    TimelineCuePill(
-                        title: "更晚 \(summary.laterCount)",
-                        date: date,
-                        systemImage: "arrow.right",
-                        tint: .blue,
-                        help: "视口右侧还有更晚的节点，点击跳到最晚处",
-                        action: { onLater(date) }
-                    )
-                }
             }
         }
     }
@@ -1450,7 +1059,7 @@ private struct GanttStickyCornerHeader: View {
 /// 正文条形与分组仍随内容滚动，只有此固定层读取横向偏移。
 private struct GanttFixedChrome<Content: View>: View {
     let layout: GanttLayout.Result
-    let scrollModel: GanttScrollModel
+    let scrollModel: TimelineScrollModel
     let viewport: CGSize
     let pxPerDay: CGFloat
     let headerWidth: CGFloat
@@ -1458,7 +1067,7 @@ private struct GanttFixedChrome<Content: View>: View {
 
     init(
         layout: GanttLayout.Result,
-        scrollModel: GanttScrollModel,
+        scrollModel: TimelineScrollModel,
         viewport: CGSize,
         pxPerDay: CGFloat,
         headerWidth: CGFloat,
@@ -1477,11 +1086,10 @@ private struct GanttFixedChrome<Content: View>: View {
             TimelineViewportHeader(
                 layout: layout,
                 pxPerDay: pxPerDay,
-                headerWidth: headerWidth
+                headerWidth: headerWidth,
+                offsetX: scrollModel.offsetX,
+                viewportWidth: viewport.width
             )
-            .frame(width: layout.size.width, height: GanttLayout.weekHeaderHeight)
-            // 周头横向跟随内容；纵向必须钉在顶部（固定层本身不滚动）。
-            .offset(x: -scrollModel.offsetX, y: 0)
 
             if headerWidth > 0 {
                 ZStack(alignment: .topLeading) {
@@ -1505,26 +1113,19 @@ private struct GanttFixedChrome<Content: View>: View {
     }
 }
 
-/// 纵向桶虚拟化行头层：>200 个分组时只挂载视口附近的分组头与行头，
+/// 纵向桶虚拟化行头层：>60 行时只挂载视口附近的分组头与行头，
 /// 保持具体泛型视图类型（无 AnyView 擦除），保留 SwiftUI 结构化 diff。
 private struct GanttVisibleRowHeaders<GroupContent: View, RowContent: View>: View {
     let layout: GanttLayout.Result
-    let scrollModel: GanttScrollModel
+    let scrollModel: TimelineScrollModel
     let viewportHeight: CGFloat
     let activeDragNodeID: UUID?
     @ViewBuilder let groupContent: (GanttLayout.GroupRows) -> GroupContent
     @ViewBuilder let rowContent: (GanttLayout.RowEntry) -> RowContent
 
     var body: some View {
-        let virtualize = layout.groups.count > 200
-        // 只读 240pt 量化桶：连续 offsetY 变化不再逐像素重建本层。
-        let verticalBucket = scrollModel.verticalBucket
-        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
-            ? (
-                CGFloat(verticalBucket) * 240 - 960,
-                CGFloat(verticalBucket) * 240 + viewportHeight + 1200
-            )
-            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let virtualize = layout.totalRowCount > 60
+        let range = scrollModel.verticalRange(virtualize: virtualize, viewportHeight: viewportHeight)
         let minY = range.minY
         let maxY = range.maxY
 
@@ -1546,26 +1147,19 @@ private struct GanttVisibleRowHeaders<GroupContent: View, RowContent: View>: Vie
     }
 }
 
-/// 纵向桶虚拟化条形层：>200 个分组时只挂载视口附近的条形与分组底部分隔线，
+/// 纵向桶虚拟化条形层：>60 行时只挂载视口附近的条形与分组底部分隔线，
 /// 保持具体泛型视图类型（无 AnyView 擦除），拖拽中的节点始终保留。
 private struct GanttVisibleBars<RowContent: View>: View {
     let layout: GanttLayout.Result
-    let scrollModel: GanttScrollModel
+    let scrollModel: TimelineScrollModel
     let viewportHeight: CGFloat
     let activeDragNodeID: UUID?
     let canvasWidth: CGFloat
     @ViewBuilder let rowContent: (GanttLayout.RowEntry) -> RowContent
 
     var body: some View {
-        let virtualize = layout.groups.count > 200
-        // 只读 240pt 量化桶：连续 offsetY 变化不再逐像素重建本层。
-        let verticalBucket = scrollModel.verticalBucket
-        let range: (minY: CGFloat, maxY: CGFloat) = virtualize
-            ? (
-                CGFloat(verticalBucket) * 240 - 960,
-                CGFloat(verticalBucket) * 240 + viewportHeight + 1200
-            )
-            : (-.greatestFiniteMagnitude, .greatestFiniteMagnitude)
+        let virtualize = layout.totalRowCount > 60
+        let range = scrollModel.verticalRange(virtualize: virtualize, viewportHeight: viewportHeight)
         let minY = range.minY
         let maxY = range.maxY
 
@@ -1592,7 +1186,7 @@ private struct GanttVisibleBars<RowContent: View>: View {
 /// 画布始终不超过窗口尺寸，避免 14,414 × 9,718 pt 文档触发 Metal 2D 纹理上限。
 private struct GanttViewportBackgroundCanvas: View {
     let layout: GanttLayout.Result
-    let scrollModel: GanttScrollModel
+    let scrollModel: TimelineScrollModel
     let viewport: CGSize
     let canvasWidth: CGFloat
     let pxPerDay: CGFloat
@@ -1741,7 +1335,7 @@ private struct GanttViewportBackgroundCanvas: View {
 /// 视口尺寸线条 Canvas：滚动只重绘本层，条卡与正文保持零重建。
 private struct GanttViewportLinesCanvas: View {
     let layout: GanttLayout.Result
-    let scrollModel: GanttScrollModel
+    let scrollModel: TimelineScrollModel
     let viewport: CGSize
     let canvasWidth: CGFloat
     let headerWidth: CGFloat
@@ -1787,7 +1381,7 @@ private struct GanttViewportLinesCanvas: View {
         ).insetBy(dx: -120, dy: -120)
 
         for edge in layout.edges {
-            let documentBounds = edge.line.boundingRect
+            let documentBounds = edge.bounds
                 .offsetBy(dx: headerWidth, dy: 0)
             guard documentBounds.intersects(visible) else { continue }
             let dimmed = !touchesSelection(edge: edge)

@@ -154,7 +154,6 @@ struct ContentView: View {
             updater.startAutoCheckTimer()
             handleUpdateStateChange(updater.state)
             store.startAlarmTicker()
-            PerfProbe.runIfRequested(store: store)
             if onboardingVersion < 1, !shouldSkipOnboarding {
                 currentView = .network
                 store.showOnboardingSheet = true
@@ -165,11 +164,7 @@ struct ContentView: View {
             }
             if store.didFallbackToSeed { showSeedAlert = true }
         }
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: WindowSizeKey.self, value: proxy.size)
-            })
-        .onPreferenceChange(WindowSizeKey.self) { newSize in
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
             saveWindowSize(newSize)
         }
         .sheet(isPresented: $bindableStore.showNewProjectSheet) {
@@ -204,42 +199,11 @@ struct ContentView: View {
         } message: {
             Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。可使用 ⌘Z 撤销。")
         }
-        .confirmationDialog(
-            "载入律师示例数据？",
-            isPresented: $bindableStore.pendingResetToSeed,
-            titleVisibility: .visible
-        ) {
-            Button("替换为示例数据", role: .destructive) {
-                store.loadLegalSeed()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("当前所有案件、节点、跨案关联与提醒将被替换为 4 个内置示范案件（含 1 个 2024 历史归档案件）。")
-        }
-        .confirmationDialog(
-            "载入当前行业示范数据？",
-            isPresented: $bindableStore.pendingDemoReset,
-            titleVisibility: .visible
-        ) {
-            Button("替换为示范数据", role: .destructive) {
-                store.loadDemoDataForCurrentTemplate()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("当前数据将被「\(store.data.workspaceTemplate.title)」示范数据替换，可使用 ⌘Z 撤销。")
-        }
-        .confirmationDialog(
-            "清空为空白工作区？",
-            isPresented: $bindableStore.pendingClearWorkspace,
-            titleVisibility: .visible
-        ) {
-            Button("清空并回到空白页", role: .destructive) {
-                store.resetToEmptyWorkspace()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将清空当前所有\(store.vocabulary.projectNoun)、节点与关联，保留「\(store.data.workspaceTemplate.title)」行业模板与每日自动备份。可使用 ⌘Z 撤销。")
-        }
+        .workspaceResetDialogs(
+            store: store,
+            showDemo: $bindableStore.pendingDemoReset,
+            showClear: $bindableStore.pendingClearWorkspace
+        )
         .alert("数据文件损坏", isPresented: $showSeedAlert) {
             Button("好", role: .cancel) {}
         } message: {

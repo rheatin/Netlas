@@ -8,6 +8,7 @@ struct QuickJumpOverlay: View {
     @State private var query = ""
     @State private var includeArchived = true
     @State private var selectedIndex = 0
+    @State private var rowsMemo = LayoutMemo<[JumpRow]>()
     @FocusState private var isSearchFocused: Bool
 
     private var trimmedQuery: String {
@@ -28,7 +29,17 @@ struct QuickJumpOverlay: View {
         let iconName: String
     }
 
-    private var rows: [JumpRow] {
+    private func currentRows() -> [JumpRow] {
+        var hasher = Hasher()
+        hasher.combine(store.dataRevision)
+        hasher.combine(trimmedQuery)
+        hasher.combine(includeArchived)
+        return rowsMemo.resolve(key: hasher.finalize()) {
+            computeRows()
+        }
+    }
+
+    private func computeRows() -> [JumpRow] {
         if trimmedQuery.isEmpty {
             return quickPicks.map(makeRow)
         }
@@ -50,14 +61,15 @@ struct QuickJumpOverlay: View {
         }
     }
 
-    private var resultHeader: String {
+    private func resultHeader(count: Int) -> String {
         trimmedQuery.isEmpty
             ? "快速定位 · 历史归档与跨案枢纽"
-            : "搜索结果 · \(rows.count)"
+            : "搜索结果 · \(count)"
     }
 
     var body: some View {
-        ZStack {
+        let rows = currentRows()
+        return ZStack {
             Color.black.opacity(0.28)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
@@ -65,7 +77,7 @@ struct QuickJumpOverlay: View {
                     dismiss()
                 }
 
-            card
+            card(rows: rows)
                 .frame(width: 560)
                 .frame(maxHeight: 460)
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -76,15 +88,15 @@ struct QuickJumpOverlay: View {
                 }
                 .shadow(color: .black.opacity(0.30), radius: 28, y: 14)
                 .onKeyPress(.downArrow) {
-                    moveSelection(by: 1)
+                    moveSelection(by: 1, rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.upArrow) {
-                    moveSelection(by: -1)
+                    moveSelection(by: -1, rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.return) {
-                    activateSelection()
+                    activateSelection(rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.escape) {
@@ -115,7 +127,7 @@ struct QuickJumpOverlay: View {
         }
     }
 
-    private var card: some View {
+    private func card(rows: [JumpRow]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
@@ -131,15 +143,15 @@ struct QuickJumpOverlay: View {
                 .font(.system(size: 14))
                 .focused($isSearchFocused)
                 .onKeyPress(.downArrow) {
-                    moveSelection(by: 1)
+                    moveSelection(by: 1, rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.upArrow) {
-                    moveSelection(by: -1)
+                    moveSelection(by: -1, rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.return) {
-                    activateSelection()
+                    activateSelection(rows: currentRows())
                     return .handled
                 }
                 .onKeyPress(.escape) {
@@ -147,7 +159,7 @@ struct QuickJumpOverlay: View {
                     return .handled
                 }
                 .onSubmit {
-                    activateSelection()
+                    activateSelection(rows: currentRows())
                 }
 
                 Toggle("含已归档", isOn: $includeArchived)
@@ -175,7 +187,7 @@ struct QuickJumpOverlay: View {
             Divider()
 
             HStack {
-                Text(resultHeader)
+                Text(resultHeader(count: rows.count))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -437,10 +449,7 @@ struct QuickJumpOverlay: View {
            let range = caseNumber.range(of: #"\d{4}"#, options: .regularExpression) {
             return String(caseNumber[range])
         }
-        if let earliest = store.data.nodes
-            .filter({ $0.projectID == project.id })
-            .map(\.start)
-            .min() {
+        if let earliest = store.nodes(in: project.id).first?.start {
             return yearLabel(for: earliest)
         }
         return ""
@@ -452,12 +461,12 @@ struct QuickJumpOverlay: View {
 
     // MARK: - Selection & Dismissal
 
-    private func moveSelection(by delta: Int) {
+    private func moveSelection(by delta: Int, rows: [JumpRow]) {
         guard !rows.isEmpty else { return }
         selectedIndex = min(max(0, selectedIndex + delta), rows.count - 1)
     }
 
-    private func activateSelection() {
+    private func activateSelection(rows: [JumpRow]) {
         guard rows.indices.contains(selectedIndex) else { return }
         activate(rows[selectedIndex])
     }

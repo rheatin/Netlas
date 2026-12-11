@@ -91,22 +91,11 @@ struct AlarmOverlayBanner: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
-                Menu {
-                    ForEach(SnoozeOption.allCases) { option in
-                        Button(option.label) {
-                            store.snoozeReminder(
-                                nodeID: alarm.nodeID,
-                                ruleID: alarm.ruleID,
-                                option: option
-                            )
-                        }
-                    }
-                } label: {
-                    Label("推迟", systemImage: "clock.arrow.circlepath")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .controlSize(.small)
+                SnoozeReminderMenu(
+                    store: store,
+                    nodeID: alarm.nodeID,
+                    ruleID: alarm.ruleID
+                )
 
                 Button("已处理") {
                     store.dismissReminder(nodeID: alarm.nodeID, ruleID: alarm.ruleID)

@@ -27,9 +27,6 @@ struct OnboardingTourAnchorKey: PreferenceKey {
 /// 引导完成标记的唯一出处：写入后冷启动不再自动弹出。
 enum OnboardingTourStorage {
     static let versionKey = "netlas.onboardingVersion"
-    static var isCompleted: Bool {
-        UserDefaults.standard.integer(forKey: versionKey) >= 1
-    }
 
     static func markCompleted() {
         UserDefaults.standard.set(1, forKey: versionKey)

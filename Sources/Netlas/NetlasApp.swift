@@ -88,6 +88,7 @@ struct NetlasApp: App {
             CommandMenu("项目与节点") {
                 Button("新建节点") { _ = store.addNode() }
                     .keyboardShortcut("n", modifiers: .command)
+                    .disabled(store.data.projects.isEmpty)
                 Button(store.vocabulary.newProjectTitle) { store.showNewProjectSheet = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("显隐节点详情") { store.requestToggleInspector() }
@@ -114,8 +115,12 @@ struct NetlasApp: App {
                     _ = ExportService.exportBackupJSON(store.data)
                 }
                 Button("导入 JSON 备份…") {
-                    if let imported = ExportService.importBackupJSON() {
-                        store.importBackup(imported)
+                    do {
+                        if let imported = try ExportService.importBackupJSON() {
+                            store.importBackup(imported)
+                        }
+                    } catch {
+                        store.reportError(error.localizedDescription)
                     }
                 }
                 Button("导出期限到日历 (.ics)…") {

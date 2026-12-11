@@ -21,10 +21,9 @@ struct WorkspaceSettingsSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ModalSheetChrome(footerVerticalPadding: 11) {
             header
-            Divider()
-
+        } content: {
             Picker("设置分类", selection: $selectedTab) {
                 Text("行业模板").tag(0)
                 Text("通知与闹钟").tag(1)
@@ -47,44 +46,23 @@ struct WorkspaceSettingsSheet: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
+        } footer: {
             HStack {
                 Spacer()
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 11)
         }
         .frame(width: 560, height: 660)
         .background(WarmCanvasBackground())
-        .confirmationDialog(
-            "载入当前行业示范数据？",
-            isPresented: $showDemoConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("替换为示范数据", role: .destructive) {
-                store.loadDemoDataForCurrentTemplate()
-                backupStatus = "已载入「\(store.data.workspaceTemplate.title)」示范数据"
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("当前所有\(store.vocabulary.projectNoun)、节点、关联与提醒将被示范数据替换。可使用 ⌘Z 撤销。")
-        }
-        .confirmationDialog(
-            "清空为空白工作区？",
-            isPresented: $showClearConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("清空并回到空白页", role: .destructive) {
-                store.resetToEmptyWorkspace()
-                dismiss()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将清空当前所有\(store.vocabulary.projectNoun)、节点与关联，保留「\(store.data.workspaceTemplate.title)」行业模板与每日自动备份。可使用 ⌘Z 撤销。")
-        }
+        .workspaceResetDialogs(
+            store: store,
+            showDemo: $showDemoConfirm,
+            showClear: $showClearConfirm,
+            demoMessage: "当前所有\(store.vocabulary.projectNoun)、节点、关联与提醒将被示范数据替换。可使用 ⌘Z 撤销。",
+            onDemoLoaded: { backupStatus = "已载入「\(store.data.workspaceTemplate.title)」示范数据" },
+            onCleared: { dismiss() }
+        )
     }
 
     private var header: some View {
@@ -121,8 +99,6 @@ struct WorkspaceSettingsSheet: View {
             .buttonStyle(.plain)
             .help("关闭设置")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     // MARK: - Template
@@ -135,14 +111,7 @@ struct WorkspaceSettingsSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                    spacing: 10
-                ) {
-                    ForEach(WorkspaceTemplate.allCases) { template in
-                        templateCard(template)
-                    }
-                }
+                WorkspaceTemplateGrid(store: store, footerStyle: .termLines)
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -167,71 +136,6 @@ struct WorkspaceSettingsSheet: View {
             }
             .padding(20)
         }
-    }
-
-    private func templateCard(_ template: WorkspaceTemplate) -> some View {
-        let selected = store.data.workspaceTemplate == template
-        let vocabulary = template.vocabulary
-
-        return Button {
-            store.applyWorkspaceTemplate(template)
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 7) {
-                    Image(systemName: template.systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    Text(template.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    if selected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
-
-                Text(template.subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Divider().opacity(0.5)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    termLine("称呼", vocabulary.projectNoun)
-                    termLine("编号", vocabulary.codeLabel)
-                    termLine("死线", vocabulary.hardDeadlineLabel)
-                }
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-            .background(
-                selected ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.035),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        selected ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.16),
-                        lineWidth: selected ? 1.4 : 1
-                    )
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func termLine(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .foregroundStyle(.tertiary)
-            Text(value)
-                .foregroundStyle(.secondary)
-        }
-        .font(.system(size: 9.5))
-        .lineLimit(1)
     }
 
     // MARK: - Backup
@@ -286,23 +190,13 @@ struct WorkspaceSettingsSheet: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Picker("时", selection: $scheduler.dailyBriefingHour) {
-                            ForEach(0..<24, id: \.self) { hour in
-                                Text(String(format: "%02d时", hour)).tag(hour)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 78)
-                        .disabled(!scheduler.dailyBriefingEnabled)
-
-                        Picker("分", selection: $scheduler.dailyBriefingMinute) {
-                            ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { minute in
-                                Text(String(format: "%02d分", minute)).tag(minute)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 78)
-                        .disabled(!scheduler.dailyBriefingEnabled)
+                        HourMinutePicker(
+                            hour: $scheduler.dailyBriefingHour,
+                            minute: $scheduler.dailyBriefingMinute,
+                            minuteOptions: Array(stride(from: 0, to: 60, by: 5)),
+                            pickerWidth: 78,
+                            disabled: !scheduler.dailyBriefingEnabled
+                        )
                     }
 
                     Text("「当天晨间汇总」提醒与当日到期节点会合并为 1 条晨报，避免早间多条弹窗刷屏。")
@@ -432,11 +326,15 @@ struct WorkspaceSettingsSheet: View {
                             }
                         }
                         Button("从 JSON 恢复…") {
-                            if let imported = ExportService.importBackupJSON() {
-                                store.importBackup(imported)
-                                backupStatus = "已恢复备份（可使用 ⌘Z 撤销）"
-                            } else {
-                                backupStatus = "已取消或文件无法解析"
+                            do {
+                                if let imported = try ExportService.importBackupJSON() {
+                                    store.importBackup(imported)
+                                    backupStatus = store.lastError ?? "已恢复备份（可使用 ⌘Z 撤销）"
+                                } else {
+                                    backupStatus = "已取消恢复"
+                                }
+                            } catch {
+                                backupStatus = error.localizedDescription
                             }
                         }
                     }

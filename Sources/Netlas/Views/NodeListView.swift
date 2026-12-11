@@ -87,10 +87,6 @@ struct NodeListView: View {
         }
     }
 
-    private func minuteQuantizedNow() -> Date {
-        Date(timeIntervalSinceReferenceDate: floor(Date().timeIntervalSinceReferenceDate / 60) * 60)
-    }
-
     private func groupsKey(now: Date) -> Int {
         var hasher = Hasher()
         hasher.combine(store.dataRevision)
@@ -106,7 +102,7 @@ struct NodeListView: View {
     }
 
     private var populatedBody: some View {
-        let now = minuteQuantizedNow()
+        let now = Date.minuteQuantizedNow
         let grouped = currentGroups(now: now)
         let filterCounts = quickFilterCounts(now: now)
         let visibleIDs = Set(grouped.flatMap { $0.nodes.map(\.id) })
@@ -121,38 +117,13 @@ struct NodeListView: View {
             Divider()
 
             if store.scopedNodes.isEmpty {
-                let focusedGroup = store.activeCaseGroup
-                let isGrouped = store.focusedProjectID == nil && focusedGroup != nil
-                ContentUnavailableView {
-                    Label(
-                        isGrouped
-                            ? "案件集「\(focusedGroup?.name ?? "")」暂无节点"
-                            : (store.caseFilter.isActive
-                                ? "当前侧栏筛选下没有匹配节点"
-                                : "还没有节点"),
-                        systemImage: "list.bullet"
-                    )
-                } description: {
-                    Text(
-                        isGrouped
-                            ? "组内案件可能已归档或尚无节点，可退出案件集查看全部案件。"
-                            : (store.caseFilter.isActive
-                                ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
-                                : "新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。")
-                    )
-                } actions: {
-                    if isGrouped {
-                        Button("退出案件集") { store.clearCaseFocus() }
-                            .buttonStyle(.bordered)
-                    } else if store.caseFilter.isActive {
-                        Button("清除侧栏筛选") { store.resetCaseFilter() }
-                            .buttonStyle(.bordered)
-                    }
-                    Button("新建节点") { _ = store.addNode() }
-                        .buttonStyle(.borderedProminent)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(WarmCanvasBackground())
+                ScopedNodesEmptyState(
+                    store: store,
+                    systemImage: "list.bullet",
+                    viewNoun: "列表",
+                    unfocusLabel: "查看全部\(store.vocabulary.projectNoun)",
+                    emptyNodesDescription: "新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。"
+                )
             } else if grouped.isEmpty {
                 ContentUnavailableView {
                     Label("没有匹配的节点", systemImage: "line.3.horizontal.decrease.circle")
@@ -260,7 +231,7 @@ struct NodeListView: View {
                 ForEach(group.nodes) { node in
                     interactiveRow(node, now: now, activeSelectedIDs: activeSelectedIDs)
                         .tag(node.id)
-                        .contextMenu { nodeContextMenu(for: node) }
+                        .contextMenu { NodeContextMenu(store: store, node: node, includeChildActions: false) }
                 }
             } header: {
                 let overdueCount = group.nodes.filter { $0.isOverdue(relativeTo: now) }.count
@@ -305,26 +276,6 @@ struct NodeListView: View {
             )
         } else {
             nodeRow(node, now: now)
-        }
-    }
-
-    @ViewBuilder
-    private func nodeContextMenu(for node: Node) -> some View {
-        Menu("设置状态") {
-            ForEach(NodeStatus.allCases) { status in
-                Button {
-                    store.setStatus(node.id, status)
-                } label: {
-                    Label(status.label, systemImage: status.systemImage)
-                }
-            }
-        }
-        Divider()
-        Button("在关系图谱中查看") {
-            store.focusInRelationGraph(.node(node.id))
-        }
-        Button("删除节点", role: .destructive) {
-            store.pendingDeleteNodeID = node.id
         }
     }
 
@@ -550,91 +501,11 @@ struct NodeListView: View {
             .disabled(!hasGroups)
             .help("将当前筛选与排序下的节点明细导出为 Excel (.xlsx)")
 
-            if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
-                let group = store.activeCaseGroup
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) {
-                        store.focusedProjectID = nil
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(focusedProject.displayColor)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(group == nil
-                            ? "查看全部\(store.vocabulary.projectNoun)"
-                            : "返回案件集")
-                            .font(.system(size: 12, weight: .medium))
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(focusedProject.displayColor.opacity(0.35), lineWidth: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help(group == nil
-                    ? "退出「\(focusedProject.name)」聚焦，显示\(store.vocabulary.allProjectsTitle)"
-                    : "返回案件集「\(group?.name ?? "")」总览")
-            } else if let group = store.activeCaseGroup {
-                Button {
-                    store.clearCaseFocus()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.accentColor)
-                        Text("案件集：\(group.name) · \(store.scopedProjects.count) 案")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("退出案件集，显示全部在办案件节点")
-            } else if store.caseFilter.isActive {
-                Button {
-                    store.resetCaseFilter()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.accentColor)
-                        Text("侧栏筛选：\(store.caseFilter.summaryText)")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("清除侧栏筛选，显示全部在办案件节点")
-            }
+            ScopeStatusCapsule(
+                store: store,
+                scopedProjectCount: store.scopedProjects.count,
+                style: .toolbarChip
+            )
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -947,51 +818,9 @@ struct NodeListView: View {
     }
 
     private func orderedParentFirst(_ nodes: [Node]) -> [Node] {
-        let nodeIDs = Set(nodes.map(\.id))
-        let sortOrder: (Node, Node) -> Bool = { lhs, rhs in
+        NodeHierarchyOrdering.orderedParentFirst(nodes) { lhs, rhs in
             if lhs.start != rhs.start { return lhs.start < rhs.start }
             return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
-
-        var childrenByParent: [UUID: [Node]] = [:]
-        var roots: [Node] = []
-
-        for node in nodes {
-            if let parentID = node.parentID, nodeIDs.contains(parentID) {
-                childrenByParent[parentID, default: []].append(node)
-            } else {
-                roots.append(node)
-            }
-        }
-
-        roots.sort(by: sortOrder)
-        for parentID in childrenByParent.keys {
-            childrenByParent[parentID]?.sort(by: sortOrder)
-        }
-
-        var result: [Node] = []
-        result.reserveCapacity(nodes.count)
-        var visited: Set<UUID> = []
-
-        func appendSubtree(_ node: Node) {
-            guard visited.insert(node.id).inserted else { return }
-            result.append(node)
-            if let children = childrenByParent[node.id] {
-                for child in children {
-                    appendSubtree(child)
-                }
-            }
-        }
-
-        for root in roots {
-            appendSubtree(root)
-        }
-        if result.count < nodes.count {
-            for node in nodes.sorted(by: sortOrder) where !visited.contains(node.id) {
-                appendSubtree(node)
-            }
-        }
-
-        return result
     }
 }

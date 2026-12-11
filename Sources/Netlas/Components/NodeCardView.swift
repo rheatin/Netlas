@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 网络图节点卡（v2 法律案件管理升级版）。
 /// 视觉编码原则（Apple HIG macOS 26）：
-/// - 卡面保持 `.regularMaterial`（绝不逐卡 `.glassEffect`），保证大画布 60/120fps 顺滑滚动；
+/// - 卡面使用不透明语义表面 + 1px 描边（绝不逐卡实时磨砂或投影），保证大画布 60/120fps 顺滑滚动；
 /// - 逾期任务：绯红微染 + 1.5pt 红色描边 + 醒目「逾期 N 天」红底胶囊；
 /// - 法定死线：标题右侧呈现橙/红盾牌图标（`exclamationmark.shield.fill`），与普通计划时间一眼区分；
 /// - 未触发分支（`.skipped`）：柔和透明度 + 虚线描边，保留复盘可读性而不与在办任务争抢注意力；
@@ -347,8 +347,7 @@ extension NodeCardView: Equatable {
     }
 }
 
-/// 卡面（性能取舍）：使用系统 `.regularMaterial` 合成器磨砂而非逐卡 `.glassEffect`，
-/// 保证滚动零重采样（WWDC25-219/323 导航层玻璃原则）。
+/// 卡面（性能取舍）：使用不透明语义表面 + 1px 描边，避免滚动时逐卡 backdrop blur / shadow。
 /// 支持逾期绯红强调、未触发虚线边框与选中聚焦环。
 private struct CardSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
@@ -360,11 +359,14 @@ private struct CardSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
+        let baseFill = isDark
+            ? Color(nsColor: .controlBackgroundColor)
+            : Color(nsColor: .textBackgroundColor)
         content
             .background {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12)
-                        .fill(.regularMaterial)
+                        .fill(baseFill)
                     RoundedRectangle(cornerRadius: 12)
                         .fill(isOverdue
                             ? Color.red.opacity(isDark ? 0.14 : 0.10)
@@ -394,14 +396,10 @@ private struct CardSurface: ViewModifier {
                 } else {
                     RoundedRectangle(cornerRadius: 12)
                         .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(isDark ? 0.22 : 0.5), Color.white.opacity(isDark ? 0.06 : 0.10)],
-                                startPoint: .top, endPoint: .bottom
-                            ),
+                            Color.primary.opacity(isDark ? 0.14 : 0.11),
                             lineWidth: 1
                         )
                 }
             }
-            .shadow(color: isOverdue ? Color.red.opacity(0.12) : Color.black.opacity(0.08), radius: 4, y: 2)
     }
 }

@@ -1212,11 +1212,12 @@ final class AppStore {
             let date = row.registrationDate.flatMap { XlsxReader.parseDateYMD($0) }
                 ?? plan.options.referenceDate
             let day = calendar.startOfDay(for: date)
+            let isHistorical = day < calendar.startOfDay(for: plan.options.referenceDate)
             let synthetic = Node(
                 title: title,
                 projectID: projectID,
                 kind: .task,
-                status: row.isArchived ? .done : .inProgress,
+                status: (row.isArchived || isHistorical) ? .done : .inProgress,
                 start: day,
                 end: day,
                 includesTime: false,

@@ -393,7 +393,7 @@ struct QuickJumpOverlay: View {
     }
 
     private func makeProjectPick(_ project: Project, reason: String) -> QuickSearchMatch {
-        let subtitle = [project.caseNumber, store.partyDisplayText(for: project)]
+        let subtitle = [project.effectiveCaseNumber, store.partyDisplayText(for: project)]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -413,7 +413,7 @@ struct QuickJumpOverlay: View {
 
     private func makeHubPick(_ node: Node, degree: Int) -> QuickSearchMatch {
         let project = store.project(with: node.projectID)
-        let subtitle = [project?.name, project?.caseNumber]
+        let subtitle = [project?.name, project?.effectiveCaseNumber]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
@@ -445,7 +445,7 @@ struct QuickJumpOverlay: View {
     }
 
     private func projectYearLabel(_ project: Project) -> String {
-        if let caseNumber = project.caseNumber,
+        if let caseNumber = project.effectiveCaseNumber,
            let range = caseNumber.range(of: #"\d{4}"#, options: .regularExpression) {
             return String(caseNumber[range])
         }

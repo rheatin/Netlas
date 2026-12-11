@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 案件台账导入预览：解析一次 workbook，选项变化时只重算纯函数 plan。
+/// 历史手工案件台账一次性结构化迁移导入预览：解析一次 workbook，选项变化时只重算纯函数 plan。
 struct CaseLedgerImportSheet: View {
     let store: AppStore
     let payload: PendingLedgerImport
@@ -10,15 +10,20 @@ struct CaseLedgerImportSheet: View {
     @State private var workbook: XlsxWorkbook?
     @State private var parseError: String?
     @State private var ourEntityKeyword = ""
+    @State private var ourEntityAliasesText = ""
     @State private var importMode: CaseLedgerImportMode = .mergeByKey
+    @State private var importHandlers = true
     @State private var createInitialNodeWhenEmpty = true
     @State private var skipClosedCases = false
     @State private var skipHiddenRows = false
     @State private var replaceDemoData = false
+    @State private var onlyShowAnomalyRows = false
     @State private var plan: CaseLedgerImportPlan?
     @State private var previewReferenceDate = Date()
     @State private var didInitialize = false
     @State private var isInitialLoadInProgress = false
+
+    private static let previewRowCap = 200
 
     var body: some View {
         ModalSheetChrome {
@@ -31,6 +36,9 @@ struct CaseLedgerImportSheet: View {
                     VStack(alignment: .leading, spacing: 14) {
                         kpiStrip(plan)
                         optionsBar(plan)
+                        if !plan.anomalies.isEmpty {
+                            anomalyReviewCard(plan)
+                        }
                         if !plan.warnings.isEmpty {
                             warningsBanner(plan.warnings)
                         }
@@ -49,7 +57,7 @@ struct CaseLedgerImportSheet: View {
             }
         } footer: {
             ModalSheetConfirmFooter(
-                primaryTitle: "确认导入（\(plan?.rows.count ?? 0) 件）",
+                primaryTitle: "确认迁入（\(plan?.rows.count ?? 0) 件）",
                 primaryDisabled: plan == nil || plan?.rows.isEmpty == true,
                 primaryDefaultAction: false,
                 onCancel: { dismiss() },
@@ -60,31 +68,39 @@ struct CaseLedgerImportSheet: View {
                 }
             ) {
                 if let plan, !plan.rows.isEmpty {
-                    Text("共 \(plan.rows.count) 件案件待导入")
+                    Text("共 \(plan.rows.count) 件案件待迁入，整批支持 ⌘Z 一次撤销")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .frame(width: 680)
-        .frame(minHeight: 520, maxHeight: 760)
+        .frame(width: 760)
+        .frame(minHeight: 560, maxHeight: 800)
         .onAppear(perform: loadWorkbook)
         .onChange(of: ourEntityKeyword) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: ourEntityAliasesText) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: importMode) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: importHandlers) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: createInitialNodeWhenEmpty) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: skipClosedCases) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: skipHiddenRows) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: replaceDemoData) { _, _ in recomputePlanAfterInitialization() }
     }
 
+    // MARK: - Header & KPIs
+
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("导入案件台账 (.xlsx)")
+                Text("迁移导入历史案件台账 (.xlsx)")
                     .font(.headline)
-                Text(payload.fileName)
-                    .font(.system(size: 11, design: .monospaced))
+                Text("一次性结构化清洗迁入 Netlas v4：自动拆分审级历程、归并主体简称、提取代理律师/标的财务/红字风险并输出异常审查清单。")
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(payload.fileName)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -104,23 +120,24 @@ struct CaseLedgerImportSheet: View {
         HStack(spacing: 8) {
             kpiPill("新建案件", value: plan.newProjectCount, tint: .blue)
             kpiPill("合并更新", value: plan.updatedProjectCount, tint: .purple)
-            kpiPill("提取节点", value: plan.extractedNodeCount, tint: .teal)
+            kpiPill("履行监控", value: plan.monitoringRowCount, tint: .teal)
+            kpiPill("提取节点", value: plan.extractedNodeCount, tint: .indigo)
             kpiPill("新增人员", value: plan.newPersonNames.count, tint: .green)
-            kpiPill("已结案", value: plan.archivedRowCount, tint: .orange)
+            kpiPill("已结归档", value: plan.archivedRowCount, tint: .orange)
         }
     }
 
     private func kpiPill(_ title: String, value: Int, tint: Color) -> some View {
         VStack(spacing: 2) {
             Text("\(value)")
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
                 .foregroundStyle(tint)
                 .monospacedDigit()
             Text(title)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 54)
+        .frame(maxWidth: .infinity, minHeight: 52)
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -128,16 +145,30 @@ struct CaseLedgerImportSheet: View {
         }
     }
 
+    // MARK: - Options
+
     private func optionsBar(_ plan: CaseLedgerImportPlan) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Text("我方主体")
                     .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 64, alignment: .leading)
+                    .frame(width: 96, alignment: .leading)
                 TextField(
                     "我方主体",
                     text: $ourEntityKeyword,
-                    prompt: Text("我方主体（用于自动标记我方/对方与利害冲突扫描）")
+                    prompt: Text("我方主体全称（用于自动标记我方/对方与利害冲突扫描）")
+                )
+                .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 8) {
+                Text("我方简称/别名")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 96, alignment: .leading)
+                TextField(
+                    "我方简称 / 别名归并",
+                    text: $ourEntityAliasesText,
+                    prompt: Text("逗号或顿号分隔，如：苏安（自动归并到我方主体并保留别名）")
                 )
                 .textFieldStyle(.roundedBorder)
             }
@@ -153,15 +184,19 @@ struct CaseLedgerImportSheet: View {
 
                 Spacer(minLength: 8)
 
-                Toggle("无重要节点时生成初始阶段节点", isOn: $createInitialNodeWhenEmpty)
+                Toggle("提取律师与项目联系人", isOn: $importHandlers)
+                    .toggleStyle(.checkbox)
+
+                Toggle("无节点时补初始节点", isOn: $createInitialNodeWhenEmpty)
                     .toggleStyle(.checkbox)
             }
+            .font(.system(size: 11))
 
             if plan.totalClosedRowsInWorkbook > 0
                 || plan.totalHiddenRowsInWorkbook > 0
                 || store.hasBuiltInDemoProjects {
                 Divider()
-                VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 16) {
                     if plan.totalClosedRowsInWorkbook > 0 {
                         Toggle(
                             "跳过已结案（\(plan.totalClosedRowsInWorkbook) 件）",
@@ -171,7 +206,7 @@ struct CaseLedgerImportSheet: View {
                     }
                     if plan.totalHiddenRowsInWorkbook > 0 {
                         Toggle(
-                            "仅导入 Excel 可见行（跳过 \(plan.totalHiddenRowsInWorkbook) 隐藏行）",
+                            "仅导入可见行（跳过 \(plan.totalHiddenRowsInWorkbook) 隐藏行）",
                             isOn: $skipHiddenRows
                         )
                         .toggleStyle(.checkbox)
@@ -180,6 +215,7 @@ struct CaseLedgerImportSheet: View {
                         Toggle("导入前清除内置示范案", isOn: $replaceDemoData)
                             .toggleStyle(.checkbox)
                     }
+                    Spacer(minLength: 0)
                 }
                 .font(.system(size: 11))
             }
@@ -194,6 +230,108 @@ struct CaseLedgerImportSheet: View {
                 .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
         }
     }
+
+    // MARK: - Anomaly Review Checklist
+
+    private func anomalyReviewCard(_ plan: CaseLedgerImportPlan) -> some View {
+        let counts = anomalyCategoryCounts(in: plan.anomalies)
+        let affectedRows = plan.rows.filter { !$0.anomalies.isEmpty }.count
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(
+                    "异常与清洗审查清单（\(plan.anomalies.count) 项 · \(affectedRows) 案）",
+                    systemImage: "checklist"
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.orange)
+
+                Spacer()
+
+                Text("已自动清洗，建议迁入后抽检红色/橙色标记行")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 138), spacing: 6)],
+                alignment: .leading,
+                spacing: 6
+            ) {
+                ForEach(counts, id: \.kind) { entry in
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(anomalyTint(entry.kind))
+                            .frame(width: 6, height: 6)
+                        Text(anomalyShortLabel(entry.kind))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text("\(entry.count)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(anomalyTint(entry.kind))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        anomalyTint(entry.kind).opacity(0.09),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(anomalyTint(entry.kind).opacity(0.20), lineWidth: 1)
+                    }
+                }
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.22), lineWidth: 1)
+        }
+    }
+
+    private func anomalyCategoryCounts(
+        in anomalies: [LedgerImportAnomaly]
+    ) -> [(kind: LedgerImportAnomaly.Kind, count: Int)] {
+        var countsByKind: [LedgerImportAnomaly.Kind: Int] = [:]
+        for item in anomalies {
+            countsByKind[item.kind, default: 0] += 1
+        }
+        return LedgerImportAnomaly.Kind.allCases.compactMap { kind in
+            guard let count = countsByKind[kind], count > 0 else { return nil }
+            return (kind: kind, count: count)
+        }
+    }
+
+    private func anomalyShortLabel(_ kind: LedgerImportAnomaly.Kind) -> String {
+        switch kind {
+        case .closedMissingDate: return "结案缺日期"
+        case .blankClosedFlag: return "结案状态为空"
+        case .nonDateClosedNote: return "撤诉/结案说明提取"
+        case .undatedMilestone: return "无日期节点"
+        case .chronologySuspect: return "时间顺序存疑"
+        case .placeholderFiltered: return "已过滤 / 占位符"
+        case .aliasMerged: return "简称已归并"
+        case .visibleClosedFilterMismatch: return "已结案但未隐藏"
+        }
+    }
+
+    private func anomalyTint(_ kind: LedgerImportAnomaly.Kind) -> Color {
+        switch kind {
+        case .chronologySuspect: return .red
+        case .closedMissingDate, .blankClosedFlag, .undatedMilestone: return .orange
+        case .nonDateClosedNote: return .blue
+        case .aliasMerged: return .teal
+        case .visibleClosedFilterMismatch: return .purple
+        case .placeholderFiltered: return .secondary
+        }
+    }
+
+    // MARK: - Warnings & Preview
 
     private func warningsBanner(_ warnings: [String]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -217,25 +355,47 @@ struct CaseLedgerImportSheet: View {
     }
 
     private func previewSection(_ plan: CaseLedgerImportPlan) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        let anomalyRowsCount = plan.rows.filter { !$0.anomalies.isEmpty }.count
+        let filteredRows = onlyShowAnomalyRows
+            ? plan.rows.filter { !$0.anomalies.isEmpty }
+            : plan.rows
+        let displayed = Array(filteredRows.prefix(Self.previewRowCap))
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
                 Text("案件预览")
                     .font(.system(size: 12.5, weight: .semibold))
+
+                if anomalyRowsCount > 0 {
+                    Toggle("仅显示需复核的异常行（\(anomalyRowsCount)）", isOn: $onlyShowAnomalyRows)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11))
+                }
+
                 Spacer()
-                Text("显示前 \(min(50, plan.rows.count)) / \(plan.rows.count) 件")
+
+                Text("显示 \(displayed.count) / \(filteredRows.count) 件")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(plan.rows.prefix(50))) { row in
-                        previewRow(row)
-                        Divider()
+                    if displayed.isEmpty {
+                        Text("当前筛选条件下无匹配案件")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(24)
+                    } else {
+                        ForEach(displayed) { row in
+                            previewRow(row)
+                            Divider()
+                        }
                     }
                 }
             }
-            .frame(maxHeight: 280)
+            .frame(minHeight: 220, maxHeight: 330)
             .background(
                 Color.primary.opacity(0.025),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -248,64 +408,133 @@ struct CaseLedgerImportSheet: View {
     }
 
     private func previewRow(_ row: CaseLedgerParsedRow) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(row.archiveNumber ?? "无档案号")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    let merges = row.matchedExistingProjectID != nil
-                        || row.mergesIntoEarlierBatchRow
-                    badge(
-                        merges ? "合并" : "新建",
-                        tint: merges ? .orange : .blue
-                    )
-                }
-                Text(row.caseName)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
-                Text(partySummary(row.parties))
-                    .font(.system(size: 10.5))
+        let merges = row.matchedExistingProjectID != nil || row.mergesIntoEarlierBatchRow
+        let statusTint: Color = switch row.caseStatus {
+        case .active: .blue
+        case .monitoring: .teal
+        case .closed: .secondary
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(row.archiveNumber ?? "无档案号")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(row.isArchived ? "已结案" : "在办")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(row.isArchived ? Color.secondary : Color.accentColor)
-                Text("\(row.nodes.count) 个节点")
+
+                badge(merges ? "合并" : "新建", tint: merges ? .orange : .blue)
+                badge(row.caseStatus.label, tint: statusTint)
+
+                if let projectName = row.businessProject.trimmedNonEmpty {
+                    badge("项目：\(projectName)", tint: .indigo)
+                        .lineLimit(1)
+                }
+
+                if let claim = row.financials?.claimAmount {
+                    let dirPrefix = row.financials?.direction.map { "\($0.label) " } ?? ""
+                    let claimTint: Color = row.financials?.direction == .payable ? .orange : .green
+                    badge("\(dirPrefix)\(formatCompactAmount(claim))", tint: claimTint)
+                }
+
+                Spacer(minLength: 6)
+
+                Text("\(row.nodes.count) 节点")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
+
+            Text(row.caseName)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+
+            if !row.proceedings.isEmpty {
+                let stageChain = row.proceedings.map(\.stage.label).joined(separator: " → ")
+                let currentDocket = row.currentProceedingIndex
+                    .flatMap { row.proceedings.indices.contains($0) ? row.proceedings[$0].caseNumber.trimmedNonEmpty : nil }
+                    ?? row.proceedings.last?.caseNumber.trimmedNonEmpty
+                let summaryLine = currentDocket.map { "\(stageChain)  ·  \($0)" } ?? stageChain
+                Text(summaryLine)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Text(partySummary(row.parties))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if !row.riskHighlights.isEmpty {
+                HStack(alignment: .top, spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9.5))
+                        .padding(.top, 1.5)
+                    Text("风险提示：" + row.riskHighlights.joined(separator: "；"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(.red)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            if !row.anomalies.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(row.anomalies) { anomaly in
+                            badge(anomalyShortLabel(anomaly.kind), tint: anomalyTint(anomaly.kind))
+                                .help(anomaly.message)
+                        }
+                    }
+                }
+            }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
     }
 
     private func badge(_ text: String, tint: Color) -> some View {
         Text(text)
             .font(.system(size: 9.5, weight: .medium))
             .foregroundStyle(tint)
+            .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.1), in: Capsule())
+            .background(tint.opacity(0.11), in: Capsule())
+    }
+
+    private func formatCompactAmount(_ amount: Double) -> String {
+        if amount >= 10_000 {
+            let wan = amount / 10_000.0
+            let formatted: String
+            if abs(wan.rounded() - wan) < 0.005 {
+                formatted = String(format: "%.0f", wan)
+            } else if abs((wan * 10).rounded() - wan * 10) < 0.05 {
+                formatted = String(format: "%.1f", wan)
+            } else {
+                formatted = String(format: "%.2f", wan)
+            }
+            return "¥\(formatted)万"
+        }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = amount.rounded() == amount ? 0 : 2
+        return "¥" + (formatter.string(from: NSNumber(value: amount)) ?? String(format: "%.0f", amount))
     }
 
     private func partySummary(_ parties: [ParsedLedgerParty]) -> String {
         let plaintiffs = parties
-            .filter { $0.role == .plaintiff }
+            .filter { [.plaintiff, .applicant, .appellant, .enforcementApplicant].contains($0.role) }
             .map(\.name)
         let defendants = parties
-            .filter { $0.role == .defendant || $0.role == .thirdParty }
+            .filter { [.defendant, .respondent, .appellee, .enforcementDebtor, .thirdParty].contains($0.role) }
             .map(\.name)
         var pieces: [String] = []
         if !plaintiffs.isEmpty {
-            pieces.append("原告：" + plaintiffs.joined(separator: "、"))
+            pieces.append("原告/申请方：" + plaintiffs.joined(separator: "、"))
         }
         if !defendants.isEmpty {
-            pieces.append("被告：" + defendants.joined(separator: "、"))
+            pieces.append("被告/被申请方：" + defendants.joined(separator: "、"))
         }
         return pieces.isEmpty ? "未识别当事人" : pieces.joined(separator: "  ·  ")
     }
@@ -332,6 +561,12 @@ struct CaseLedgerImportSheet: View {
         .padding(28)
     }
 
+    private func parsedAliases() -> [String] {
+        ourEntityAliasesText
+            .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+            .compactMap(\.trimmedNonEmpty)
+    }
+
     private func loadWorkbook() {
         guard !didInitialize else { return }
         isInitialLoadInProgress = true
@@ -340,8 +575,13 @@ struct CaseLedgerImportSheet: View {
             workbook = parsed
             let detected = CaseLedgerCodec.detectDefaultOurEntity(in: parsed) ?? ""
             ourEntityKeyword = detected
+            if detected.contains("苏州工业设备安装") {
+                ourEntityAliasesText = "苏安"
+            }
             replaceDemoData = store.hasBuiltInDemoProjects
-                && !store.data.projects.contains(where: \.hasLedgerMetadata)
+                && !store.data.projects.contains {
+                    !AppData.builtInDemoProjectNames.contains($0.name) && $0.hasLedgerMetadata
+                }
             recomputePlan()
         } catch {
             if let localized = error as? LocalizedError,
@@ -367,6 +607,8 @@ struct CaseLedgerImportSheet: View {
         var options = CaseLedgerImportOptions()
         options.mode = importMode
         options.ourEntityKeyword = ourEntityKeyword
+        options.ourEntityAliases = parsedAliases()
+        options.importHandlers = importHandlers
         options.createInitialNodeWhenEmpty = createInitialNodeWhenEmpty
         options.skipClosedCases = skipClosedCases
         options.skipHiddenRows = skipHiddenRows

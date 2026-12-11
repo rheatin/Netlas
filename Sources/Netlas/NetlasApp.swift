@@ -103,13 +103,18 @@ struct NetlasApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
                 Divider()
-                Button("导入案件台账 (.xlsx)…") {
-                    store.beginLedgerImportFromPanel()
+                Button("导出标准台账 · 汇报精简版 (.xlsx)…") {
+                    let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
+                    _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
                 }
-                Button("导出全量案件台账 (.xlsx)…") {
-                    _ = store.exportCaseLedgerToPanel()
+                .disabled(store.scopedProjects.isEmpty && store.activeProjects.isEmpty)
+                Button("导出标准台账 · 全库归档版 (4表 .xlsx)…") {
+                    _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
                 }
                 .disabled(store.data.projects.isEmpty)
+                Button("从旧版手工台账迁移导入 (.xlsx)…") {
+                    store.beginLedgerImportFromPanel()
+                }
                 Divider()
                 Button("导出 JSON 备份…") {
                     _ = ExportService.exportBackupJSON(store.data)

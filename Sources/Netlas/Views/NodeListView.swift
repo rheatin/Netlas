@@ -529,14 +529,14 @@ struct NodeListView: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
-            if let caseNumber = project.caseNumber, !caseNumber.isEmpty {
+            if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
                 Text(caseNumber)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
-            if let court = project.court, !court.isEmpty {
+            if let court = project.effectiveCourt, !court.isEmpty {
                 Text("· \(court)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -737,15 +737,7 @@ struct NodeListView: View {
 
     private func filteredNodes(in project: Project, now: Date) -> [Node] {
         let query = trimmedQuery
-        let projectMatches = !query.isEmpty && (
-            project.name.localizedCaseInsensitiveContains(query)
-                || (project.caseNumber?.localizedCaseInsensitiveContains(query) ?? false)
-                || (project.court?.localizedCaseInsensitiveContains(query) ?? false)
-                || partySearchText(for: project).localizedCaseInsensitiveContains(query)
-                || (project.ledgerArchiveNumber?.localizedCaseInsensitiveContains(query) ?? false)
-                || (project.ledgerRegistrationUnit?.localizedCaseInsensitiveContains(query) ?? false)
-                || (project.ledgerCauseOfAction?.localizedCaseInsensitiveContains(query) ?? false)
-        )
+        let projectMatches = !query.isEmpty && matchesProjectSearch(project, query: query)
 
         let matched = store.nodes(in: project.id).filter { node in
             guard matchesQuickFilter(node, filter: quickFilter, now: now) else { return false }
@@ -766,19 +758,45 @@ struct NodeListView: View {
         return sortedNodes(matched, now: now)
     }
 
-    private func partySearchText(for project: Project) -> String {
-        var parts: [String] = []
-        if let clientName = project.clientName, !clientName.isEmpty {
-            parts.append(clientName)
+    private func matchesProjectSearch(_ project: Project, query: String) -> Bool {
+        if project.name.localizedCaseInsensitiveContains(query)
+            || (project.archiveNumber?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.ledgerArchiveNumber?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.businessProject?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.effectiveCaseNumber?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.effectiveCourt?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.registrationUnit?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.ledgerRegistrationUnit?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.causeOfAction?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.ledgerCauseOfAction?.localizedCaseInsensitiveContains(query) ?? false)
+            || (project.clientName?.localizedCaseInsensitiveContains(query) ?? false) {
+            return true
+        }
+        if project.allCaseNumbers.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
+            return true
+        }
+        if project.allCourts.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
+            return true
         }
         for reference in project.parties {
-            if let person = store.person(id: reference.personId) {
-                parts.append(person.name)
-                if let phone = person.phone { parts.append(phone) }
-                if let note = person.note { parts.append(note) }
+            if let person = store.person(id: reference.personId), person.matches(query: query) {
+                return true
+            }
+            if reference.role?.label.localizedCaseInsensitiveContains(query) == true
+                || reference.side?.label.localizedCaseInsensitiveContains(query) == true {
+                return true
             }
         }
-        return parts.joined(separator: " ")
+        for handler in project.handlers {
+            if let person = store.person(id: handler.personId), person.matches(query: query) {
+                return true
+            }
+            if handler.role.label.localizedCaseInsensitiveContains(query)
+                || handler.note?.localizedCaseInsensitiveContains(query) == true {
+                return true
+            }
+        }
+        return false
     }
 
     private func sortedNodes(_ nodes: [Node], now: Date) -> [Node] {

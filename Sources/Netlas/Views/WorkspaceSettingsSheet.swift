@@ -281,34 +281,48 @@ struct WorkspaceSettingsSheet: View {
     private var backupTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                settingsCard(title: "案件台账（Excel .xlsx）", systemImage: "tablecells") {
-                    Text("支持 16 列标准「诉讼登记 / 破产案件登记」台账双向读写，按档案号与案号自动合并去重，整批导入可 ⌘Z 撤销。")
+                settingsCard(title: "标准案件台账（Excel .xlsx）", systemImage: "tablecells") {
+                    Text("导出标准四表规范化台账：汇报精简版（单表「案件总览」，隐藏代理费、事由摘要与内部备注）与全量归档版（案件总览 / 程序与案号明细 / 重要节点与期限日程 / 当事人与办案人员），金额列原生数值格式支持透视表；支持从旧版手工台账一次性结构化迁移导入，整批可 ⌘Z 撤销。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
-                        Button("导入案件台账 (.xlsx)…") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Button("导出汇报精简版 (.xlsx)…") {
+                                let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
+                                if let url = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets) {
+                                    backupStatus = "已导出汇报精简版：\(url.lastPathComponent)"
+                                } else {
+                                    backupStatus = "已取消导出"
+                                }
+                            }
+                            .disabled(store.scopedProjects.isEmpty && store.activeProjects.isEmpty)
+
+                            Button("导出当前范围全量版 (4表)…") {
+                                if let url = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects) {
+                                    backupStatus = "已导出当前范围全量版：\(url.lastPathComponent)"
+                                } else {
+                                    backupStatus = "已取消导出"
+                                }
+                            }
+                            .disabled(store.scopedProjects.isEmpty)
+
+                            Button("导出全库归档版 (4表)…") {
+                                if let url = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects) {
+                                    backupStatus = "已导出全库归档版：\(url.lastPathComponent)"
+                                } else {
+                                    backupStatus = "已取消导出"
+                                }
+                            }
+                            .disabled(store.data.projects.isEmpty)
+                        }
+
+                        Button("从旧版手工台账迁移导入 (.xlsx)…") {
                             dismiss()
                             DispatchQueue.main.async {
                                 store.beginLedgerImportFromPanel()
                             }
                         }
-                        Button("导出全量台账…") {
-                            if let url = store.exportCaseLedgerToPanel() {
-                                backupStatus = "已导出：\(url.lastPathComponent)"
-                            } else {
-                                backupStatus = "已取消导出"
-                            }
-                        }
-                        .disabled(store.data.projects.isEmpty)
-                        Button("仅导出在办…") {
-                            if let url = store.exportCaseLedgerToPanel(projects: store.activeProjects) {
-                                backupStatus = "已导出：\(url.lastPathComponent)"
-                            } else {
-                                backupStatus = "已取消导出"
-                            }
-                        }
-                        .disabled(store.activeProjects.isEmpty)
                     }
                 }
 

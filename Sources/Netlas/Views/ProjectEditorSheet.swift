@@ -11,8 +11,32 @@ struct PartyDraft: Identifiable, Equatable {
     var side: PartySide?
 }
 
+/// 编辑器内的审级/程序记录草稿行。
+struct ProceedingDraft: Identifiable, Equatable {
+    var id = UUID()
+    var stage: ProceedingStage = .firstInstance
+    var caseNumber: String = ""
+    var court: String = ""
+    var filingDateText: String = ""
+    var closedDateText: String = ""
+    var closureMethod: ClosureMethod? = nil
+    var note: String = ""
+}
+
+/// 编辑器内的经办人员（代理律师 / 内部项目联系人）草稿行。
+struct HandlerDraft: Identifiable, Equatable {
+    var id = UUID()
+    var personId: UUID? = nil
+    var isNew: Bool = false
+    var newName: String = ""
+    var phone: String = ""
+    var lawFirm: String = ""
+    var role: CaseHandlerRole = .ourLawyer
+    var note: String = ""
+}
+
 /// 新建 / 编辑案件（项目）弹窗。
-/// 传入 `project == nil` 时创建新案件；传入已有 `Project` 时进入编辑态，支持归档与删除。
+/// 传入 `project == nil` 时创建新案件；传入已有 `Project` 时进入编辑态，支持状态流转与删除。
 struct ProjectEditorSheet: View {
     let store: AppStore
     let project: Project?
@@ -20,9 +44,34 @@ struct ProjectEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String
+    @State private var archiveNumber: String
+    @State private var caseStatus: CaseLifecycleStatus
+    @State private var businessProject: String
+    @State private var causeOfAction: String
+    @State private var registrationUnit: String
+    @State private var registrationUnitClosed: Bool
+    @State private var registrationDateText: String
+
     @State private var caseNumber: String
-    @State private var partyDrafts: [PartyDraft]
     @State private var court: String
+    @State private var proceedingDrafts: [ProceedingDraft]
+    @State private var currentProceedingID: UUID?
+
+    @State private var partyDrafts: [PartyDraft]
+    @State private var handlerDrafts: [HandlerDraft]
+
+    @State private var showFinancials: Bool
+    @State private var financialDirection: PaymentDirection?
+    @State private var claimAmountText: String
+    @State private var frozenAmountText: String
+    @State private var fulfilledAmountText: String
+    @State private var attorneyFeeNote: String
+
+    @State private var showDetailsAndRisks: Bool
+    @State private var caseSummary: String
+    @State private var riskHighlightsText: String
+    @State private var extraNote: String
+
     @State private var color: ProjectColor
     @State private var customHSB: HSBColor
     @State private var isArchived: Bool
@@ -30,23 +79,67 @@ struct ProjectEditorSheet: View {
     @State private var folderBookmarkData: Data?
     @State private var selectedBlueprintID: String?
     @State private var showDeleteConfirm = false
-    @State private var showLedgerFields: Bool
-    @State private var ledgerArchiveNumber: String
-    @State private var ledgerRegistrationUnit: String
-    @State private var ledgerProjectContact: String
-    @State private var ledgerRegistrationDate: String
-    @State private var ledgerCaseStage: String
-    @State private var ledgerCauseOfAction: String
-    @State private var ledgerClosedDate: String
-    @State private var ledgerLawyerContact: String
-    @State private var ledgerCaseSummary: String
     @State private var liveConflicts: [InterestConflict] = []
 
     init(store: AppStore, project: Project? = nil) {
         self.store = store
         self.project = project
+        let isLegalTemplate = store.data.workspaceTemplate == .legal
+
         _name = State(initialValue: project?.name ?? "")
-        _caseNumber = State(initialValue: project?.caseNumber ?? "")
+        if let project {
+            _archiveNumber = State(initialValue: project.archiveNumber ?? project.ledgerArchiveNumber ?? "")
+        } else {
+            _archiveNumber = State(initialValue: isLegalTemplate ? store.nextArchiveNumber() : "")
+        }
+        _caseStatus = State(initialValue: project?.caseStatus ?? .active)
+        _businessProject = State(initialValue: project?.businessProject ?? "")
+        _causeOfAction = State(initialValue: project?.causeOfAction ?? project?.ledgerCauseOfAction ?? "")
+        _registrationUnit = State(initialValue: project?.registrationUnit ?? "")
+        _registrationUnitClosed = State(initialValue: project?.registrationUnitClosed ?? false)
+        let initialRegDateText = project?.registrationDate.map { XlsxReader.formatDateYMD($0) }
+            ?? project?.ledgerRegistrationDate.trimmedNonEmpty
+            ?? ""
+        _registrationDateText = State(initialValue: initialRegDateText)
+
+        _caseNumber = State(initialValue: project?.effectiveCaseNumber ?? project?.caseNumber ?? "")
+        _court = State(initialValue: project?.effectiveCourt ?? project?.court ?? "")
+
+        let initialProceedings: [ProceedingDraft]
+        let initialCurrentProcID: UUID?
+        if let project, !project.proceedings.isEmpty {
+            initialProceedings = project.proceedings.map { proc in
+                ProceedingDraft(
+                    id: proc.id,
+                    stage: proc.stage,
+                    caseNumber: proc.caseNumber ?? "",
+                    court: proc.court ?? "",
+                    filingDateText: proc.filingDate.map { XlsxReader.formatDateYMD($0) } ?? "",
+                    closedDateText: proc.closedDate.map { XlsxReader.formatDateYMD($0) } ?? "",
+                    closureMethod: proc.closureMethod,
+                    note: proc.note ?? ""
+                )
+            }
+            initialCurrentProcID = project.currentProceeding?.id
+        } else if isLegalTemplate,
+                  let project,
+                  project.caseNumber.trimmedNonEmpty != nil || project.court.trimmedNonEmpty != nil {
+            let seeded = ProceedingDraft(
+                stage: ProceedingStage.infer(
+                    from: project.ledgerCaseStage ?? project.caseNumber ?? "一审"
+                ),
+                caseNumber: project.caseNumber ?? "",
+                court: project.court ?? ""
+            )
+            initialProceedings = [seeded]
+            initialCurrentProcID = seeded.id
+        } else {
+            initialProceedings = []
+            initialCurrentProcID = nil
+        }
+        _proceedingDrafts = State(initialValue: initialProceedings)
+        _currentProceedingID = State(initialValue: initialCurrentProcID)
+
         if let project, !project.parties.isEmpty {
             _partyDrafts = State(initialValue: project.parties.map {
                 PartyDraft(personId: $0.personId, isNew: false, role: $0.role, side: $0.side)
@@ -59,38 +152,80 @@ struct ProjectEditorSheet: View {
         } else {
             _partyDrafts = State(initialValue: [])
         }
-        _court = State(initialValue: project?.court ?? "")
+
+        if let project, !project.handlers.isEmpty {
+            _handlerDrafts = State(initialValue: project.handlers.map { handler in
+                HandlerDraft(
+                    personId: handler.personId,
+                    isNew: false,
+                    role: handler.role,
+                    note: handler.note ?? ""
+                )
+            })
+        } else {
+            _handlerDrafts = State(initialValue: [])
+        }
+
+        let fin = project?.financials
+        _showFinancials = State(initialValue: fin != nil && fin?.isEmpty == false)
+        _financialDirection = State(initialValue: fin?.direction)
+        _claimAmountText = State(initialValue: Self.formatEditableAmount(fin?.claimAmount))
+        _frozenAmountText = State(initialValue: Self.formatEditableAmount(fin?.frozenAmount))
+        _fulfilledAmountText = State(initialValue: Self.formatEditableAmount(fin?.fulfilledAmount))
+        _attorneyFeeNote = State(initialValue: fin?.attorneyFeeNote ?? "")
+
+        let initialSummary = project?.caseSummary ?? project?.ledgerCaseSummary ?? ""
+        let initialRisks = project?.riskHighlights ?? []
+        let initialExtra = project?.extraNote ?? project?.ledgerExtraNote ?? ""
+        _showDetailsAndRisks = State(
+            initialValue: !initialSummary.isEmpty || !initialRisks.isEmpty || !initialExtra.isEmpty
+        )
+        _caseSummary = State(initialValue: initialSummary)
+        _riskHighlightsText = State(initialValue: initialRisks.joined(separator: "\n"))
+        _extraNote = State(initialValue: initialExtra)
+
         _color = State(initialValue: project?.color ?? .blue)
         if let hex = project?.customColorHex, let parsed = HSBColor(hex: hex) {
             _customHSB = State(initialValue: parsed)
         } else {
             // 默认自选色：暖橙红 #E85C29，与 app 暖色设计语言一致。
-            _customHSB = State(initialValue: HSBColor(hex: "#E85C29") ?? HSBColor(hue: 0.0445, saturation: 0.8232, brightness: 0.9098))
+            _customHSB = State(
+                initialValue: HSBColor(hex: "#E85C29")
+                    ?? HSBColor(hue: 0.0445, saturation: 0.8232, brightness: 0.9098)
+            )
         }
         _isArchived = State(initialValue: project?.isArchived ?? false)
         _folderPath = State(initialValue: project?.folderPath)
         _folderBookmarkData = State(initialValue: project?.folderBookmarkData)
-        let hasLedger = project?.hasLedgerMetadata == true
-        _showLedgerFields = State(initialValue: hasLedger)
-        _ledgerArchiveNumber = State(initialValue: project?.ledgerArchiveNumber ?? "")
-        _ledgerRegistrationUnit = State(initialValue: project?.ledgerRegistrationUnit ?? "")
-        _ledgerProjectContact = State(initialValue: project?.ledgerProjectContact ?? "")
-        _ledgerRegistrationDate = State(initialValue: project?.ledgerRegistrationDate ?? "")
-        _ledgerCaseStage = State(initialValue: project?.ledgerCaseStage ?? "")
-        _ledgerCauseOfAction = State(initialValue: project?.ledgerCauseOfAction ?? "")
-        _ledgerClosedDate = State(initialValue: project?.ledgerClosedDate ?? "")
-        _ledgerLawyerContact = State(initialValue: project?.ledgerLawyerContact ?? "")
-        _ledgerCaseSummary = State(initialValue: project?.ledgerCaseSummary ?? "")
     }
 
     private var isEditing: Bool { project != nil }
+    private var isLegal: Bool { store.data.workspaceTemplate == .legal }
 
     private var trimmedName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var trimmedArchiveNumber: String {
+        archiveNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isArchiveNumberDuplicate: Bool {
+        guard isLegal, !trimmedArchiveNumber.isEmpty else { return false }
+        return !store.isArchiveNumberAvailable(trimmedArchiveNumber, excludingProjectID: project?.id)
+    }
+
+    private var hasInvalidDateInputs: Bool {
+        guard isLegal else { return false }
+        if !Self.isValidOptionalDate(registrationDateText) { return true }
+        return proceedingDrafts.contains {
+            !Self.isValidOptionalDate($0.filingDateText)
+                || !Self.isValidOptionalDate($0.closedDateText)
+        }
+    }
+
     private var canSave: Bool {
-        !trimmedName.isEmpty
+        !trimmedName.isEmpty && !isArchiveNumberDuplicate && !hasInvalidDateInputs
     }
 
     private var vocabulary: DomainVocabulary { store.vocabulary }
@@ -112,10 +247,52 @@ struct ProjectEditorSheet: View {
         }
     }
 
+    private var resolvedDraftHandlersForCheck: [CaseHandlerReference] {
+        handlerDrafts.compactMap { draft in
+            guard !draft.isNew, let personID = draft.personId else { return nil }
+            return CaseHandlerReference(personId: personID, role: draft.role, note: draft.note.trimmedNonEmpty)
+        }
+    }
+
+    private var substantiveConflicts: [InterestConflict] {
+        liveConflicts.filter { !$0.isSoftHint }
+    }
+
+    private var lawyerSoftHints: [InterestConflict] {
+        liveConflicts.filter(\.isSoftHint)
+    }
+
+    private var sortedLitigationPersons: [Person] {
+        store.data.persons.sorted { lhs, rhs in
+            let lhsLitigant = lhs.kind != .lawyer && lhs.kind != .internalContact
+            let rhsLitigant = rhs.kind != .lawyer && rhs.kind != .internalContact
+            if lhsLitigant != rhsLitigant { return lhsLitigant }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private var sortedHandlerPersons: [Person] {
+        store.data.persons.sorted { lhs, rhs in
+            let lhsHandler = lhs.kind == .lawyer || lhs.kind == .internalContact
+            let rhsHandler = rhs.kind == .lawyer || rhs.kind == .internalContact
+            if lhsHandler != rhsHandler { return lhsHandler }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private var parsedRiskHighlights: [String] {
+        riskHighlightsText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .compactMap(\.trimmedNonEmpty)
+    }
+
     private func refreshLiveConflicts() {
         liveConflicts = store.interestConflictsForDraft(
             projectID: project?.id,
             draftParties: resolvedDraftPartiesForCheck,
+            draftHandlers: resolvedDraftHandlersForCheck,
             draftName: name
         )
     }
@@ -125,215 +302,39 @@ struct ProjectEditorSheet: View {
             headerBar
         } content: {
             Form {
-                Section("\(vocabulary.projectNoun)信息") {
-                    TextField("\(vocabulary.projectNoun)名称", text: $name, prompt: Text("例：\(vocabulary.projectNoun)名称"))
-                    TextField(vocabulary.codeLabel, text: $caseNumber, prompt: Text(vocabulary.codePlaceholder))
-                    ForEach($partyDrafts) { $draft in
-                        HStack(spacing: 6) {
-                            if draft.isNew {
-                                TextField(vocabulary.stakeholderLabel, text: $draft.newName, prompt: Text(vocabulary.stakeholderPlaceholder))
-                            } else {
-                                Picker(vocabulary.stakeholderLabel, selection: $draft.personId) {
-                                    ForEach(store.data.persons) { person in
-                                        Text(person.name).tag(Optional(person.id))
-                                    }
-                                }
-                            }
-                            Button {
-                                partyDrafts.removeAll { $0.id == draft.id }
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("移除该\(vocabulary.stakeholderLabel)")
-                        }
-                        if store.data.workspaceTemplate == .legal {
-                            Picker("诉讼地位", selection: $draft.role) {
-                                Text("未定").tag(nil as PartyRole?)
-                                ForEach(PartyRole.allCases) { role in
-                                    Text(role.label).tag(Optional(role))
-                                }
-                            }
-                            Picker("归属", selection: $draft.side) {
-                                Text("未定").tag(nil as PartySide?)
-                                ForEach(PartySide.allCases) { side in
-                                    Text(side.label).tag(Optional(side))
-                                }
-                            }
-                        }
-                    }
-                    Menu {
-                        Button("新建人员…") {
-                            partyDrafts.append(PartyDraft(isNew: true))
-                        }
-                        let available = store.data.persons.filter { person in
-                            !partyDrafts.contains { $0.personId == person.id }
-                        }
-                        if !available.isEmpty {
-                            Menu("从人员库选择") {
-                                ForEach(available) { person in
-                                    Button(person.name) {
-                                        partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
-                    }
-                    if !liveConflicts.isEmpty {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label(
-                                "检测到 \(liveConflicts.count) 项利害冲突",
-                                systemImage: "exclamationmark.triangle.fill"
-                            )
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.red)
+                coreIdentitySection
 
-                            ForEach(Array(liveConflicts.prefix(3))) { conflict in
-                                Text(conflict.summary)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-
-                            if liveConflicts.count > 3 {
-                                Text("另有 \(liveConflicts.count - 3) 项冲突，保存前请复核")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            Color.red.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
-                        }
-                    }
-                    TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
+                if isLegal {
+                    proceedingsSection
                 }
 
-                DisclosureGroup(isExpanded: $showLedgerFields) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        TextField("档案号", text: $ledgerArchiveNumber, prompt: Text("例：202503001"))
-                        TextField("登记单位", text: $ledgerRegistrationUnit, prompt: Text("例：二分公司"))
-                        TextField("项目联系人", text: $ledgerProjectContact, prompt: Text("姓名与电话"))
-                        TextField("登记日期", text: $ledgerRegistrationDate, prompt: Text("yyyy-MM-dd"))
-                        TextField("案件阶段", text: $ledgerCaseStage, prompt: Text("例：一审 / 强制执行"))
-                        TextField("案由", text: $ledgerCauseOfAction, prompt: Text("例：建设工程施工合同纠纷"))
-                        TextField("结案时间", text: $ledgerClosedDate, prompt: Text("日期或结案说明"))
-                        TextField("律师及电话", text: $ledgerLawyerContact, prompt: Text("姓名与电话"))
-                        TextField("事由", text: $ledgerCaseSummary, axis: .vertical)
-                            .lineLimit(3...6)
-                        Text("这些字段仅用于案件台账 Excel 导入导出，不影响时间轴与节点。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 3)
-                } label: {
-                    Label("台账字段（导出案件台账用）", systemImage: "tablecells")
+                partiesSection
+
+                if isLegal || !handlerDrafts.isEmpty {
+                    handlersSection
+                }
+
+                if isLegal {
+                    financialsSection
+                    detailsAndRisksSection
                 }
 
                 if !isEditing {
-                    Section("流程模板") {
-                        Picker("起始流程", selection: $selectedBlueprintID) {
-                            Text("空白").tag(nil as String?)
-                            ForEach(vocabulary.workflowBlueprints) { blueprint in
-                                Text(blueprint.title).tag(Optional(blueprint.id))
-                            }
-                        }
-                        if let selectedBlueprint {
-                            Text(selectedBlueprint.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("创建后从空白\(vocabulary.projectNoun)开始，稍后手动添加节点。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("想先体验完整跨项目效果？")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("载入示范案例可查看跨\(vocabulary.projectNoun)关联与阶梯提醒。")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Spacer(minLength: 8)
-                            Button("载入「\(store.data.workspaceTemplate.title)」示范案例") {
-                                loadDemo()
-                            }
-                            .controlSize(.small)
-                        }
-                        .padding(.top, 2)
-                    }
+                    blueprintSection
                 }
 
-                Section("标识颜色") {
-                    HStack(spacing: 14) {
-                        ForEach(ProjectColor.presets) { item in
-                            presetColorCell(item)
-                        }
-                        customColorCell
-                    }
-                    .padding(.vertical, 4)
-
-                    if color == .custom {
-                        // 内置取色区在当前区域原地展开，不打开系统取色面板。
-                        InlineColorPicker(hsb: $customHSB, recentHexes: store.data.recentCustomColors)
-                            .padding(.vertical, 2)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-
-                Section("本地卷宗文件夹") {
-                    HStack(spacing: 8) {
-                        Image(systemName: boundFolder == nil ? "folder.badge.questionmark" : "folder.fill")
-                            .foregroundStyle(boundFolder == nil ? Color.secondary : Color.accentColor)
-                        Text(folderPath ?? "未绑定")
-                            .font(.system(size: 12))
-                            .foregroundStyle(folderPath == nil ? .secondary : .primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                    }
-
-                    HStack(spacing: 8) {
-                        Button("选择文件夹…") {
-                            chooseFolder()
-                        }
-
-                        if let boundFolder {
-                            Button("在 Finder 中打开") {
-                                DocumentStoreService.open(boundFolder)
-                            }
-
-                            Button("解除绑定") {
-                                folderPath = nil
-                                folderBookmarkData = nil
-                            }
-                        }
-                    }
-
-                    Text("绑定后可选择把零散文件移入此卷宗；文档仍以 macOS Bookmark 原地引用。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                colorSection
+                folderSection
 
                 if let existing = project {
-                    Section("状态") {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle("归档此\(vocabulary.projectNoun)", isOn: $isArchived)
-                            Text("归档后默认从网络图与时间轴隐藏，仍可随时展开复盘")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if !isLegal {
+                        Section("状态") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Toggle("归档此\(vocabulary.projectNoun)", isOn: $isArchived)
+                                Text("归档后默认从网络图与时间轴隐藏，仍可随时展开复盘")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
 
@@ -367,17 +368,23 @@ struct ProjectEditorSheet: View {
                 onPrimary: save
             )
         }
-        // 高度只给上限不给理想值：内容过高（取色器展开、多名当事人）时 Form 内部滚动，
-        // 页脚（取消/保存）始终钉在 sheet 底部，不被撑出窗口。
-        .frame(width: 440)
-        .frame(maxHeight: 680)
+        // 高度只给上限不给理想值：内容过高时 Form 内部滚动，页脚始终钉在 sheet 底部。
+        .frame(width: isLegal ? 540 : 440)
+        .frame(maxHeight: 740)
         .onAppear {
             refreshLiveConflicts()
         }
         .onChange(of: partyDrafts) { _, _ in
             refreshLiveConflicts()
         }
+        .onChange(of: handlerDrafts) { _, _ in
+            refreshLiveConflicts()
+        }
         .onChange(of: name) { _, _ in
+            refreshLiveConflicts()
+        }
+        .onChange(of: caseStatus) { _, newValue in
+            isArchived = newValue.isArchivedEquivalent
             refreshLiveConflicts()
         }
         .onChange(of: isArchived) { _, _ in
@@ -385,6 +392,657 @@ struct ProjectEditorSheet: View {
         }
         .onChange(of: store.dataRevision) { _, _ in
             refreshLiveConflicts()
+        }
+    }
+
+    // MARK: - Core Identity & Lifecycle
+
+    private var coreIdentitySection: some View {
+        let businessProjects = store.availableBusinessProjects(in: store.data.projects)
+        return Section("\(vocabulary.projectNoun)信息") {
+            TextField(
+                "\(vocabulary.projectNoun)名称",
+                text: $name,
+                prompt: Text("例：\(vocabulary.projectNoun)名称")
+            )
+
+            if isLegal {
+                HStack(spacing: 8) {
+                    TextField("档案号", text: $archiveNumber, prompt: Text("例：202612001（可留空）"))
+                        .font(.system(.body, design: .monospaced))
+                    if trimmedArchiveNumber.isEmpty || isArchiveNumberDuplicate {
+                        Button("自动编号") {
+                            archiveNumber = store.nextArchiveNumber()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                if isArchiveNumberDuplicate {
+                    Label(
+                        "档案号「\(trimmedArchiveNumber)」已被其他案件使用，请更换或留空",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                }
+
+                Picker("办理状态", selection: $caseStatus) {
+                    ForEach(CaseLifecycleStatus.allCases) { status in
+                        Text(status.label).tag(status)
+                    }
+                }
+                if caseStatus == .monitoring {
+                    Text("「履行监控中」保持在办可见，适合调解/和解分期履行与执行跟踪。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if caseStatus == .closed {
+                    Text("「已结归档」后默认从网络图与时间轴隐藏，仍可随时展开复盘。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    TextField(
+                        "涉案工程/业务项目",
+                        text: $businessProject,
+                        prompt: Text("例：上海康桥镇超级充电站电力工程")
+                    )
+                    if !businessProjects.isEmpty {
+                        Menu {
+                            ForEach(businessProjects, id: \.name) { item in
+                                Button("\(item.name) (\(item.count))") {
+                                    businessProject = item.name
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("从已有业务项目快速选用")
+                    }
+                }
+
+                TextField("案由", text: $causeOfAction, prompt: Text("例：建设工程施工合同纠纷"))
+
+                HStack(spacing: 10) {
+                    TextField("登记单位", text: $registrationUnit, prompt: Text("例：二分公司 / 项管中心"))
+                    Toggle("单位已注销", isOn: $registrationUnitClosed)
+                        .toggleStyle(.checkbox)
+                        .fixedSize()
+                }
+
+                TextField(
+                    "登记日期",
+                    text: $registrationDateText,
+                    prompt: Text("例：2026-04-15（支持 / . 年月日 或 8 位数字）")
+                )
+                .monospacedDigit()
+                if !Self.isValidOptionalDate(registrationDateText) {
+                    Label(
+                        "登记日期格式无效，支持 2026-04-15、2026/4/15、2026.4.15、20260415 或 2026年4月15日",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                }
+            } else {
+                TextField(vocabulary.codeLabel, text: $caseNumber, prompt: Text(vocabulary.codePlaceholder))
+                TextField(vocabulary.organizationLabel, text: $court, prompt: Text(vocabulary.organizationPlaceholder))
+            }
+        }
+    }
+
+    // MARK: - Proceedings
+
+    private var proceedingsSection: some View {
+        Section("审级与程序记录") {
+            if proceedingDrafts.isEmpty {
+                Text("尚未添加程序阶段，点击下方菜单 1 键添加一审、二审、保全或执行阶段。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach($proceedingDrafts) { $draft in
+                    proceedingRow(draft: $draft)
+                }
+            }
+
+            Menu {
+                ForEach(ProceedingStage.allCases) { stage in
+                    Button(stage.label) {
+                        addProceeding(stage: stage)
+                    }
+                }
+            } label: {
+                Label("添加程序阶段", systemImage: "plus.circle")
+            }
+        }
+    }
+
+    private func proceedingRow(draft: Binding<ProceedingDraft>) -> some View {
+        let rowID = draft.wrappedValue.id
+        let isCurrent = (currentProceedingID ?? proceedingDrafts.last?.id) == rowID
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    currentProceedingID = rowID
+                } label: {
+                    Image(systemName: isCurrent ? "star.fill" : "star")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(isCurrent ? "当前生效审级" : "设为当前生效审级")
+
+                Picker("审级", selection: draft.stage) {
+                    ForEach(ProceedingStage.allCases) { stage in
+                        Text(stage.label).tag(stage)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 150)
+
+                if isCurrent {
+                    Text("当前")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    removeProceeding(id: rowID)
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("移除此程序阶段")
+            }
+
+            HStack(spacing: 8) {
+                TextField("案号", text: draft.caseNumber, prompt: Text("案号，如 (2026)苏05民初123号"))
+                TextField("法院 / 机构", text: draft.court, prompt: Text("管辖法院或仲裁委"))
+                    .frame(maxWidth: 170)
+            }
+
+            HStack(spacing: 8) {
+                TextField("立案日期", text: draft.filingDateText, prompt: Text("立案日期 yyyy-MM-dd"))
+                    .monospacedDigit()
+                    .frame(maxWidth: 145)
+
+                TextField("结案日期", text: draft.closedDateText, prompt: Text("结案日期 yyyy-MM-dd"))
+                    .monospacedDigit()
+                    .frame(maxWidth: 145)
+
+                Picker("结案方式", selection: draft.closureMethod) {
+                    Text("未结 / 未指定").tag(nil as ClosureMethod?)
+                    ForEach(ClosureMethod.allCases) { method in
+                        Text(method.label).tag(Optional(method))
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 130)
+            }
+
+            if !Self.isValidOptionalDate(draft.wrappedValue.filingDateText) {
+                Label(
+                    "立案日期格式无效，支持 yyyy-MM-dd / yyyy/M/d / yyyy.M.d / yyyyMMdd / yyyy年M月d日",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.red)
+            }
+            if !Self.isValidOptionalDate(draft.wrappedValue.closedDateText) {
+                Label(
+                    "结案日期格式无效，支持 yyyy-MM-dd / yyyy/M/d / yyyy.M.d / yyyyMMdd / yyyy年M月d日",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.red)
+            }
+
+            TextField("备注", text: draft.note, prompt: Text("撤诉/调解说明等（可选）"))
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func addProceeding(stage: ProceedingStage) {
+        let newDraft = ProceedingDraft(stage: stage)
+        proceedingDrafts.append(newDraft)
+        currentProceedingID = newDraft.id
+    }
+
+    private func removeProceeding(id: UUID) {
+        proceedingDrafts.removeAll { $0.id == id }
+        if currentProceedingID == id {
+            currentProceedingID = proceedingDrafts.last?.id
+        }
+    }
+
+    // MARK: - Parties Section
+
+    private var partiesSection: some View {
+        let sectionTitle = isLegal ? "诉讼当事人" : vocabulary.stakeholderLabel
+        let candidates = sortedLitigationPersons
+        return Section(sectionTitle) {
+            ForEach($partyDrafts) { $draft in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if draft.isNew {
+                            TextField(
+                                vocabulary.stakeholderLabel,
+                                text: $draft.newName,
+                                prompt: Text(vocabulary.stakeholderPlaceholder)
+                            )
+                        } else {
+                            Picker(vocabulary.stakeholderLabel, selection: $draft.personId) {
+                                ForEach(candidates) { person in
+                                    Text(person.name).tag(Optional(person.id))
+                                }
+                            }
+                        }
+                        Button {
+                            partyDrafts.removeAll { $0.id == draft.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("移除该\(vocabulary.stakeholderLabel)")
+                    }
+                    if isLegal {
+                        HStack(spacing: 10) {
+                            Picker("诉讼地位", selection: $draft.role) {
+                                Text("未定").tag(nil as PartyRole?)
+                                ForEach(PartyRole.allCases) { role in
+                                    Text(role.label).tag(Optional(role))
+                                }
+                            }
+                            Picker("归属", selection: $draft.side) {
+                                Text("未定").tag(nil as PartySide?)
+                                ForEach(PartySide.allCases) { side in
+                                    Text(side.label).tag(Optional(side))
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Menu {
+                Button("新建\(vocabulary.stakeholderLabel)…") {
+                    partyDrafts.append(PartyDraft(isNew: true))
+                }
+                let available = candidates.filter { person in
+                    !partyDrafts.contains { $0.personId == person.id }
+                }
+                let primaryLitigants = available.filter { $0.kind != .lawyer && $0.kind != .internalContact }
+                let otherEntities = available.filter { $0.kind == .lawyer || $0.kind == .internalContact }
+                if !available.isEmpty {
+                    Menu("从人员库选择") {
+                        ForEach(primaryLitigants) { person in
+                            Button(person.name) {
+                                partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                            }
+                        }
+                        if !primaryLitigants.isEmpty && !otherEntities.isEmpty {
+                            Divider()
+                        }
+                        ForEach(otherEntities) { person in
+                            Button("\(person.name)（\(person.kind.label)）") {
+                                partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
+            }
+
+            if !substantiveConflicts.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(
+                        "检测到 \(substantiveConflicts.count) 项利害冲突",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.red)
+
+                    ForEach(Array(substantiveConflicts.prefix(3))) { conflict in
+                        Text(conflict.summary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if substantiveConflicts.count > 3 {
+                        Text("另有 \(substantiveConflicts.count - 3) 项冲突，保存前请复核")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.red.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    // MARK: - Handlers & Contacts Section
+
+    private var handlersSection: some View {
+        let candidates = sortedHandlerPersons
+        return Section("办案与联系人") {
+            ForEach($handlerDrafts) { $draft in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Picker("角色", selection: $draft.role) {
+                            ForEach(CaseHandlerRole.allCases) { role in
+                                Text(role.label).tag(role)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 148)
+
+                        if !draft.isNew {
+                            Picker("经办人", selection: $draft.personId) {
+                                ForEach(candidates) { person in
+                                    Text(handlerDisplayName(person)).tag(Optional(person.id))
+                                }
+                            }
+                            .labelsHidden()
+                        } else {
+                            TextField(
+                                "姓名",
+                                text: $draft.newName,
+                                prompt: Text(draft.role == .internalContact ? "项目联系人姓名" : "代理律师姓名")
+                            )
+                        }
+
+                        Button {
+                            handlerDrafts.removeAll { $0.id == draft.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("移除此经办人员")
+                    }
+
+                    if draft.isNew {
+                        HStack(spacing: 8) {
+                            TextField("联系电话", text: $draft.phone, prompt: Text("联系电话（可选）"))
+                            if draft.role != .internalContact {
+                                TextField("所属律所", text: $draft.lawFirm, prompt: Text("所属律所（可选）"))
+                            }
+                        }
+                    }
+
+                    TextField("备注", text: $draft.note, prompt: Text("如：主办 / 协办 / 阶段说明（可选）"))
+                        .font(.caption)
+                }
+                .padding(.vertical, 2)
+            }
+
+            Menu {
+                Button("新建我方代理律师…") {
+                    handlerDrafts.append(HandlerDraft(isNew: true, role: .ourLawyer))
+                }
+                Button("新建对方代理律师…") {
+                    handlerDrafts.append(HandlerDraft(isNew: true, role: .opposingLawyer))
+                }
+                Button("新建内部项目联系人…") {
+                    handlerDrafts.append(HandlerDraft(isNew: true, role: .internalContact))
+                }
+                if !candidates.isEmpty {
+                    Divider()
+                    Menu("从人员库选择") {
+                        ForEach(candidates) { person in
+                            Button(handlerDisplayName(person)) {
+                                let defaultRole: CaseHandlerRole = person.kind == .internalContact
+                                    ? .internalContact
+                                    : .ourLawyer
+                                handlerDrafts.append(
+                                    HandlerDraft(personId: person.id, isNew: false, role: defaultRole)
+                                )
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Label("添加代理律师 / 内部联系人", systemImage: "plus.circle")
+            }
+
+            if !lawyerSoftHints.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(
+                        "关联提示：对方代理律师曾代理过我方案件",
+                        systemImage: "info.circle.fill"
+                    )
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+
+                    ForEach(Array(lawyerSoftHints.prefix(3))) { hint in
+                        Text(hint.summary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if lawyerSoftHints.count > 3 {
+                        Text("另有 \(lawyerSoftHints.count - 3) 条律师关联提示")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.orange.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    private func handlerDisplayName(_ person: Person) -> String {
+        if let firm = person.lawFirm.trimmedNonEmpty {
+            return "\(person.name)（\(firm)）"
+        }
+        return "\(person.name)（\(person.kind.label)）"
+    }
+
+    // MARK: - Financials & Details Disclosures
+
+    private var financialsSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showFinancials) {
+                Picker("收付方向", selection: $financialDirection) {
+                    Text("未定").tag(nil as PaymentDirection?)
+                    ForEach(PaymentDirection.allCases) { dir in
+                        Text(dir.label).tag(Optional(dir))
+                    }
+                }
+                TextField("涉案标的(元)", text: $claimAmountText, prompt: Text("例：265000"))
+                    .monospacedDigit()
+                TextField("保全/冻结额(元)", text: $frozenAmountText, prompt: Text("可选"))
+                    .monospacedDigit()
+                TextField("已履行额(元)", text: $fulfilledAmountText, prompt: Text("可选"))
+                    .monospacedDigit()
+                TextField(
+                    "代理费 / 风险代理说明",
+                    text: $attorneyFeeNote,
+                    prompt: Text("例：风险代理 10% / 二审代理费 18560 元"),
+                    axis: .vertical
+                )
+                .lineLimit(1...3)
+            } label: {
+                Label("财务与标的摘要", systemImage: "yensign.circle")
+            }
+        }
+    }
+
+    private var detailsAndRisksSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showDetailsAndRisks) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(
+                        "事由摘要",
+                        text: $caseSummary,
+                        prompt: Text("案情背景、争议焦点与关键事实"),
+                        axis: .vertical
+                    )
+                    .lineLimit(3...6)
+
+                    TextField(
+                        "重点风险提示（每行一条）",
+                        text: $riskHighlightsText,
+                        prompt: Text("例：2027年6月30日前付款本金265000元"),
+                        axis: .vertical
+                    )
+                    .lineLimit(2...4)
+
+                    if !parsedRiskHighlights.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(parsedRiskHighlights.enumerated()), id: \.offset) { _, item in
+                                HStack(spacing: 5) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 10))
+                                    Text(item)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                        }
+                    }
+
+                    TextField(
+                        "内部备注",
+                        text: $extraNote,
+                        prompt: Text("仅内部可见，导出汇报精简版时自动隐藏"),
+                        axis: .vertical
+                    )
+                    .lineLimit(2...4)
+                }
+                .padding(.vertical, 2)
+            } label: {
+                Label("事由、风险提示与备注", systemImage: "doc.text.magnifyingglass")
+            }
+        }
+    }
+
+    // MARK: - Blueprint / Color / Folder
+
+    private var blueprintSection: some View {
+        Section("流程模板") {
+            Picker("起始流程", selection: $selectedBlueprintID) {
+                Text("空白").tag(nil as String?)
+                ForEach(vocabulary.workflowBlueprints) { blueprint in
+                    Text(blueprint.title).tag(Optional(blueprint.id))
+                }
+            }
+            if let selectedBlueprint {
+                Text(selectedBlueprint.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("创建后从空白\(vocabulary.projectNoun)开始，稍后手动添加节点。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("想先体验完整跨项目效果？")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("载入示范案例可查看跨\(vocabulary.projectNoun)关联与阶梯提醒。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 8)
+                Button("载入「\(store.data.workspaceTemplate.title)」示范案例") {
+                    loadDemo()
+                }
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var colorSection: some View {
+        Section("标识颜色") {
+            HStack(spacing: 14) {
+                ForEach(ProjectColor.presets) { item in
+                    presetColorCell(item)
+                }
+                customColorCell
+            }
+            .padding(.vertical, 4)
+
+            if color == .custom {
+                // 内置取色区在当前区域原地展开，不打开系统取色面板。
+                InlineColorPicker(hsb: $customHSB, recentHexes: store.data.recentCustomColors)
+                    .padding(.vertical, 2)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    private var folderSection: some View {
+        Section("本地卷宗文件夹") {
+            HStack(spacing: 8) {
+                Image(systemName: boundFolder == nil ? "folder.badge.questionmark" : "folder.fill")
+                    .foregroundStyle(boundFolder == nil ? Color.secondary : Color.accentColor)
+                Text(folderPath ?? "未绑定")
+                    .font(.system(size: 12))
+                    .foregroundStyle(folderPath == nil ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button("选择文件夹…") {
+                    chooseFolder()
+                }
+
+                if let boundFolder {
+                    Button("在 Finder 中打开") {
+                        DocumentStoreService.open(boundFolder)
+                    }
+
+                    Button("解除绑定") {
+                        folderPath = nil
+                        folderBookmarkData = nil
+                    }
+                }
+            }
+
+            Text("绑定后可选择把零散文件移入此卷宗；文档仍以 macOS Bookmark 原地引用。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -474,15 +1132,12 @@ struct ProjectEditorSheet: View {
         .accessibilityLabel("自定义颜色\(isSelected ? "，已选中" : "")")
     }
 
-    /// 当前自选色的 `#RRGGBB`（由取色区 HSB 状态纯函数换算）。
     private var workingCustomHex: String { customHSB.hex }
 
-    /// 自选色的 SwiftUI Color（供自定义格填充与标题胶囊圆点）。
     private var customColor: Color {
         Color(hue: customHSB.hue, saturation: customHSB.saturation, brightness: customHSB.brightness)
     }
 
-    /// 标题栏胶囊的圆点色：预设取预设色，自定义取当前自选色。
     private var capsuleColor: Color {
         color == .custom ? customColor : color.color
     }
@@ -493,7 +1148,7 @@ struct ProjectEditorSheet: View {
                 Text(isEditing ? "编辑\(vocabulary.projectNoun)" : vocabulary.newProjectTitle)
                     .font(.headline)
                 Text(isEditing
-                     ? "更新\(vocabulary.codeLabel)、\(vocabulary.organizationLabel)与标识颜色"
+                     ? (isLegal ? "更新档案信息、审级历程、当事人、代理律师与标的摘要" : "更新\(vocabulary.codeLabel)、\(vocabulary.organizationLabel)与标识颜色")
                      : "创建一个独立\(vocabulary.projectNoun)泳道，管理期限与关联")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -514,7 +1169,8 @@ struct ProjectEditorSheet: View {
         }
     }
 
-    /// 草稿行 → 存储层原子提交输入：新建行现场建人员，已有行引用人员库；空名行跳过。
+    // MARK: - Save & Conversion Helpers
+
     private func editorPartyInputs() -> [ProjectEditorPartyInput] {
         partyDrafts.map { draft in
             if draft.isNew {
@@ -534,6 +1190,54 @@ struct ProjectEditorSheet: View {
         }
     }
 
+    private func editorHandlerInputs() -> [ProjectEditorHandlerInput] {
+        handlerDrafts.map { draft in
+            if draft.isNew {
+                return ProjectEditorHandlerInput(
+                    existingPersonID: nil,
+                    newPersonName: draft.newName,
+                    newPersonPhone: draft.phone.trimmedNonEmpty,
+                    newPersonLawFirm: draft.lawFirm.trimmedNonEmpty,
+                    role: draft.role,
+                    note: draft.note.trimmedNonEmpty
+                )
+            }
+            return ProjectEditorHandlerInput(
+                existingPersonID: draft.personId,
+                newPersonName: nil,
+                role: draft.role,
+                note: draft.note.trimmedNonEmpty
+            )
+        }
+    }
+
+    private func builtProceedings() -> [CaseProceeding] {
+        proceedingDrafts.map { draft in
+            let parsedFiling = CaseModelParsing.parseFlexibleDate(draft.filingDateText)
+            let parsedClosed = CaseModelParsing.parseFlexibleDate(draft.closedDateText)
+            return CaseProceeding(
+                id: draft.id,
+                stage: draft.stage,
+                caseNumber: draft.caseNumber.trimmedNonEmpty,
+                court: draft.court.trimmedNonEmpty,
+                filingDate: parsedFiling,
+                closedDate: parsedClosed,
+                closureMethod: draft.closureMethod,
+                note: draft.note.trimmedNonEmpty
+            )
+        }
+    }
+
+    private func builtFinancials() -> CaseFinancials {
+        CaseFinancials(
+            claimAmount: Self.parseAmount(claimAmountText),
+            frozenAmount: Self.parseAmount(frozenAmountText),
+            direction: financialDirection,
+            fulfilledAmount: Self.parseAmount(fulfilledAmountText),
+            attorneyFeeNote: attorneyFeeNote.trimmedNonEmpty
+        )
+    }
+
     private func save() {
         guard canSave else { return }
 
@@ -548,31 +1252,56 @@ struct ProjectEditorSheet: View {
             folderBinding = (nil, nil)
         }
 
-        let input = ProjectEditorInput(
-            name: trimmedName,
-            color: color,
-            customColorHex: color == .custom ? workingCustomHex : nil,
-            caseNumber: caseNumber.trimmedNonEmpty,
-            court: court.trimmedNonEmpty,
-            parties: editorPartyInputs(),
-            blueprintID: isEditing ? nil : selectedBlueprintID,
-            folderPath: folderBinding.path,
-            folderBookmarkData: folderBinding.bookmark,
-            isArchived: isArchived,
-            ledgerFields: [
-                Project.ledgerKeyArchiveNumber: ledgerArchiveNumber,
-                Project.ledgerKeyRegistrationUnit: ledgerRegistrationUnit,
-                Project.ledgerKeyProjectContact: ledgerProjectContact,
-                Project.ledgerKeyRegistrationDate: ledgerRegistrationDate,
-                Project.ledgerKeyCaseStage: ledgerCaseStage,
-                Project.ledgerKeyCauseOfAction: ledgerCauseOfAction,
-                Project.ledgerKeyClosedDate: ledgerClosedDate,
-                Project.ledgerKeyLawyerContact: ledgerLawyerContact,
-                Project.ledgerKeyCaseSummary: ledgerCaseSummary,
-            ]
-        )
-        _ = store.saveProjectFromEditor(existingProjectID: project?.id, input: input)
-        dismiss()
+        let input: ProjectEditorInput
+        if isLegal {
+            let proceedings = builtProceedings()
+            let parsedRegistrationDate = CaseModelParsing.parseFlexibleDate(registrationDateText)
+            input = ProjectEditorInput(
+                name: trimmedName,
+                color: color,
+                customColorHex: color == .custom ? workingCustomHex : nil,
+                caseNumber: nil,
+                court: nil,
+                parties: editorPartyInputs(),
+                blueprintID: isEditing ? nil : selectedBlueprintID,
+                folderPath: folderBinding.path,
+                folderBookmarkData: folderBinding.bookmark,
+                isArchived: caseStatus.isArchivedEquivalent,
+                archiveNumber: trimmedArchiveNumber,
+                caseStatus: caseStatus,
+                businessProject: businessProject,
+                causeOfAction: causeOfAction,
+                caseSummary: caseSummary,
+                registrationUnit: registrationUnit,
+                registrationUnitClosed: registrationUnitClosed,
+                registrationDate: parsedRegistrationDate,
+                clearRegistrationDate: parsedRegistrationDate == nil,
+                riskHighlights: parsedRiskHighlights,
+                extraNote: extraNote,
+                proceedings: proceedings,
+                currentProceedingID: currentProceedingID ?? proceedings.last?.id,
+                financials: builtFinancials(),
+                handlerInputs: editorHandlerInputs()
+            )
+        } else {
+            input = ProjectEditorInput(
+                name: trimmedName,
+                color: color,
+                customColorHex: color == .custom ? workingCustomHex : nil,
+                caseNumber: caseNumber.trimmedNonEmpty,
+                court: court.trimmedNonEmpty,
+                parties: editorPartyInputs(),
+                blueprintID: isEditing ? nil : selectedBlueprintID,
+                folderPath: folderBinding.path,
+                folderBookmarkData: folderBinding.bookmark,
+                isArchived: isArchived,
+                handlerInputs: handlerDrafts.isEmpty ? nil : editorHandlerInputs()
+            )
+        }
+
+        if store.saveProjectFromEditor(existingProjectID: project?.id, input: input) != nil {
+            dismiss()
+        }
     }
 
     private func chooseFolder() {
@@ -589,5 +1318,32 @@ struct ProjectEditorSheet: View {
             store.pendingDemoReset = true
         }
         dismiss()
+    }
+
+    private static func isValidOptionalDate(_ text: String) -> Bool {
+        guard text.trimmedNonEmpty != nil else { return true }
+        return CaseModelParsing.parseFlexibleDate(text) != nil
+    }
+
+    private static func formatEditableAmount(_ value: Double?) -> String {
+        guard let value, value.isFinite, value >= 0 else { return "" }
+        if value.rounded() == value, value < 1e15 {
+            return String(format: "%.0f", value)
+        }
+        return String(format: "%.2f", value)
+    }
+
+    private static func parseAmount(_ text: String) -> Double? {
+        let cleaned = text
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "，", with: "")
+            .replacingOccurrences(of: "¥", with: "")
+            .replacingOccurrences(of: "￥", with: "")
+            .replacingOccurrences(of: "元", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite, value >= 0 else {
+            return nil
+        }
+        return value
     }
 }

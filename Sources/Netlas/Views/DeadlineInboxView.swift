@@ -37,6 +37,7 @@ struct DeadlineInboxView: View {
         let alerts: [TriggeredAlert]
         let conflicts: [ScheduleConflict]
         let interestConflicts: [InterestConflict]
+        let lawyerSoftHints: [InterestConflict]
         let overdue: [Node]
         let reminders7: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)]
         let upcoming7: [Node]
@@ -68,6 +69,7 @@ struct DeadlineInboxView: View {
         let alerts = snapshot.alerts
         let conflicts = snapshot.conflicts
         let interestConflicts = snapshot.interestConflicts
+        let lawyerSoftHints = snapshot.lawyerSoftHints
         let overdue = snapshot.overdue
         let reminders7 = snapshot.reminders7
         let upcoming7 = snapshot.upcoming7
@@ -78,6 +80,7 @@ struct DeadlineInboxView: View {
         let allEmpty = alerts.isEmpty
             && conflicts.isEmpty
             && interestConflicts.isEmpty
+            && lawyerSoftHints.isEmpty
             && overdue.isEmpty
             && reminders7.isEmpty
             && upcoming7.isEmpty
@@ -152,14 +155,16 @@ struct DeadlineInboxView: View {
                             && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
                         let showInterestConflicts = !interestConflicts.isEmpty
                             && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
+                        let showLawyerSoftHints = !lawyerSoftHints.isEmpty
+                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
                         let showOverdue = !overdue.isEmpty && (activeFilter == .all || activeFilter == .overdue)
                         let showReminders = !reminders7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming7 = !upcoming7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
                         let showUpcoming30 = !upcoming30.isEmpty && activeFilter == .all
                         let showWaiting = !waiting.isEmpty && (activeFilter == .all || activeFilter == .waiting)
 
-                        if !showAlerts && !showConflicts && !showInterestConflicts && !showOverdue
-                            && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
+                        if !showAlerts && !showConflicts && !showInterestConflicts && !showLawyerSoftHints
+                            && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
                             filteredEmptyCard
                         } else {
                             if showAlerts {
@@ -170,6 +175,9 @@ struct DeadlineInboxView: View {
                             }
                             if showInterestConflicts {
                                 interestConflictsSection(interestConflicts)
+                            }
+                            if showLawyerSoftHints {
+                                lawyerSoftHintsSection(lawyerSoftHints)
                             }
                             if showOverdue {
                                 overdueSection(overdue, now: now)
@@ -261,11 +269,13 @@ struct DeadlineInboxView: View {
             return projectA.map(scopedProjectIDs.contains) == true
                 || projectB.map(scopedProjectIDs.contains) == true
         }
-        let interestConflicts = store.interestConflicts(includeArchived: true).filter { conflict in
+        let allInterestConflicts = store.interestConflicts(includeArchived: true).filter { conflict in
             guard let scopedProjectIDs else { return true }
             return scopedProjectIDs.contains(conflict.ourProjectID)
                 || scopedProjectIDs.contains(conflict.opposingProjectID)
         }
+        let interestConflicts = allInterestConflicts.filter { !$0.isSoftHint }
+        let lawyerSoftHints = allInterestConflicts.filter(\.isSoftHint)
         let urgentCount: Int = {
             guard let scopedProjectIDs else { return store.urgentBadgeCount(now: now) }
             let dueTodayCount = store.dueReminders(withinDays: 0, now: now).filter {
@@ -279,6 +289,7 @@ struct DeadlineInboxView: View {
             alerts: alerts,
             conflicts: conflicts,
             interestConflicts: interestConflicts,
+            lawyerSoftHints: lawyerSoftHints,
             overdue: overdue,
             reminders7: reminders7,
             upcoming7: upcoming7,
@@ -684,12 +695,25 @@ struct DeadlineInboxView: View {
         }
     }
 
+    // MARK: - Section 1.7: 代理历史关联提示（经办律师侧软提示，不计入实质冲突 KPI）
+
+    private func lawyerSoftHintsSection(_ hints: [InterestConflict]) -> some View {
+        inboxSection("代理历史关联提示", count: hints.count, systemImage: "info.circle.fill", tint: .orange) {
+            ForEach(hints) { interestConflictCard($0) }
+        }
+    }
+
     private func interestConflictCard(_ conflict: InterestConflict) -> some View {
-        let tint: Color = conflict.kind == .direct ? .red : .orange
-        return stripedCard(stripe: tint, borderColor: tint.opacity(0.30)) {
+        let tint: Color = switch conflict.kind {
+        case .direct: .red
+        case .relatedParty: .orange
+        case .opposingLawyerPriorOurs: .orange
+        }
+        let iconName = conflict.isSoftHint ? "info.circle.fill" : "exclamationmark.triangle.fill"
+        return stripedCard(stripe: tint, borderColor: tint.opacity(conflict.isSoftHint ? 0.24 : 0.30)) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: iconName)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tint)
 

@@ -561,7 +561,7 @@ struct ScopeStatusCapsule: View {
                     title: group == nil
                         ? "正在聚焦「\(project.name)」"
                         : "案件集「\(group?.name ?? "")」· 正在查看「\(project.name)」",
-                    subtitle: project.caseNumber.trimmedNonEmpty,
+                    subtitle: project.effectiveCaseNumber,
                     help: "",
                     actionTitle: group == nil ? "查看全部\(store.vocabulary.projectNoun)" : "返回案件集",
                     action: { withAnimation(.snappy(duration: 0.2)) { store.focusedProjectID = nil } }

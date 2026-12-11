@@ -981,11 +981,12 @@ private struct LaneHeaderView: View {
                             .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 0.75)
                     }
             }
-            if let caseNumber = project.caseNumber, !caseNumber.isEmpty {
+            if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
                 Text(caseNumber)
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Text("\(nodeCount) 项")
                 .font(.caption)

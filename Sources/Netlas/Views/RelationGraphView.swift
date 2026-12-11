@@ -265,7 +265,7 @@ struct RelationGraphView: View {
         }
 
         func conflictCount(for personID: UUID) -> Int {
-            store.interestConflicts(involvingPerson: personID).count
+            store.interestConflicts(involvingPerson: personID).filter { !$0.isSoftHint }.count
         }
 
         let candidates: [Person]

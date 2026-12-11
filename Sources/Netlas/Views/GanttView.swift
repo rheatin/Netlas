@@ -964,7 +964,7 @@ private struct GanttGroupHeaderView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                if let caseNumber = project.caseNumber, !caseNumber.isEmpty {
+                if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
                     Text(caseNumber)
                         .font(.caption2)
                         .monospacedDigit()

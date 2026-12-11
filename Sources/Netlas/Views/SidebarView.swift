@@ -24,6 +24,7 @@ struct SidebarView: View {
         let focusedGroup = store.activeCaseGroup
 
         let availableUnits = unitItems(from: activeCases)
+        let availableBusinessProjects = store.availableBusinessProjects(in: activeCases)
         let availableStages = store.availableCaseStages()
         let unassignedActiveCount = activeCases.filter {
             projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
@@ -175,7 +176,7 @@ struct SidebarView: View {
                         ForEach(visibleArchivedCases) { project in
                             SidebarArchivedCaseRow(
                                 project: project,
-                                partyText: project.caseNumber.trimmedNonEmpty ?? project.court.trimmedNonEmpty,
+                                partyText: caseRowSubtitle(for: project),
                                 isSelected: store.focusedProjectID == project.id,
                                 projectNoun: store.vocabulary.projectNoun,
                                 onSelect: {
@@ -217,6 +218,7 @@ struct SidebarView: View {
                     filterControlsBar(
                         availableUnits: availableUnits,
                         unassignedCount: unassignedActiveCount,
+                        availableBusinessProjects: availableBusinessProjects,
                         availableStages: availableStages
                     )
                 }
@@ -301,7 +303,7 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、档案号或单位…",
+                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号或单位…",
                 text: $store.caseFilter.searchText
             )
                 .textFieldStyle(.plain)
@@ -339,6 +341,7 @@ struct SidebarView: View {
     private func filterControlsBar(
         availableUnits: [SidebarUnitItem],
         unassignedCount: Int,
+        availableBusinessProjects: [(name: String, count: Int)],
         availableStages: [(stage: String, count: Int)]
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -369,6 +372,29 @@ struct SidebarView: View {
                     .buttonStyle(.plain)
                     .fixedSize()
                     .help("按登记单位筛选")
+                }
+
+                if !availableBusinessProjects.isEmpty {
+                    Menu {
+                        Button("全部项目") { store.caseFilter.businessProject = nil }
+                        Divider()
+                        ForEach(availableBusinessProjects, id: \.name) { item in
+                            Button("\(item.name) (\(item.count))") {
+                                store.caseFilter.businessProject = item.name
+                            }
+                        }
+                    } label: {
+                        filterCapsuleLabel(
+                            text: store.caseFilter.businessProject ?? "项目",
+                            isActive: store.caseFilter.businessProject != nil,
+                            maxTextWidth: 112
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("按涉案工程 / 业务项目筛选")
                 }
 
                 if !availableStages.isEmpty {
@@ -414,11 +440,14 @@ struct SidebarView: View {
     private func filterCapsuleLabel(
         text: String,
         isActive: Bool,
-        showChevron: Bool = true
+        showChevron: Bool = true,
+        maxTextWidth: CGFloat? = nil
     ) -> some View {
         HStack(spacing: 3) {
             Text(text)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxTextWidth)
             if showChevron {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .medium))
@@ -584,23 +613,34 @@ struct SidebarView: View {
             HStack(spacing: 8) {
                 Menu {
                     Button {
-                        store.beginLedgerImportFromPanel()
+                        let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
+                        _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
                     } label: {
-                        Label("导入案件台账 (.xlsx)…", systemImage: "square.and.arrow.down")
+                        Label("导出标准台账 · 汇报精简版 (.xlsx)…", systemImage: "doc.text")
                     }
-                    Divider()
+                    .disabled(store.scopedProjects.isEmpty && store.activeProjects.isEmpty)
+
                     Button {
-                        _ = store.exportCaseLedgerToPanel()
+                        _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
                     } label: {
-                        Label("导出全量案件台账 (.xlsx)…", systemImage: "square.and.arrow.up")
+                        Label("导出标准台账 · 当前范围全量版 (4表 .xlsx)…", systemImage: "tablecells")
+                    }
+                    .disabled(store.scopedProjects.isEmpty)
+
+                    Button {
+                        _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
+                    } label: {
+                        Label("导出标准台账 · 全库归档版 (含已结案 4表 .xlsx)…", systemImage: "archivebox")
                     }
                     .disabled(store.data.projects.isEmpty)
+
+                    Divider()
+
                     Button {
-                        _ = store.exportCaseLedgerToPanel(projects: store.activeProjects)
+                        store.beginLedgerImportFromPanel()
                     } label: {
-                        Label("仅导出在办案件台账 (.xlsx)…", systemImage: "briefcase")
+                        Label("从旧版手工台账迁移导入 (.xlsx)…", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(store.activeProjects.isEmpty)
                 } label: {
                     Label("台账", systemImage: "tablecells")
                         .font(.system(size: 12.5, weight: .medium))
@@ -609,7 +649,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .fixedSize()
-                .help("导入或导出案件台账 (.xlsx)")
+                .help("导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)")
                 .onboardingTourAnchor(.ledger)
 
                 Button {
@@ -706,6 +746,19 @@ struct SidebarView: View {
         return unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
     }
 
+    private func caseRowSubtitle(for project: Project) -> String? {
+        let primary = project.effectiveCaseNumber
+            ?? project.businessProject.trimmedNonEmpty
+            ?? project.effectiveCourt
+        if let archive = project.archiveNumber.trimmedNonEmpty {
+            if let primary {
+                return "\(archive) · \(primary)"
+            }
+            return archive
+        }
+        return primary
+    }
+
     private func activeCaseRow(
         for project: Project,
         statsByProject: [UUID: SidebarProjectStats]
@@ -713,7 +766,7 @@ struct SidebarView: View {
         let stats = statsByProject[project.id] ?? SidebarProjectStats()
         return SidebarActiveCaseRow(
             project: project,
-            partyText: project.caseNumber.trimmedNonEmpty ?? project.court.trimmedNonEmpty,
+            partyText: caseRowSubtitle(for: project),
             nodeCount: stats.total,
             doneCount: stats.done,
             overdueCount: stats.overdue,
@@ -941,6 +994,23 @@ private struct SidebarActiveCaseRow: View {
         }
     }
 
+    private var rowHelpText: String {
+        var meta: [String] = []
+        if let archive = project.archiveNumber.trimmedNonEmpty {
+            meta.append("档案号：\(archive)")
+        }
+        if let bp = project.businessProject.trimmedNonEmpty {
+            meta.append("项目：\(bp)")
+        }
+        if let stage = project.effectiveStageLabel {
+            meta.append("阶段：\(stage)")
+        }
+        let actionHint = isMultiSelectMode
+            ? "单击加入或移出多选聚焦"
+            : "单击聚焦此案；开启多选后单击即可加选，按住 Command 也可多选"
+        return meta.isEmpty ? actionHint : (meta.joined(separator: " · ") + "\n" + actionHint)
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             ZStack {
@@ -1017,6 +1087,18 @@ private struct SidebarActiveCaseRow: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
 
+                    if project.caseStatus == .monitoring {
+                        Text("履行中")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.teal.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                            .help("案件处于履行监控中（调解/和解分期或执行跟进）")
+                    }
+
                     if overdueCount > 0 {
                         Text("逾\(overdueCount)")
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -1067,9 +1149,7 @@ private struct SidebarActiveCaseRow: View {
             }
         }
         .onHover { isHovered = $0 }
-        .help(isMultiSelectMode
-            ? "单击加入或移出多选聚焦"
-            : "单击聚焦此案；开启多选后单击即可加选，按住 Command 也可多选")
+        .help(rowHelpText)
         .contextMenu {
             Button(
                 isMultiSelected ? "移出多选聚焦" : "加入多选聚焦",

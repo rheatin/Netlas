@@ -10,6 +10,8 @@ struct PersonLibraryView: View {
     @State private var editKind: PersonKind = .natural
     @State private var editPhone = ""
     @State private var editNote = ""
+    @State private var editLawFirm = ""
+    @State private var editAliasesText = ""
     @State private var newRelationTargetID: UUID?
     @State private var newRelationType: PersonRelationType = .agency
     @State private var newRelationNote = ""
@@ -19,7 +21,7 @@ struct PersonLibraryView: View {
     private var filteredPersons: [Person] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return store.data.persons }
-        return store.data.persons.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return store.data.persons.filter { $0.matches(query: query) }
     }
 
     private var selectedPerson: Person? {
@@ -51,7 +53,7 @@ struct PersonLibraryView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("搜索人员", text: $searchText)
+                TextField("搜索姓名、简称、律所或电话", text: $searchText)
                     .textFieldStyle(.plain)
                 Spacer(minLength: 0)
                 Button {
@@ -78,11 +80,15 @@ struct PersonLibraryView: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(filteredPersons) { person in
+                            let allConflicts = store.interestConflicts(involvingPerson: person.id)
+                            let substantiveCount = allConflicts.filter { !$0.isSoftHint }.count
+                            let softHintCount = allConflicts.count - substantiveCount
                             PersonListRow(
                                 person: person,
                                 isSelected: store.selectedPersonID == person.id,
                                 caseCount: store.referenceCount(forPerson: person.id),
-                                conflictCount: store.interestConflicts(involvingPerson: person.id).count,
+                                conflictCount: substantiveCount,
+                                softHintCount: softHintCount,
                                 onSelect: { store.selectedPersonID = person.id }
                             )
                             .equatable()
@@ -132,16 +138,31 @@ struct PersonLibraryView: View {
 
     private func personHeader(_ person: Person) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
+            Image(systemName: personKindIcon(person.kind))
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(person.name)
                     .font(.system(size: 18, weight: .bold))
-                Text(person.kind.label)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(person.kind.label)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    if let firm = person.lawFirm.trimmedNonEmpty {
+                        Text("·")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                        Text(firm)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !person.aliases.isEmpty {
+                    Text("别名 / 简称：\(person.aliases.joined(separator: "、"))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Spacer(minLength: 8)
@@ -159,12 +180,15 @@ struct PersonLibraryView: View {
 
     @ViewBuilder
     private func conflictsSection(_ person: Person) -> some View {
-        let conflicts = store.interestConflicts(involvingPerson: person.id)
-        if !conflicts.isEmpty {
+        let allConflicts = store.interestConflicts(involvingPerson: person.id)
+        let substantive = allConflicts.filter { !$0.isSoftHint }
+        let softHints = allConflicts.filter(\.isSoftHint)
+
+        if !substantive.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                sectionTitle("利害冲突预警（\(conflicts.count)）")
+                sectionTitle("利害冲突预警（\(substantive.count)）")
                 VStack(spacing: 8) {
-                    ForEach(conflicts) { conflict in
+                    ForEach(substantive) { conflict in
                         conflictRow(conflict, person: person)
                     }
                 }
@@ -180,13 +204,41 @@ struct PersonLibraryView: View {
                     .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
             }
         }
+
+        if !softHints.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("关联提示 · 曾代理我方案件（\(softHints.count)）", systemImage: "info.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(spacing: 8) {
+                    ForEach(softHints) { hint in
+                        conflictRow(hint, person: person)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.orange.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+            }
+        }
     }
 
     private func conflictRow(_ conflict: InterestConflict, person: Person) -> some View {
         let isOurs = conflict.ourPersonID == person.id
         let otherProjectID = isOurs ? conflict.opposingProjectID : conflict.ourProjectID
         let otherProject = store.project(with: otherProjectID)
-        let tint: Color = conflict.kind == .direct ? .red : .orange
+        let ourProject = conflict.isSoftHint ? store.project(with: conflict.ourProjectID) : nil
+        let tint: Color = switch conflict.kind {
+        case .direct: .red
+        case .relatedParty: .orange
+        case .opposingLawyerPriorOurs: .orange
+        }
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -205,18 +257,27 @@ struct PersonLibraryView: View {
 
                 Spacer(minLength: 6)
 
-                if let otherProject {
+                if conflict.isSoftHint, let ourProject {
                     Button {
-                        store.focusedProjectID = otherProject.id
-                        store.selectedProjectID = otherProject.id
-                        store.requestedView = .list
+                        jumpToProject(ourProject.id)
                     } label: {
-                        Text("跳转「\(otherProject.name)」")
+                        Text("我方案「\(ourProject.name)」")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.link)
                     .lineLimit(1)
-                    .help("跳转到冲突案件「\(otherProject.name)」")
+                }
+
+                if let otherProject {
+                    Button {
+                        jumpToProject(otherProject.id)
+                    } label: {
+                        Text(conflict.isSoftHint ? "对方案「\(otherProject.name)」" : "跳转「\(otherProject.name)」")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.link)
+                    .lineLimit(1)
+                    .help("跳转到相关案件「\(otherProject.name)」")
                 }
             }
 
@@ -228,7 +289,8 @@ struct PersonLibraryView: View {
     }
 
     private func infoSection(_ person: Person) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let showLawFirmField = editKind == .lawyer || editLawFirm.trimmedNonEmpty != nil
+        return VStack(alignment: .leading, spacing: 10) {
             sectionTitle("基本信息")
             HStack(spacing: 10) {
                 TextField("姓名", text: $editName)
@@ -239,21 +301,35 @@ struct PersonLibraryView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(maxWidth: 130)
+                .frame(maxWidth: 140)
             }
             HStack(spacing: 10) {
                 TextField("联系电话", text: $editPhone)
                     .frame(maxWidth: 240)
                 TextField("备注", text: $editNote)
             }
+            if showLawFirmField {
+                TextField("所属律所", text: $editLawFirm)
+            }
+            TextField("简称 / 曾用名（逗号或顿号分隔）", text: $editAliasesText)
             Button("保存信息") {
-                var updated = person
-                let name = editName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !name.isEmpty { updated.name = name }
-                updated.kind = editKind
-                updated.phone = editPhone.trimmedNonEmpty
-                updated.note = editNote.trimmedNonEmpty
-                store.updatePerson(updated)
+                let parsedAliases = editAliasesText
+                    .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+                    .compactMap(\.trimmedNonEmpty)
+                store.updatePerson(
+                    id: person.id,
+                    name: editName,
+                    kind: editKind,
+                    phone: editPhone.trimmedNonEmpty,
+                    note: editNote.trimmedNonEmpty,
+                    lawFirm: editLawFirm.trimmedNonEmpty,
+                    aliases: parsedAliases
+                )
+                if let saved = store.person(id: person.id) {
+                    editName = saved.name
+                    editLawFirm = saved.lawFirm ?? ""
+                    editAliasesText = saved.aliases.joined(separator: "、")
+                }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -262,52 +338,113 @@ struct PersonLibraryView: View {
 
     private func casesSection(_ person: Person) -> some View {
         let participations = store.participations(forPerson: person.id)
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("参与案件（\(participations.count)）")
-            if participations.isEmpty {
-                Text("尚未作为当事人加入任何案件")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(participations, id: \.project.id) { entry in
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(entry.project.displayColor)
-                                .frame(width: 8, height: 8)
-                            Text(entry.project.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .lineLimit(1)
-                            if let role = entry.reference.role {
-                                Text(role.label)
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(chipColor(side: entry.reference.side, project: entry.project))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(chipColor(side: entry.reference.side, project: entry.project).opacity(0.14), in: Capsule())
+        let handlerParticipations = store.handlerParticipations(forPerson: person.id)
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle("参与案件（诉讼当事人 · \(participations.count)）")
+                if participations.isEmpty {
+                    Text("尚未作为当事人加入任何案件")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVStack(spacing: 6) {
+                        ForEach(participations, id: \.project.id) { entry in
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(entry.project.displayColor)
+                                    .frame(width: 8, height: 8)
+                                Text(entry.project.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                                if let role = entry.reference.role {
+                                    Text(role.label)
+                                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(chipColor(side: entry.reference.side, project: entry.project))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(chipColor(side: entry.reference.side, project: entry.project).opacity(0.14), in: Capsule())
+                                }
+                                if let side = entry.reference.side {
+                                    Text(side.label)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
                             }
-                            if let side = entry.reference.side {
-                                Text(side.label)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                jumpToProject(entry.project.id)
                             }
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            store.focusedProjectID = entry.project.id
-                            store.selectedProjectID = entry.project.id
-                            store.requestedView = .list
                         }
                     }
                 }
             }
+
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle("经办案件（代理律师 / 项目联系人 · \(handlerParticipations.count)）")
+                if handlerParticipations.isEmpty {
+                    Text("尚未作为经办律师或内部联系人关联任何案件")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVStack(spacing: 6) {
+                        ForEach(handlerParticipations, id: \.project.id) { entry in
+                            let roleTint = handlerRoleColor(entry.handler.role)
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(entry.project.displayColor)
+                                    .frame(width: 8, height: 8)
+                                Text(entry.project.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .lineLimit(1)
+                                Text(entry.handler.role.label)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(roleTint)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(roleTint.opacity(0.14), in: Capsule())
+                                if let note = entry.handler.note.trimmedNonEmpty {
+                                    Text(note)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                jumpToProject(entry.project.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func jumpToProject(_ projectID: UUID) {
+        store.focusSingleCase(projectID)
+        store.selectedProjectID = projectID
+        store.requestedView = .list
+    }
+
+    private func handlerRoleColor(_ role: CaseHandlerRole) -> Color {
+        switch role {
+        case .ourLawyer: return .blue
+        case .opposingLawyer: return .orange
+        case .internalContact: return .teal
         }
     }
 
@@ -427,6 +564,10 @@ struct PersonLibraryView: View {
 
     private func dangerSection(_ person: Person) -> some View {
         let participations = store.participations(forPerson: person.id)
+        let handlerParticipations = store.handlerParticipations(forPerson: person.id)
+        let affectedNames = Array(
+            Set(participations.map(\.project.name) + handlerParticipations.map(\.project.name))
+        ).sorted()
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
             Button("删除人员", role: .destructive) {
@@ -445,10 +586,10 @@ struct PersonLibraryView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                if participations.isEmpty {
+                if affectedNames.isEmpty {
                     Text("该人员未被任何案件引用，删除后同时移除涉及他的人员关系。")
                 } else {
-                    Text("该人员是 \(participations.count) 个案件的当事人：\(participations.map { $0.project.name }.joined(separator: "、"))。删除后这些案件中的当事人引用与涉及他的人员关系将一并移除。")
+                    Text("该人员被 \(affectedNames.count) 个案件引用：\(affectedNames.joined(separator: "、"))。删除后这些案件中的当事人/经办人员引用与涉及他的人员关系将一并移除。")
                 }
             }
         }
@@ -460,8 +601,19 @@ struct PersonLibraryView: View {
         editKind = person.kind
         editPhone = person.phone ?? ""
         editNote = person.note ?? ""
+        editLawFirm = person.lawFirm ?? ""
+        editAliasesText = person.aliases.joined(separator: "、")
         newRelationTargetID = nil
         newRelationNote = ""
+    }
+}
+
+private func personKindIcon(_ kind: PersonKind) -> String {
+    switch kind {
+    case .natural: return "person.fill"
+    case .legalEntity, .otherOrganization: return "building.2.fill"
+    case .lawyer: return "briefcase.fill"
+    case .internalContact: return "person.crop.circle.badge.checkmark"
     }
 }
 
@@ -471,6 +623,7 @@ private struct PersonListRow: View, Equatable {
     let isSelected: Bool
     let caseCount: Int
     let conflictCount: Int
+    let softHintCount: Int
     let onSelect: () -> Void
 
     static func == (lhs: PersonListRow, rhs: PersonListRow) -> Bool {
@@ -478,11 +631,12 @@ private struct PersonListRow: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.caseCount == rhs.caseCount
             && lhs.conflictCount == rhs.conflictCount
+            && lhs.softHintCount == rhs.softHintCount
     }
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: person.kind == .natural ? "person.fill" : "building.2.fill")
+            Image(systemName: personKindIcon(person.kind))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 20, alignment: .center)
@@ -490,9 +644,10 @@ private struct PersonListRow: View, Equatable {
                 Text(person.name)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
-                Text(person.kind.label)
+                Text(subtitleText)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 4)
             if caseCount > 0 {
@@ -509,6 +664,14 @@ private struct PersonListRow: View, Equatable {
                     .padding(.vertical, 1.5)
                     .background(Color.red, in: Capsule())
                     .help("涉及 \(conflictCount) 项利害冲突")
+            } else if softHintCount > 0 {
+                Text("提示")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.orange.opacity(0.15), in: Capsule())
+                    .help("涉及 \(softHintCount) 条代理律师关联提示")
             }
         }
         .padding(.horizontal, 9)
@@ -521,5 +684,12 @@ private struct PersonListRow: View, Equatable {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture(perform: onSelect)
+    }
+
+    private var subtitleText: String {
+        if let firm = person.lawFirm.trimmedNonEmpty {
+            return "\(person.kind.label) · \(firm)"
+        }
+        return person.kind.label
     }
 }

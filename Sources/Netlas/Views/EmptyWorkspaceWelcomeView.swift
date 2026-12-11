@@ -71,7 +71,7 @@ struct EmptyWorkspaceWelcomeView: View {
             Button {
                 store.beginLedgerImportFromPanel()
             } label: {
-                Label("导入案件台账 (.xlsx)…", systemImage: "square.and.arrow.down")
+                Label("从旧版手工台账迁移导入 (.xlsx)…", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(.bordered)
             .controlSize(.large)

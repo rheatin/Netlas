@@ -76,6 +76,10 @@ struct InspectorView: View {
         let isStatutoryActive = node.deadlineKind == .statutory && !node.status.isTerminal
         let relatedLinks = store.links(involving: nodeID)
         let currentProject = store.project(with: node.projectID)
+        let showPaymentCard = store.data.workspaceTemplate == .legal
+            || node.amount != nil
+            || node.paymentDirection != nil
+            || currentProject?.financials != nil
 
         return VStack(spacing: 0) {
             InspectorHeaderBar(project: currentProject) {
@@ -102,12 +106,22 @@ struct InspectorView: View {
                         nodeID: nodeID,
                         openDateField: $openDateField
                     )
-                    InspectorChecklistCard(store: store, node: node, nodeID: nodeID)
-                    InspectorRemindersCard(store: store, node: node, nodeID: nodeID)
-                    InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
-                    InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
-                    InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
-                    InspectorDangerCard(store: store, node: node, nodeID: nodeID)
+                    if showPaymentCard {
+                        InspectorPaymentCard(
+                            store: store,
+                            node: node,
+                            nodeID: nodeID,
+                            currentProject: currentProject
+                        )
+                    }
+                    Group {
+                        InspectorChecklistCard(store: store, node: node, nodeID: nodeID)
+                        InspectorRemindersCard(store: store, node: node, nodeID: nodeID)
+                        InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
+                        InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
+                        InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
+                        InspectorDangerCard(store: store, node: node, nodeID: nodeID)
+                    }
                 }
                 .padding(14)
             }
@@ -1670,9 +1684,11 @@ private struct InspectorOrganizationCard: View {
     let currentProject: Project?
 
     @State private var showProjectPicker = false
+    @State private var showProceedingPicker = false
     @State private var showParentPicker = false
 
     var body: some View {
+        let proceedings = currentProject?.proceedings ?? []
         InspectorCard("所属\(store.vocabulary.projectNoun)与层级") {
             HStack(spacing: 8) {
                 InspectorFieldLabel(text: "所属\(store.vocabulary.projectNoun)")
@@ -1690,6 +1706,29 @@ private struct InspectorOrganizationCard: View {
                 .fixedSize()
                 .popover(isPresented: $showProjectPicker, arrowEdge: .bottom) {
                     projectPicker
+                }
+            }
+
+            if !proceedings.isEmpty {
+                Divider().opacity(0.3)
+
+                HStack(spacing: 8) {
+                    InspectorFieldLabel(text: "所属程序")
+                    Spacer(minLength: 0)
+                    Button {
+                        showProceedingPicker = true
+                    } label: {
+                        InspectorSelectPill(
+                            systemImage: "scale.3d",
+                            text: selectedProceedingLabel(in: proceedings),
+                            tint: node.proceedingID == nil ? .secondary : (currentProject?.displayColor ?? .accentColor)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .popover(isPresented: $showProceedingPicker, arrowEdge: .bottom) {
+                        proceedingPicker(proceedings)
+                    }
                 }
             }
 
@@ -1714,6 +1753,44 @@ private struct InspectorOrganizationCard: View {
                 }
             }
         }
+    }
+
+    private func selectedProceedingLabel(in proceedings: [CaseProceeding]) -> String {
+        guard let pid = node.proceedingID,
+              let matched = proceedings.first(where: { $0.id == pid }) else {
+            return "未指定"
+        }
+        return proceedingDisplayLabel(matched)
+    }
+
+    private func proceedingDisplayLabel(_ proceeding: CaseProceeding) -> String {
+        if let docket = proceeding.caseNumber.trimmedNonEmpty {
+            return "\(proceeding.stage.label) · \(docket)"
+        }
+        return proceeding.stage.label
+    }
+
+    private func proceedingPicker(_ proceedings: [CaseProceeding]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                InspectorPickerRow(label: "未指定", isSelected: node.proceedingID == nil) {
+                    setProceeding(nil)
+                    showProceedingPicker = false
+                }
+                Divider()
+                ForEach(proceedings) { proceeding in
+                    InspectorPickerRow(
+                        label: proceedingDisplayLabel(proceeding),
+                        isSelected: node.proceedingID == proceeding.id
+                    ) {
+                        setProceeding(proceeding.id)
+                        showProceedingPicker = false
+                    }
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: 260, height: min(300, CGFloat(proceedings.count + 1) * 34 + 18))
     }
 
     private var projectPicker: some View {
@@ -1759,6 +1836,7 @@ private struct InspectorOrganizationCard: View {
         inspectorUpdateNode(store, nodeID: nodeID) { node in
             guard node.projectID != projectID else { return }
             node.projectID = projectID
+            node.proceedingID = nil
             if let parentID = node.parentID,
                store.node(with: parentID)?.projectID != projectID {
                 node.parentID = nil
@@ -1766,8 +1844,399 @@ private struct InspectorOrganizationCard: View {
         }
     }
 
+    private func setProceeding(_ proceedingID: UUID?) {
+        inspectorUpdateNode(store, nodeID: nodeID) { $0.proceedingID = proceedingID }
+    }
+
     private func setParent(_ parentID: UUID?) {
         inspectorUpdateNode(store, nodeID: nodeID) { $0.parentID = parentID }
+    }
+}
+
+private struct InspectorPaymentCard: View {
+    let store: AppStore
+    let node: Node
+    let nodeID: UUID
+    let currentProject: Project?
+
+    @State private var amountText: String = ""
+    @State private var isSyncingAmount = false
+    @State private var showInstallmentSheet = false
+    @FocusState private var isAmountFocused: Bool
+
+    var body: some View {
+        InspectorCard("款项与分期履行") {
+            VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "收付方向")
+                HStack(spacing: 2) {
+                    directionPill(label: "无", direction: nil, tint: .secondary)
+                    directionPill(label: PaymentDirection.receivable.label, direction: .receivable, tint: .green)
+                    directionPill(label: PaymentDirection.payable.label, direction: .payable, tint: .orange)
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+                .fixedSize()
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "金额(元)")
+                InspectorFieldSurface {
+                    HStack(spacing: 5) {
+                        Text("¥")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("", text: $amountText, prompt: Text("例：50000"))
+                            .labelsHidden()
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .monospacedDigit()
+                            .focused($isAmountFocused)
+                            .onSubmit { commitAmount() }
+                        if !amountText.isEmpty {
+                            Button {
+                                amountText = ""
+                                commitAmount()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("清除金额")
+                        }
+                    }
+                }
+            }
+
+            HStack {
+                Button {
+                    showInstallmentSheet = true
+                } label: {
+                    Label("批量生成分期节点…", systemImage: "calendar.badge.plus")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("按月批量生成分期收款/付款里程碑，单步 ⌘Z 可撤销")
+
+                Spacer(minLength: 0)
+            }
+        }
+        .onChange(of: nodeID, initial: true) { _, _ in
+            syncAmountFromNode()
+            showInstallmentSheet = false
+        }
+        .onChange(of: node.amount) { _, _ in
+            if !isAmountFocused {
+                syncAmountFromNode()
+            }
+        }
+        .onChange(of: isAmountFocused) { _, focused in
+            if !focused {
+                commitAmount()
+            }
+        }
+        .sheet(isPresented: $showInstallmentSheet) {
+            InstallmentGeneratorSheet(
+                store: store,
+                projectID: node.projectID,
+                currentProject: currentProject,
+                defaultProceedingID: node.proceedingID ?? currentProject?.currentProceedingID,
+                defaultDirection: node.paymentDirection ?? currentProject?.financials?.direction ?? .receivable,
+                defaultFirstDueDate: node.end
+            )
+        }
+    }
+
+    private func directionPill(label: String, direction: PaymentDirection?, tint: Color) -> some View {
+        let isActive = node.paymentDirection == direction
+        return Button {
+            inspectorUpdateNode(store, nodeID: nodeID) { $0.paymentDirection = direction }
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    isActive ? tint.opacity(direction == nil ? 0.16 : 0.20) : Color.clear,
+                    in: Capsule()
+                )
+                .foregroundStyle(isActive ? (direction == nil ? .primary : tint) : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func syncAmountFromNode() {
+        isSyncingAmount = true
+        defer { isSyncingAmount = false }
+        let value = store.node(with: nodeID)?.amount ?? node.amount
+        if let value, value.isFinite, value >= 0 {
+            amountText = value.rounded() == value && value < 1e15
+                ? String(format: "%.0f", value)
+                : String(format: "%.2f", value)
+        } else {
+            amountText = ""
+        }
+    }
+
+    private func commitAmount() {
+        guard !isSyncingAmount else { return }
+        let cleaned = amountText
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "，", with: "")
+            .replacingOccurrences(of: "¥", with: "")
+            .replacingOccurrences(of: "￥", with: "")
+            .replacingOccurrences(of: "元", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed: Double?
+        if cleaned.isEmpty {
+            parsed = nil
+        } else if let value = Double(cleaned), value.isFinite, value >= 0 {
+            parsed = value
+        } else {
+            syncAmountFromNode()
+            return
+        }
+        guard store.node(with: nodeID)?.amount != parsed else { return }
+        inspectorUpdateNode(store, nodeID: nodeID) { $0.amount = parsed }
+        syncAmountFromNode()
+    }
+}
+
+private struct InstallmentGeneratorSheet: View {
+    let store: AppStore
+    let projectID: UUID
+    let currentProject: Project?
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var titlePrefix: String = "分期履行"
+    @State private var firstDueDate: Date
+    @State private var showFirstDatePopover = false
+    @State private var periodCount: Int = 12
+    @State private var periodCountText: String = "12"
+    @State private var dayOfMonth: Int = 25
+    @State private var dayOfMonthText: String = "25"
+    @State private var amountText: String = "10000"
+    @State private var direction: PaymentDirection
+    @State private var selectedProceedingID: UUID?
+
+    init(
+        store: AppStore,
+        projectID: UUID,
+        currentProject: Project?,
+        defaultProceedingID: UUID?,
+        defaultDirection: PaymentDirection,
+        defaultFirstDueDate: Date
+    ) {
+        self.store = store
+        self.projectID = projectID
+        self.currentProject = currentProject
+        _firstDueDate = State(initialValue: defaultFirstDueDate)
+        _direction = State(initialValue: defaultDirection)
+        _selectedProceedingID = State(initialValue: defaultProceedingID)
+    }
+
+    private var parsedAmount: Double? {
+        let cleaned = amountText
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "，", with: "")
+            .replacingOccurrences(of: "¥", with: "")
+            .replacingOccurrences(of: "￥", with: "")
+            .replacingOccurrences(of: "元", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(cleaned), value.isFinite, value >= 0 else { return nil }
+        return value
+    }
+
+    private var canGenerate: Bool {
+        (2...120).contains(periodCount) && (1...31).contains(dayOfMonth) && parsedAmount != nil
+    }
+
+    private var previewDates: (first: Date, last: Date)? {
+        let nodes = InstallmentPlanGenerator.generateNodes(
+            projectID: projectID,
+            proceedingID: selectedProceedingID,
+            titlePrefix: titlePrefix,
+            firstDueDate: firstDueDate,
+            periodCount: periodCount,
+            dayOfMonth: dayOfMonth,
+            amountPerPeriod: parsedAmount ?? 0,
+            direction: direction
+        )
+        guard let first = nodes.first?.start, let last = nodes.last?.start else { return nil }
+        return (first, last)
+    }
+
+    var body: some View {
+        let proceedings = currentProject?.proceedings ?? []
+        ModalSheetChrome {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("批量生成分期节点")
+                    .font(.headline)
+                Text("按月批量生成法定死线里程碑节点，支持 ⌘Z 一次整体撤销。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } content: {
+            Form {
+                Section("分期参数") {
+                    TextField("标题前缀", text: $titlePrefix, prompt: Text("例：分期履行 / 调解付款"))
+
+                    HStack {
+                        Text("首期日期")
+                        Spacer()
+                        Button {
+                            showFirstDatePopover = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(DateFormats.fullDay.string(from: firstDueDate))
+                                    .monospacedDigit()
+                                Image(systemName: "calendar")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .popover(isPresented: $showFirstDatePopover, arrowEdge: .bottom) {
+                            CalendarDatePicker(selection: $firstDueDate) {
+                                showFirstDatePopover = false
+                            }
+                            .padding(12)
+                            .frame(width: 260)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("总期数 (2–120)")
+                        Spacer()
+                        TextField("12", text: $periodCountText)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 64)
+                            .onSubmit { applyPeriodCountText() }
+                        Stepper("", value: $periodCount, in: 2...120)
+                            .labelsHidden()
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("每月履行日 (1–31)")
+                        Spacer()
+                        TextField("25", text: $dayOfMonthText)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
+                            .frame(width: 64)
+                            .onSubmit { applyDayOfMonthText() }
+                        Stepper("", value: $dayOfMonth, in: 1...31)
+                            .labelsHidden()
+                    }
+
+                    TextField("每期金额(元)", text: $amountText, prompt: Text("例：10000"))
+                        .monospacedDigit()
+
+                    Picker("收付方向", selection: $direction) {
+                        ForEach(PaymentDirection.allCases) { dir in
+                            Text(dir.label).tag(dir)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if !proceedings.isEmpty {
+                        Picker("所属程序", selection: $selectedProceedingID) {
+                            Text("未指定").tag(nil as UUID?)
+                            ForEach(proceedings) { proc in
+                                let label = proc.caseNumber.trimmedNonEmpty.map { "\(proc.stage.label) · \($0)" }
+                                    ?? proc.stage.label
+                                Text(label).tag(Optional(proc.id))
+                            }
+                        }
+                    }
+                }
+
+                if let range = previewDates, let perAmount = parsedAmount {
+                    Section("生成预览") {
+                        let total = perAmount * Double(periodCount)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("首期 \(XlsxReader.formatDateYMD(range.first)) → 末期 \(XlsxReader.formatDateYMD(range.last))")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                            Text("\(direction.label)共 \(periodCount) 期，合计 ¥\(formatTotal(total))（遇小月自动顺延至月末）")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: "生成 \(periodCount) 期节点",
+                primaryDisabled: !canGenerate,
+                onCancel: { dismiss() },
+                onPrimary: generate
+            )
+        }
+        .frame(width: 430)
+        .frame(maxHeight: 540)
+        .onChange(of: periodCount) { _, newValue in
+            let str = "\(newValue)"
+            if periodCountText != str { periodCountText = str }
+        }
+        .onChange(of: periodCountText) { _, newValue in
+            if let v = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)), (2...120).contains(v) {
+                periodCount = v
+            }
+        }
+        .onChange(of: dayOfMonth) { _, newValue in
+            let str = "\(newValue)"
+            if dayOfMonthText != str { dayOfMonthText = str }
+        }
+        .onChange(of: dayOfMonthText) { _, newValue in
+            if let v = Int(newValue.trimmingCharacters(in: .whitespacesAndNewlines)), (1...31).contains(v) {
+                dayOfMonth = v
+            }
+        }
+    }
+
+    private func applyPeriodCountText() {
+        if let v = Int(periodCountText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            periodCount = min(max(v, 2), 120)
+        }
+        periodCountText = "\(periodCount)"
+    }
+
+    private func applyDayOfMonthText() {
+        if let v = Int(dayOfMonthText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            dayOfMonth = min(max(v, 1), 31)
+        }
+        dayOfMonthText = "\(dayOfMonth)"
+    }
+
+    private func formatTotal(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = value.rounded() == value ? 0 : 2
+        return formatter.string(from: NSNumber(value: value)) ?? String(format: "%.2f", value)
+    }
+
+    private func generate() {
+        applyPeriodCountText()
+        applyDayOfMonthText()
+        guard let amount = parsedAmount else { return }
+        _ = store.generateInstallmentNodes(
+            projectID: projectID,
+            proceedingID: selectedProceedingID,
+            titlePrefix: titlePrefix,
+            firstDueDate: firstDueDate,
+            periodCount: periodCount,
+            dayOfMonth: dayOfMonth,
+            amountPerPeriod: amount,
+            direction: direction
+        )
+        dismiss()
     }
 }
 

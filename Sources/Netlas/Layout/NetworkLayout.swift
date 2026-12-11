@@ -70,7 +70,9 @@ enum NetworkLayout {
         /// 今天线的 x 坐标（相对内容原点），若超出范围为 nil
         let todayX: CGFloat?
         /// 时间轴刻度（每周一的 x 与标签）
-        let axisMarks: [(x: CGFloat, label: String)]
+        let axisMarks: [(x: CGFloat, label: String, date: Date)]
+        /// 时间轴日期原点（内容 x = contentPadding 对应的日期）
+        let origin: Date
         /// 每日刻度的 x（视图层按缩放密度决定画不画）
         let dayTicks: [CGFloat]
     }
@@ -89,7 +91,17 @@ enum NetworkLayout {
         guard let minStart = nodes.map(\.start).min(),
               let maxEnd = nodes.map(\.end).max()
         else {
-            return Result(placed: [], edges: [], size: CGSize(width: 400, height: 200), laneRects: [], laneProjectIndices: [], todayX: nil, axisMarks: [], dayTicks: [])
+            return Result(
+                placed: [],
+                edges: [],
+                size: CGSize(width: 400, height: 200),
+                laneRects: [],
+                laneProjectIndices: [],
+                todayX: nil,
+                axisMarks: [],
+                origin: calendar.startOfDay(for: today),
+                dayTicks: []
+            )
         }
         let origin = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: minStart))!
         let end = calendar.date(byAdding: .day, value: 3, to: calendar.startOfDay(for: maxEnd))!
@@ -112,11 +124,15 @@ enum NetworkLayout {
         }
 
         // 时间轴刻度：origin 所在周的周一起，每周一个刻度
-        var axisMarks: [(x: CGFloat, label: String)] = []
+        var axisMarks: [(x: CGFloat, label: String, date: Date)] = []
         var tick = startOfWeek(origin)
         if x(for: tick) < contentPadding { tick = calendar.date(byAdding: .day, value: 7, to: tick)! }
         while tick <= end {
-            axisMarks.append((x: x(for: tick), label: DateFormats.weekday.string(from: tick)))
+            axisMarks.append((
+                x: x(for: tick),
+                label: DateFormats.weekday.string(from: tick),
+                date: tick
+            ))
             tick = calendar.date(byAdding: .day, value: 7, to: tick)!
         }
 
@@ -250,7 +266,17 @@ enum NetworkLayout {
             return (tx >= 0 && tx <= contentWidth) ? tx : nil
         }()
 
-        return Result(placed: placed, edges: edges, size: size, laneRects: laneRects, laneProjectIndices: laneProjectIndices, todayX: todayX, axisMarks: axisMarks, dayTicks: dayTicks)
+        return Result(
+            placed: placed,
+            edges: edges,
+            size: size,
+            laneRects: laneRects,
+            laneProjectIndices: laneProjectIndices,
+            todayX: todayX,
+            axisMarks: axisMarks,
+            origin: origin,
+            dayTicks: dayTicks
+        )
     }
 
     // MARK: - 拓扑层（长路径分层，迭代到稳定，天然防环）

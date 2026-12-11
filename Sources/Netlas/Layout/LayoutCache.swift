@@ -23,7 +23,14 @@ final class LayoutMemo<Result> {
 /// 把影响布局与可视密度的全部输入打成一个哈希键。
 /// 字段取全（标题/日期/时分/法定死线/清单/提醒/关系/备注/类型/状态/案件归档与案号），
 /// 保证任何数据编辑都会使缓存失效；颜色不入键——它不影响几何，视图层按 store 实时取色。
-func layoutKey(nodes: [Node], projects: [Project], links: [NodeLink] = [], scale: CGFloat, related: Set<UUID>?) -> Int {
+func layoutKey(
+    nodes: [Node],
+    projects: [Project],
+    links: [NodeLink] = [],
+    scale: CGFloat,
+    related: Set<UUID>?,
+    headerWidth: CGFloat = 0
+) -> Int {
     var hasher = Hasher()
     hasher.combine(nodes.count)
     for node in nodes {
@@ -59,6 +66,7 @@ func layoutKey(nodes: [Node], projects: [Project], links: [NodeLink] = [], scale
         hasher.combine(project.caseNumber)
     }
     hasher.combine(scale)
+    hasher.combine(headerWidth)
     if let related {
         hasher.combine(related.count)
         for id in related.sorted(by: { $0.uuidString < $1.uuidString }) {

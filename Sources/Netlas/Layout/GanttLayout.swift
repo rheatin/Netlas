@@ -75,13 +75,15 @@ enum GanttLayout {
     }
 
     struct Result {
+        typealias WeekMark = (x: CGFloat, label: String, date: Date)
+
         let groups: [GroupRows]
         /// 内容总尺寸（含左侧行头列）
         let size: CGSize
         /// 时间轴区域宽度（不含行头列）
         let timelineWidth: CGFloat
         /// 每周一的 x（相对时间轴区域原点）与标签
-        let weekMarks: [(x: CGFloat, label: String)]
+        let weekMarks: [WeekMark]
         /// 周末区间（相对时间轴区域原点），用于淡底色
         let weekendRanges: [ClosedRange<CGFloat>]
         /// 今天线的 x（相对时间轴区域原点），超出范围为 nil
@@ -99,7 +101,8 @@ enum GanttLayout {
         links: [NodeLink] = [],
         pxPerDay: CGFloat,
         relatedNodeIDs: Set<UUID>? = nil,
-        today: Date = Date()
+        today: Date = Date(),
+        headerWidth: CGFloat = GanttLayout.headerWidth
     ) -> Result {
         let calendar = Calendar.current
         let minStart = nodes.map(\.start).min() ?? today
@@ -117,12 +120,16 @@ enum GanttLayout {
         }
 
         // 周标记与周末区间
-        var weekMarks: [(x: CGFloat, label: String)] = []
+        var weekMarks: [(x: CGFloat, label: String, date: Date)] = []
         var weekendRanges: [ClosedRange<CGFloat>] = []
         var cursor = origin
         let labelFormatter = DateFormats.weekday
         while cursor <= endSunday {
-            weekMarks.append((x: x(for: cursor), label: labelFormatter.string(from: cursor)))
+            weekMarks.append((
+                x: x(for: cursor),
+                label: labelFormatter.string(from: cursor),
+                date: cursor
+            ))
             // 本周六日
             let sat = calendar.date(byAdding: .day, value: 5, to: cursor)!
             let sun = calendar.date(byAdding: .day, value: 6, to: cursor)!
@@ -197,7 +204,10 @@ enum GanttLayout {
             }
         }
 
-        let size = CGSize(width: headerWidth + timelineWidth + 40, height: max(y + 16, 300))
+        let size = CGSize(
+            width: headerWidth + timelineWidth + 40,
+            height: max(y + 16, 300)
+        )
 
         // 全部关联边（覆盖先决依赖、共用证据、排期冲突、关联参考）
         var edges: [NetworkLayout.Edge] = []

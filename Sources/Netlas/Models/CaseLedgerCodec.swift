@@ -197,6 +197,7 @@ struct CaseLedgerParsedRow: Identifiable, Equatable {
     let parties: [ParsedLedgerParty]
     let nodes: [ParsedLedgerNode]
     let matchedExistingProjectID: UUID?
+    let mergesIntoEarlierBatchRow: Bool
 }
 
 struct CaseLedgerImportPlan: Equatable {
@@ -419,7 +420,6 @@ enum CaseLedgerCodec {
                 kind: .task,
                 status: status(
                     title: title,
-                    dated: false,
                     start: day,
                     isClosed: isClosed,
                     referenceDate: referenceDate,
@@ -578,7 +578,6 @@ enum CaseLedgerCodec {
             kind: .milestone,
             status: status(
                 title: title,
-                dated: true,
                 start: start,
                 isClosed: isClosed,
                 referenceDate: referenceDate,
@@ -605,20 +604,19 @@ enum CaseLedgerCodec {
 
     private static func status(
         title: String,
-        dated: Bool,
         start: Date,
         isClosed: Bool,
         referenceDate: Date,
         calendar: Calendar
     ) -> NodeStatus {
         if title.contains("未开") || title.contains("取消") { return .skipped }
+        if start < calendar.startOfDay(for: referenceDate) { return .done }
         if title.contains("暂未") || title.contains("待") { return .waiting }
         let doneKeywords = [
             "判决", "裁定", "撤诉", "撤回", "调解书", "调解结案", "收到", "已付款",
             "完成付款", "用印", "立案", "支付", "达成和解", "签订", "付执行款", "撤诉解封",
         ]
         if isClosed || doneKeywords.contains(where: { title.contains($0) }) { return .done }
-        if dated, start < calendar.startOfDay(for: referenceDate) { return .done }
         return .notStarted
     }
 
@@ -740,6 +738,9 @@ enum CaseLedgerCodec {
         )
         var newPersonNames: [String] = []
         var seenNewPersonNames: Set<String> = []
+        var seenArchiveNumbers: Set<String> = []
+        var seenCaseNumbers: Set<String> = []
+        var seenNamesAndDates: Set<String> = []
 
         for sheet in workbook.sheets {
             guard let layout = ledgerLayout(for: sheet) else { continue }
@@ -802,6 +803,36 @@ enum CaseLedgerCodec {
                     )
                 }
 
+                var mergesIntoEarlierBatchRow = false
+                if options.mode == .mergeByKey, matchedID == nil {
+                    if let archiveNumber,
+                       !archiveNumber.isEmpty,
+                       seenArchiveNumbers.contains(archiveNumber) {
+                        mergesIntoEarlierBatchRow = true
+                    } else if let caseNumber,
+                              !caseNumber.isEmpty,
+                              seenCaseNumbers.contains(caseNumber) {
+                        mergesIntoEarlierBatchRow = true
+                    } else if archiveNumber == nil, caseNumber == nil {
+                        mergesIntoEarlierBatchRow = seenNamesAndDates.contains(
+                            LedgerMatchIndex.nameDateKey(caseName, registrationDate)
+                        )
+                    }
+                }
+                if options.mode == .mergeByKey {
+                    if let archiveNumber, !archiveNumber.isEmpty {
+                        seenArchiveNumbers.insert(archiveNumber)
+                    }
+                    if let caseNumber, !caseNumber.isEmpty {
+                        seenCaseNumbers.insert(caseNumber)
+                    }
+                    if archiveNumber == nil, caseNumber == nil {
+                        seenNamesAndDates.insert(
+                            LedgerMatchIndex.nameDateKey(caseName, registrationDate)
+                        )
+                    }
+                }
+
                 rows.append(CaseLedgerParsedRow(
                     id: "\(sheet.name)#\(row.rowNumber)",
                     sheetName: sheet.name,
@@ -822,7 +853,8 @@ enum CaseLedgerCodec {
                     isArchived: isArchived,
                     parties: parties,
                     nodes: nodes,
-                    matchedExistingProjectID: matchedID
+                    matchedExistingProjectID: matchedID,
+                    mergesIntoEarlierBatchRow: mergesIntoEarlierBatchRow
                 ))
 
                 for party in parties {
@@ -855,7 +887,9 @@ enum CaseLedgerCodec {
             warnings.append("工作簿内存在重复档案号，合并模式将按首个匹配进行更新。")
         }
 
-        let newProjectCount = rows.filter { $0.matchedExistingProjectID == nil }.count
+        let newProjectCount = rows.filter {
+            $0.matchedExistingProjectID == nil && !$0.mergesIntoEarlierBatchRow
+        }.count
         let updatedProjectCount = rows.count - newProjectCount
         return CaseLedgerImportPlan(
             sourceFileName: fileName,
@@ -991,7 +1025,7 @@ enum CaseLedgerCodec {
             namesAndDates[Self.nameDateKey(caseName, registrationDate)] = id
         }
 
-        private static func nameDateKey(_ name: String, _ date: String?) -> String {
+        static func nameDateKey(_ name: String, _ date: String?) -> String {
             "\(normalizedName(name))|\(date?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
         }
     }

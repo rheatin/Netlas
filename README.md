@@ -1,6 +1,6 @@
 # Netlas
 
-多案件时间轴、网络图与期限风控工具（v0.4.3）。原生 SwiftUI macOS 26 应用，零第三方依赖。
+多案件时间轴、网络图与期限风控工具（v0.4.4）。原生 SwiftUI macOS 26 应用，零第三方依赖。
 
 面向律师及多项目并行推进场景：每个案件是一条独立泳道，区分法定死线与计划时间，支持子任务/条件分支、阶梯提醒、跨案语义关联、利害冲突扫描与本地卷宗文档引用。
 
@@ -27,7 +27,7 @@
 - **利害冲突引擎**：直接冲突与 1 跳人员关系串联的关联方冲突，支持归档案件穿透与保存前草稿预检。
 - **系统日历同步**：EventKit 直写「Netlas」日历，按节点稳定标识防重，权限与同步状态可在设置页查看。
 - **案件台账 Excel 双向导入导出**：原生零依赖读写 `.xlsx`（支持 Deflate 压缩、双工作表 `诉讼登记`/`破产案件登记` 与 16 列标准台账），自动解析多行中文/紧凑日期重要节点、识别我方主体与第三人、按档案号/案号幂等合并并单步 `⌘Z` 撤销。智能案名优先提取「项目：」片段并做全批次零克隆消歧；导入可跳过已结案/Excel 隐藏行，并可原子清除内置示范案。入口统一位于侧栏底部「台账」、设置 → 数据备份与导出、菜单栏「项目与节点」与空白欢迎页；列表视图仅导出当前筛选节点明细。
-- **登记单位分组**：侧栏按 `登记单位` 自动折叠为分公司文件夹，提供紧凑单位筛选菜单；案件量较大时默认收起，搜索时自动展开全部匹配分组。
+- **统一侧栏筛选**：关键词、`登记单位`、案件阶段与「仅待办」四维条件直接驱动右侧全部视图（提醒总览、网络图、时间轴、列表与关系图谱默认焦点），侧栏行集与右侧数据范围完全一致；筛选条实时显示「右侧已同步：N 件」并可一键清除。案件按 `登记单位` 自动折叠为分公司文件夹，筛选时自动展开全部匹配分组。
 - **卷宗文档**：macOS Bookmark 原地引用、Quick Look 预览、案件卷宗文件夹绑定；WPS/飞书/腾讯等分享文本可智能粘贴出干净链接与标题。
 - **工作区与模板**：法律、通用、工程、咨询等行业模板及流程蓝图，可切换模板或回到空白工作区。
 - **备份与更新**：每日自动备份、JSON 备份导入导出、ICS 导出；GitHub Releases / JSON 清单自动更新，不走 App Store。
@@ -59,7 +59,7 @@ open Netlas.app --args -useSeed YES -initialView relation -selectNode "一审开
 # 零警告编译
 swift build -Xswiftc -warnings-as-errors
 
-# 模型 / Store / 迁移 / 拖拽批处理 / 台账与性能自检（含 Section 36）
+# 模型 / Store / 迁移 / 拖拽批处理 / 台账与性能自检（含 Section 37）
 swiftc Sources/Netlas/Models/*.swift Sources/Netlas/Store/*.swift \
   Sources/Netlas/Layout/RelationGraphEngine.swift Tests/StoreCheck/main.swift \
   -o /tmp/netlas-storecheck && /tmp/netlas-storecheck && rm -f /tmp/netlas-storecheck

@@ -69,7 +69,7 @@ enum ExportService {
             var descriptionParts: [String] = []
             if let project {
                 descriptionParts.append(project.name)
-                if let caseNumber = project.caseNumber, !caseNumber.isEmpty {
+                if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
                     descriptionParts.append(caseNumber)
                 }
             }
@@ -212,6 +212,35 @@ enum ExportService {
         guard let url = presentSavePanel(
             title: "导出案件台账 (.xlsx)",
             defaultFileName: "案件台账-\(dateOnlyFormatter.string(from: Date())).xlsx",
+            allowedTypes: fileTypes(extension: "xlsx")
+        ) else { return nil }
+        do {
+            try xlsx.write(to: url, options: [.atomic])
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    /// 导出原生标准 Excel 案件台账（汇报精简版 / 4 表全量归档版）。
+    @MainActor
+    @discardableResult
+    static func exportStandardLedger(
+        from store: AppStore,
+        preset: StandardLedgerExportPreset,
+        projects: [Project]? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> URL? {
+        let xlsx = store.exportStandardLedgerXLSX(
+            preset: preset,
+            projects: projects,
+            now: now,
+            calendar: calendar
+        )
+        guard let url = presentSavePanel(
+            title: "导出标准案件台账（\(preset.label)）",
+            defaultFileName: "\(preset.defaultFileStem)-\(dateOnlyFormatter.string(from: now)).xlsx",
             allowedTypes: fileTypes(extension: "xlsx")
         ) else { return nil }
         do {

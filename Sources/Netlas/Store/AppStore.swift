@@ -11,6 +11,16 @@ struct ProjectEditorPartyInput {
     var side: PartySide?
 }
 
+/// 项目编辑器提交的经办人员草稿：引用人员库已有人员，或现场新建律师/内部项目联系人。
+struct ProjectEditorHandlerInput {
+    var existingPersonID: UUID?
+    var newPersonName: String?
+    var newPersonPhone: String? = nil
+    var newPersonLawFirm: String? = nil
+    var role: CaseHandlerRole
+    var note: String? = nil
+}
+
 /// 项目编辑器的一次原子提交：项目字段、内联新建人员、流程模板、卷宗绑定与最近用色
 /// 都在同一份快照与同一次落盘内完成，⌘Z 一次即可整体回滚。
 struct ProjectEditorInput {
@@ -25,6 +35,22 @@ struct ProjectEditorInput {
     var folderBookmarkData: Data?
     var isArchived: Bool
     var ledgerFields: [String: String]? = nil
+    var archiveNumber: String? = nil
+    var caseStatus: CaseLifecycleStatus? = nil
+    var businessProject: String? = nil
+    var causeOfAction: String? = nil
+    var caseSummary: String? = nil
+    var registrationUnit: String? = nil
+    var registrationUnitClosed: Bool? = nil
+    var registrationDate: Date? = nil
+    var clearRegistrationDate: Bool = false
+    var riskHighlights: [String]? = nil
+    var extraNote: String? = nil
+    var proceedings: [CaseProceeding]? = nil
+    var currentProceedingID: UUID? = nil
+    var financials: CaseFinancials? = nil
+    var handlers: [CaseHandlerReference]? = nil
+    var handlerInputs: [ProjectEditorHandlerInput]? = nil
 }
 
 struct PendingLedgerImport: Identifiable {
@@ -146,6 +172,7 @@ final class AppStore {
     @ObservationIgnored private var childrenByParentIDCache: [UUID: [Node]] = [:]
     @ObservationIgnored private var referenceCountByPersonIDCache: [UUID: Int] = [:]
     @ObservationIgnored private var participationsByPersonIDCache: [UUID: [(project: Project, reference: PartyReference)]] = [:]
+    @ObservationIgnored private var handlerParticipationsByPersonIDCache: [UUID: [(project: Project, handler: CaseHandlerReference)]] = [:]
     @ObservationIgnored private var adjacencyCache: [UUID: [UUID]] = [:]
     @ObservationIgnored private var nodesByProjectIDCache: [UUID: [Node]] = [:]
     @ObservationIgnored private var conflictLinkPairsCache: Set<OrderedNodePair> = []
@@ -554,8 +581,54 @@ final class AppStore {
     }
 
     static let canonicalStageCategories: [String] = [
-        "一审", "二审", "执行", "仲裁", "债权申报", "破产", "诉前调",
+        "诉前保全", "诉前调解", "一审", "二审", "再审", "仲裁", "执行", "破产债权申报", "信访/其他",
     ]
+
+    /// 判断案件是否命中指定阶段筛选类目（结构化 `proceedings` 与遗留文本统一口径，避免破产债权申报重复出签）。
+    func project(_ project: Project, matchesStageFilter stage: String) -> Bool {
+        if !project.proceedings.isEmpty {
+            let stages = project.proceedings.map(\.stage)
+            switch stage {
+            case "诉前保全":
+                return stages.contains(.preLitigationPreservation)
+            case "诉前调解", "诉前调":
+                return stages.contains(.preLitigationMediation)
+            case "一审":
+                return stages.contains(.firstInstance)
+            case "二审":
+                return stages.contains(.secondInstance)
+            case "再审":
+                return stages.contains(.retrial)
+            case "仲裁":
+                return stages.contains { $0 == .arbitration || $0 == .laborArbitration }
+            case "执行":
+                return stages.contains {
+                    $0 == .firstExecution || $0 == .resumedExecution || $0 == .executionObjection
+                }
+            case "破产债权申报", "破产", "债权申报":
+                return stages.contains(.bankruptcyClaim)
+            case "信访/其他":
+                return stages.contains(.petitionOrOther)
+            default:
+                return stages.contains { $0.label.localizedCaseInsensitiveContains(stage) }
+            }
+        }
+        guard let raw = project.ledgerCaseStage?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return false
+        }
+        switch stage {
+        case "破产债权申报":
+            return raw.localizedCaseInsensitiveContains("破产")
+                || raw.localizedCaseInsensitiveContains("债权申报")
+        case "诉前调解":
+            return raw.localizedCaseInsensitiveContains("诉前调")
+                || raw.localizedCaseInsensitiveContains("诉调")
+                || raw.localizedCaseInsensitiveContains("先行调解")
+        default:
+            return raw.localizedCaseInsensitiveContains(stage)
+        }
+    }
 
     /// 阶段筛选菜单：按案件阶段关键词统计在办案件。
     func availableCaseStages(in projects: [Project]? = nil) -> [(stage: String, count: Int)] {
@@ -563,7 +636,7 @@ final class AppStore {
         var counts: [(stage: String, count: Int)] = []
         for stage in Self.canonicalStageCategories {
             let count = pool.filter { project in
-                project.ledgerCaseStage?.localizedCaseInsensitiveContains(stage) == true
+                self.project(project, matchesStageFilter: stage)
             }.count
             if count > 0 {
                 counts.append((stage: stage, count: count))
@@ -574,6 +647,39 @@ final class AppStore {
             let lhsIndex = Self.canonicalStageCategories.firstIndex(of: lhs.stage) ?? Int.max
             let rhsIndex = Self.canonicalStageCategories.firstIndex(of: rhs.stage) ?? Int.max
             return lhsIndex < rhsIndex
+        }
+    }
+
+    /// 业务/工程项目筛选菜单：按 `businessProject` 统计在办案件数量。
+    func availableBusinessProjects(in projects: [Project]? = nil) -> [(name: String, count: Int)] {
+        let pool = projects ?? activeProjects
+        var counts: [String: Int] = [:]
+        for project in pool {
+            if let name = project.businessProject.trimmedNonEmpty {
+                counts[name, default: 0] += 1
+            }
+        }
+        return counts
+            .map { (name: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.name < rhs.name
+            }
+    }
+
+    /// 生成下一个可用档案号（`YYYYMMNNN`，当月最小未用 `>= 1` 序号）。
+    func nextArchiveNumber(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let existing = Set(data.projects.compactMap { $0.archiveNumber.trimmedNonEmpty ?? $0.ledgerArchiveNumber })
+        return ArchiveNumberGenerator.nextArchiveNumber(existing: existing, now: now, calendar: calendar)
+    }
+
+    /// 检查候选档案号是否未被其他案件占用；空/纯空白视为可用（不强制填档案号）。
+    func isArchiveNumberAvailable(_ candidate: String, excludingProjectID: UUID? = nil) -> Bool {
+        guard let normalized = candidate.trimmedNonEmpty else { return true }
+        return !data.projects.contains { project in
+            if let excludingProjectID, project.id == excludingProjectID { return false }
+            let existing = project.archiveNumber.trimmedNonEmpty ?? project.ledgerArchiveNumber
+            return existing == normalized
         }
     }
 
@@ -590,15 +696,21 @@ final class AppStore {
         }
 
         if let unit = caseFilter.unit {
-            let projectUnit = project.ledgerRegistrationUnit?
+            let displayUnit = project.ledgerRegistrationUnit?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let unitKey = projectUnit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : projectUnit
-            guard unitKey == unit else { return false }
+            let baseUnit = project.registrationUnit?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let unitKey = displayUnit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : displayUnit
+            guard unitKey == unit || (!baseUnit.isEmpty && baseUnit == unit) else { return false }
+        }
+
+        if let businessProject = caseFilter.businessProject {
+            let projectBiz = project.businessProject.trimmedNonEmpty ?? ""
+            guard projectBiz == businessProject else { return false }
         }
 
         if let stage = caseFilter.stage {
-            guard project.ledgerCaseStage?
-                .localizedCaseInsensitiveContains(stage) == true else { return false }
+            guard self.project(project, matchesStageFilter: stage) else { return false }
         }
 
         if caseFilter.onlyWithActionableNodes {
@@ -616,15 +728,32 @@ final class AppStore {
         }
         let directFields: [String?] = [
             project.name, project.caseNumber, project.court,
-            project.ledgerArchiveNumber, project.ledgerRegistrationUnit,
-            project.ledgerCauseOfAction, project.ledgerCaseStage,
+            project.archiveNumber, project.ledgerArchiveNumber,
+            project.businessProject,
+            project.registrationUnit, project.ledgerRegistrationUnit,
+            project.causeOfAction, project.ledgerCauseOfAction,
+            project.caseSummary, project.ledgerCaseSummary,
+            project.extraNote, project.ledgerExtraNote,
+            project.effectiveStageLabel, project.ledgerCaseStage,
             project.ledgerProjectContact, project.ledgerLawyerContact,
         ]
         if directFields.contains(where: matches) { return true }
+        if project.allCaseNumbers.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if project.allCourts.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        if project.riskHighlights.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+        for proceeding in project.proceedings {
+            if proceeding.stage.label.localizedCaseInsensitiveContains(query)
+                || matches(proceeding.note) {
+                return true
+            }
+        }
         for reference in project.parties {
-            if matches(personByIDCache[reference.personId]?.name)
-                || matches(reference.role?.label)
-                || matches(reference.side?.label) { return true }
+            if let person = personByIDCache[reference.personId], person.matches(query: query) { return true }
+            if matches(reference.role?.label) || matches(reference.side?.label) { return true }
+        }
+        for handler in project.handlers {
+            if let person = personByIDCache[handler.personId], person.matches(query: query) { return true }
+            if handler.role.label.localizedCaseInsensitiveContains(query) || matches(handler.note) { return true }
         }
         if project.parties.isEmpty,
            [project.clientName, project.partyRole?.label, project.partySide?.label].contains(where: matches) {
@@ -737,6 +866,7 @@ final class AppStore {
         var referenceCountByPersonID: [UUID: Int] = [:]
         var participationsByPersonID: [UUID: [(project: Project, reference: PartyReference)]] = [:]
         participationsByPersonID.reserveCapacity(data.persons.count)
+        var handlerParticipationsByPersonID: [UUID: [(project: Project, handler: CaseHandlerReference)]] = [:]
         for project in data.projects {
             projectByID[project.id] = project
             if project.parties.count <= 1 {
@@ -750,6 +880,15 @@ final class AppStore {
                     referenceCountByPersonID[reference.personId, default: 0] += 1
                     if seenInProject.insert(reference.personId).inserted {
                         participationsByPersonID[reference.personId, default: []].append((project, reference))
+                    }
+                }
+            }
+            if !project.handlers.isEmpty {
+                var seenHandlersInProject: Set<UUID> = []
+                for handler in project.handlers {
+                    referenceCountByPersonID[handler.personId, default: 0] += 1
+                    if seenHandlersInProject.insert(handler.personId).inserted {
+                        handlerParticipationsByPersonID[handler.personId, default: []].append((project, handler))
                     }
                 }
             }
@@ -790,6 +929,7 @@ final class AppStore {
         childrenByParentIDCache = childrenByParentID
         referenceCountByPersonIDCache = referenceCountByPersonID
         participationsByPersonIDCache = participationsByPersonID
+        handlerParticipationsByPersonIDCache = handlerParticipationsByPersonID
         adjacencyCache = adjacency
         nodesByProjectIDCache = nodesByProjectID
         conflictLinkPairsCache = conflictLinkPairs
@@ -1424,10 +1564,27 @@ final class AppStore {
         save()
     }
 
-    /// 项目编辑器唯一保存入口：创建/编辑、内联人员、流程模板、卷宗绑定与最近用色
-    /// 合并为一次撤销快照与一次落盘，避免多帧撤销和多次磁盘写入。
+    /// 项目编辑器唯一保存入口：创建/编辑、v4 一等字段、内联人员、流程模板、卷宗绑定与最近用色
+    /// 合并为一次撤销快照与一次落盘，避免多帧撤销和多次磁盘写入；强制校验档案号全局唯一性。
     @discardableResult
-    func saveProjectFromEditor(existingProjectID: UUID?, input: ProjectEditorInput) -> Project? {
+    func saveProjectFromEditor(
+        existingProjectID: UUID?,
+        input: ProjectEditorInput,
+        archiveNumber: String? = nil,
+        caseStatus: CaseLifecycleStatus? = nil,
+        businessProject: String? = nil,
+        causeOfAction: String? = nil,
+        caseSummary: String? = nil,
+        registrationUnit: String? = nil,
+        registrationUnitClosed: Bool? = nil,
+        registrationDate: Date? = nil,
+        riskHighlights: [String]? = nil,
+        extraNote: String? = nil,
+        proceedings: [CaseProceeding]? = nil,
+        currentProceedingID: UUID? = nil,
+        financials: CaseFinancials? = nil,
+        handlers: [CaseHandlerReference]? = nil
+    ) -> Project? {
         let trimmedName = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return nil }
 
@@ -1441,9 +1598,146 @@ final class AppStore {
             targetIndex = nil
         }
 
+        let explicitArchiveNumber = archiveNumber ?? input.archiveNumber
+        let candidateArchive: String?
+        if let explicitArchiveNumber {
+            candidateArchive = explicitArchiveNumber.trimmedNonEmpty
+        } else if let ledgerArchive = input.ledgerFields?[Project.ledgerKeyArchiveNumber] {
+            candidateArchive = ledgerArchive.trimmedNonEmpty
+        } else if let index = targetIndex {
+            candidateArchive = data.projects[index].archiveNumber.trimmedNonEmpty
+        } else {
+            candidateArchive = nil
+        }
+        if let candidateArchive,
+           !isArchiveNumberAvailable(candidateArchive, excludingProjectID: existingProjectID) {
+            lastError = "档案号「\(candidateArchive)」已被其他案件使用"
+            return nil
+        }
+
+        let resolvedCaseStatus = caseStatus ?? input.caseStatus
+        let resolvedBusinessProject = businessProject ?? input.businessProject
+        let resolvedCauseOfAction = causeOfAction ?? input.causeOfAction
+        let resolvedCaseSummary = caseSummary ?? input.caseSummary
+        let resolvedRegistrationUnit = registrationUnit ?? input.registrationUnit
+        let resolvedRegistrationUnitClosed = registrationUnitClosed ?? input.registrationUnitClosed
+        let resolvedRegistrationDate = registrationDate ?? input.registrationDate
+        let resolvedRiskHighlights = riskHighlights ?? input.riskHighlights
+        let resolvedExtraNote = extraNote ?? input.extraNote
+        let resolvedProceedings = proceedings ?? input.proceedings
+        let resolvedCurrentProceedingID = currentProceedingID ?? input.currentProceedingID
+        let resolvedFinancials = financials ?? input.financials
+
         recordUndoSnapshot()
         let references = resolveEditorParties(input.parties)
+        let resolvedHandlers: [CaseHandlerReference]?
+        if let handlers {
+            resolvedHandlers = handlers
+        } else if let handlerInputs = input.handlerInputs {
+            resolvedHandlers = resolveEditorHandlers(handlerInputs)
+        } else {
+            resolvedHandlers = input.handlers
+        }
         let customHex = input.color == .custom ? input.customColorHex.trimmedNonEmpty : nil
+
+        func applyV4Fields(to project: inout Project, isEdit: Bool) {
+            func clearLegacyKey(_ key: String) {
+                guard var fields = project.customFields, fields.removeValue(forKey: key) != nil else { return }
+                project.customFields = fields.isEmpty ? nil : fields
+            }
+            if let ledgerFields = input.ledgerFields {
+                project.applyLedgerFieldValues(ledgerFields)
+            }
+            if let explicitArchiveNumber {
+                project.archiveNumber = explicitArchiveNumber.trimmedNonEmpty
+                clearLegacyKey(Project.ledgerKeyArchiveNumber)
+            }
+            if let resolvedCaseStatus {
+                project.caseStatus = resolvedCaseStatus
+            } else {
+                project.isArchived = input.isArchived
+            }
+            if let resolvedBusinessProject {
+                project.businessProject = resolvedBusinessProject.trimmedNonEmpty
+            }
+            if let resolvedCauseOfAction {
+                project.causeOfAction = resolvedCauseOfAction.trimmedNonEmpty
+                clearLegacyKey(Project.ledgerKeyCauseOfAction)
+            }
+            if let resolvedCaseSummary {
+                project.caseSummary = resolvedCaseSummary.trimmedNonEmpty
+                clearLegacyKey(Project.ledgerKeyCaseSummary)
+            }
+            if let resolvedRegistrationUnit {
+                let parsed = CaseModelParsing.parseRegistrationUnit(resolvedRegistrationUnit)
+                project.registrationUnit = parsed.unit
+                project.registrationUnitClosed = resolvedRegistrationUnitClosed ?? parsed.isClosed
+                clearLegacyKey(Project.ledgerKeyRegistrationUnit)
+            } else if let resolvedRegistrationUnitClosed {
+                project.registrationUnitClosed = resolvedRegistrationUnitClosed
+            }
+            if let resolvedRegistrationDate {
+                project.registrationDate = resolvedRegistrationDate.timeIntervalSinceReferenceDate.isFinite
+                    ? resolvedRegistrationDate
+                    : nil
+                clearLegacyKey(Project.ledgerKeyRegistrationDate)
+            } else if input.clearRegistrationDate {
+                project.registrationDate = nil
+                clearLegacyKey(Project.ledgerKeyRegistrationDate)
+            }
+            if let resolvedRiskHighlights {
+                project.riskHighlights = resolvedRiskHighlights.compactMap(\.trimmedNonEmpty)
+            }
+            if let resolvedExtraNote {
+                project.extraNote = resolvedExtraNote.trimmedNonEmpty
+                clearLegacyKey(Project.ledgerKeyExtraNote)
+            }
+            if let resolvedProceedings {
+                var seenProcIDs: Set<UUID> = []
+                let deduped = resolvedProceedings.filter { seenProcIDs.insert($0.id).inserted }
+                project.proceedings = deduped
+                clearLegacyKey(Project.ledgerKeyCaseStage)
+                if !deduped.isEmpty {
+                    clearLegacyKey(Project.ledgerKeyClosedDate)
+                }
+                let validIDs = Set(deduped.map(\.id))
+                if let candidateCurrent = resolvedCurrentProceedingID, validIDs.contains(candidateCurrent) {
+                    project.currentProceedingID = candidateCurrent
+                } else if let existingCurrent = project.currentProceedingID, validIDs.contains(existingCurrent) {
+                    project.currentProceedingID = existingCurrent
+                } else {
+                    project.currentProceedingID = deduped.last?.id
+                }
+                if !deduped.isEmpty {
+                    project.caseNumber = project.effectiveCaseNumber ?? input.caseNumber.trimmedNonEmpty
+                    project.court = project.effectiveCourt ?? input.court.trimmedNonEmpty
+                }
+            } else if let resolvedCurrentProceedingID,
+                      project.proceedings.contains(where: { $0.id == resolvedCurrentProceedingID }) {
+                project.currentProceedingID = resolvedCurrentProceedingID
+                project.caseNumber = project.effectiveCaseNumber ?? project.caseNumber
+                project.court = project.effectiveCourt ?? project.court
+            } else if isEdit,
+                      project.proceedings.count == 1,
+                      let singleIndex = project.proceedings.indices.first {
+                // 旧版单框编辑器修改 caseNumber/court 时，同步到唯一审级记录防止投影漂移。
+                project.proceedings[singleIndex].caseNumber = input.caseNumber.trimmedNonEmpty
+                project.proceedings[singleIndex].court = input.court.trimmedNonEmpty
+            }
+            if let resolvedFinancials {
+                project.financials = resolvedFinancials.sanitized()
+            }
+            if let resolvedHandlers {
+                struct HandlerKey: Hashable { let personId: UUID; let role: CaseHandlerRole }
+                let validPersonIDs = Set(data.persons.map(\.id))
+                let hasPersons = !validPersonIDs.isEmpty
+                var seen: Set<HandlerKey> = []
+                project.handlers = resolvedHandlers.filter { handler in
+                    if hasPersons && !validPersonIDs.contains(handler.personId) { return false }
+                    return seen.insert(HandlerKey(personId: handler.personId, role: handler.role)).inserted
+                }
+            }
+        }
 
         if let index = targetIndex {
             var project = data.projects[index]
@@ -1456,13 +1750,18 @@ final class AppStore {
             project.partyRole = nil
             project.partySide = nil
             project.court = input.court.trimmedNonEmpty
-            project.isArchived = input.isArchived
             project.folderPath = input.folderPath
             project.folderBookmarkData = input.folderBookmarkData
-            if let ledgerFields = input.ledgerFields {
-                project.applyLedgerFieldValues(ledgerFields)
-            }
+            applyV4Fields(to: &project, isEdit: true)
             data.projects[index] = project
+            if resolvedProceedings != nil {
+                let validProcIDs = Set(project.proceedings.map(\.id))
+                for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
+                    if let pid = data.nodes[nodeIdx].proceedingID, !validProcIDs.contains(pid) {
+                        data.nodes[nodeIdx].proceedingID = nil
+                    }
+                }
+            }
             if project.isArchived {
                 caseFilter.selectedProjectIDs.remove(project.id)
                 let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == project.id }.map(\.id))
@@ -1484,9 +1783,7 @@ final class AppStore {
             folderPath: input.folderPath,
             folderBookmarkData: input.folderBookmarkData
         )
-        if let ledgerFields = input.ledgerFields {
-            project.applyLedgerFieldValues(ledgerFields)
-        }
+        applyV4Fields(to: &project, isEdit: false)
         data.projects.append(project)
 
         if let blueprintID = input.blueprintID,
@@ -1517,6 +1814,47 @@ final class AppStore {
                 data.persons.append(person)
                 guard seen.insert(person.id).inserted else { continue }
                 references.append(PartyReference(personId: person.id, role: input.role, side: input.side))
+            }
+        }
+        return references
+    }
+
+    private func resolveEditorHandlers(_ inputs: [ProjectEditorHandlerInput]) -> [CaseHandlerReference] {
+        struct HandlerKey: Hashable {
+            let personId: UUID
+            let role: CaseHandlerRole
+        }
+        var references: [CaseHandlerReference] = []
+        var seen = Set<HandlerKey>()
+        for input in inputs {
+            if let personID = input.existingPersonID {
+                guard data.persons.contains(where: { $0.id == personID }),
+                      seen.insert(HandlerKey(personId: personID, role: input.role)).inserted else { continue }
+                references.append(
+                    CaseHandlerReference(
+                        personId: personID,
+                        role: input.role,
+                        note: input.note.trimmedNonEmpty
+                    )
+                )
+            } else if let name = input.newPersonName.trimmedNonEmpty {
+                let kind: PersonKind = (input.role == .internalContact) ? .internalContact : .lawyer
+                let lawFirm: String? = (input.role == .internalContact) ? nil : input.newPersonLawFirm.trimmedNonEmpty
+                let person = Person(
+                    name: name,
+                    kind: kind,
+                    phone: input.newPersonPhone.trimmedNonEmpty,
+                    lawFirm: lawFirm
+                )
+                data.persons.append(person)
+                guard seen.insert(HandlerKey(personId: person.id, role: input.role)).inserted else { continue }
+                references.append(
+                    CaseHandlerReference(
+                        personId: person.id,
+                        role: input.role,
+                        note: input.note.trimmedNonEmpty
+                    )
+                )
             }
         }
         return references
@@ -1623,6 +1961,50 @@ final class AppStore {
         return ExportService.exportCaseLedgerXLSX(xlsx)
     }
 
+    /// 弹出系统保存面板导出原生标准 Excel 台账（汇报精简版 / 4 表全量归档版）。
+    @discardableResult
+    func exportStandardLedgerToPanel(
+        preset: StandardLedgerExportPreset,
+        projects: [Project]? = nil
+    ) -> URL? {
+        ExportService.exportStandardLedger(
+            from: self,
+            preset: preset,
+            projects: projects
+        )
+    }
+
+    /// 导出原生标准 Excel 台账（汇报精简版 / 4 表全量归档版），默认按当前侧栏聚焦作用域 `scopedProjects`。
+    func exportStandardLedgerXLSX(
+        preset: StandardLedgerExportPreset,
+        projects: [Project]? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Data {
+        StandardLedgerExporter.exportXLSX(
+            data: data,
+            projects: projects ?? scopedProjects,
+            preset: preset,
+            now: now,
+            calendar: calendar
+        )
+    }
+
+    /// 导出工作区全量案件（含已结归档）为原生标准 Excel 台账。
+    func exportAllStandardLedgerXLSX(
+        preset: StandardLedgerExportPreset,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Data {
+        StandardLedgerExporter.exportXLSX(
+            data: data,
+            projects: data.projects,
+            preset: preset,
+            now: now,
+            calendar: calendar
+        )
+    }
+
     var hasBuiltInDemoProjects: Bool {
         data.projects.contains { AppData.builtInDemoProjectNames.contains($0.name) }
     }
@@ -1666,26 +2048,60 @@ final class AppStore {
             by: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
         ).mapValues(\.count)
 
-        var personIDs: [String: UUID] = [:]
-        for person in next.persons {
+        var personIndexByKey: [String: Int] = [:]
+        for (idx, person) in next.persons.enumerated() {
             let key = ledgerNormalizedName(person.name)
-            if !key.isEmpty, personIDs[key] == nil {
-                personIDs[key] = person.id
+            if !key.isEmpty, personIndexByKey[key] == nil {
+                personIndexByKey[key] = idx
+            }
+            for alias in person.aliases {
+                let aliasKey = ledgerNormalizedName(alias)
+                if !aliasKey.isEmpty, personIndexByKey[aliasKey] == nil {
+                    personIndexByKey[aliasKey] = idx
+                }
             }
         }
 
         var localArchives: [String: UUID] = [:]
         var localCaseNumbers: [String: UUID] = [:]
         var localNamesAndDates: [String: UUID] = [:]
+        var litigantPersonIDs: Set<UUID> = []
         for project in next.projects {
-            if let archive = project.ledgerArchiveNumber {
+            if let archive = project.archiveNumber.trimmedNonEmpty ?? project.ledgerArchiveNumber {
                 localArchives[archive] = project.id
             }
-            if let caseNumber = project.caseNumber?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !caseNumber.isEmpty {
-                localCaseNumbers[caseNumber] = project.id
+            for cn in project.allCaseNumbers where !cn.isEmpty {
+                localCaseNumbers[cn] = project.id
             }
             localNamesAndDates[ledgerNameDateKey(project.name, project.ledgerRegistrationDate)] = project.id
+            for ref in project.parties {
+                litigantPersonIDs.insert(ref.personId)
+            }
+        }
+
+        // 预先统计本批次全部当事人姓名：若同一人在本批次同时作为诉讼当事人与经办人（如项目联系人），保留其当事人 Person.kind。
+        var plannedLitigantKindByKey: [String: PersonKind] = [:]
+        for row in plan.rows {
+            for party in row.parties {
+                let key = ledgerNormalizedName(party.name)
+                if !key.isEmpty, plannedLitigantKindByKey[key] == nil {
+                    plannedLitigantKindByKey[key] = party.kind == .natural ? .natural : .legalEntity
+                }
+            }
+        }
+
+        func uniqueArchiveNumber(_ raw: String?, excludingProjectID: UUID?) -> String? {
+            guard let base = raw.trimmedNonEmpty else { return nil }
+            if let ownerID = localArchives[base], ownerID != excludingProjectID {
+                var suffix = 2
+                var candidate = "\(base)-\(suffix)"
+                while let candidateOwner = localArchives[candidate], candidateOwner != excludingProjectID {
+                    suffix += 1
+                    candidate = "\(base)-\(suffix)"
+                }
+                return candidate
+            }
+            return base
         }
 
         var nodeKeys: [UUID: Set<String>] = [:]
@@ -1693,16 +2109,97 @@ final class AppStore {
             nodeKeys[node.projectID, default: []].insert(ledgerNodeKey(node, calendar: calendar))
         }
 
+        func mergeAliases(_ aliases: [String], intoPersonAt idx: Int) {
+            guard !aliases.isEmpty else { return }
+            let primaryKey = ledgerNormalizedName(next.persons[idx].name)
+            for rawAlias in aliases {
+                guard let alias = rawAlias.trimmedNonEmpty else { continue }
+                let aliasKey = ledgerNormalizedName(alias)
+                guard aliasKey != primaryKey else { continue }
+                if !next.persons[idx].aliases.contains(where: { ledgerNormalizedName($0) == aliasKey }) {
+                    next.persons[idx].aliases.append(alias)
+                    didMutate = true
+                }
+                if personIndexByKey[aliasKey] == nil {
+                    personIndexByKey[aliasKey] = idx
+                }
+            }
+        }
+
         func ensurePersonID(for party: ParsedLedgerParty) -> UUID? {
             let key = ledgerNormalizedName(party.name)
             guard !key.isEmpty else { return nil }
-            if let existing = personIDs[key] { return existing }
+            if let existingIdx = personIndexByKey[key] {
+                mergeAliases(party.aliases, intoPersonAt: existingIdx)
+                let id = next.persons[existingIdx].id
+                litigantPersonIDs.insert(id)
+                return id
+            }
+            let dedupedAliases = party.aliases.compactMap(\.trimmedNonEmpty).filter {
+                ledgerNormalizedName($0) != key
+            }
             let person = Person(
                 name: party.name,
-                kind: party.kind == .natural ? .natural : .legalEntity
+                kind: party.kind == .natural ? .natural : .legalEntity,
+                aliases: dedupedAliases
             )
+            let newIdx = next.persons.count
             next.persons.append(person)
-            personIDs[key] = person.id
+            personIndexByKey[key] = newIdx
+            for alias in dedupedAliases {
+                let aliasKey = ledgerNormalizedName(alias)
+                if personIndexByKey[aliasKey] == nil {
+                    personIndexByKey[aliasKey] = newIdx
+                }
+            }
+            litigantPersonIDs.insert(person.id)
+            createdPersons += 1
+            didMutate = true
+            return person.id
+        }
+
+        func ensureHandlerPersonID(for handler: ParsedLedgerHandler) -> UUID? {
+            let key = ledgerNormalizedName(handler.name)
+            guard !key.isEmpty else { return nil }
+            if let existingIdx = personIndexByKey[key] {
+                let existingID = next.persons[existingIdx].id
+                let isLitigant = litigantPersonIDs.contains(existingID)
+                    || plannedLitigantKindByKey[key] != nil
+                if !isLitigant && next.persons[existingIdx].kind == .natural {
+                    next.persons[existingIdx].kind = handler.kind
+                    didMutate = true
+                }
+                if let phone = handler.phone.trimmedNonEmpty {
+                    if let existingPhone = next.persons[existingIdx].phone.trimmedNonEmpty {
+                        if !existingPhone.contains(phone) && !phone.contains(existingPhone) {
+                            next.persons[existingIdx].phone = "\(existingPhone) / \(phone)"
+                            didMutate = true
+                        } else if phone.count > existingPhone.count && phone.contains(existingPhone) {
+                            next.persons[existingIdx].phone = phone
+                            didMutate = true
+                        }
+                    } else {
+                        next.persons[existingIdx].phone = phone
+                        didMutate = true
+                    }
+                }
+                if next.persons[existingIdx].lawFirm.trimmedNonEmpty == nil,
+                   let firm = handler.lawFirm.trimmedNonEmpty {
+                    next.persons[existingIdx].lawFirm = firm
+                    didMutate = true
+                }
+                return existingID
+            }
+            let resolvedKind = plannedLitigantKindByKey[key] ?? handler.kind
+            let person = Person(
+                name: handler.name,
+                kind: resolvedKind,
+                phone: handler.phone,
+                lawFirm: handler.lawFirm
+            )
+            let newIdx = next.persons.count
+            next.persons.append(person)
+            personIndexByKey[key] = newIdx
             createdPersons += 1
             didMutate = true
             return person.id
@@ -1719,12 +2216,86 @@ final class AppStore {
             return references
         }
 
+        func handlerReferences(for row: CaseLedgerParsedRow) -> [CaseHandlerReference] {
+            guard plan.options.importHandlers else { return [] }
+            struct HandlerKey: Hashable {
+                let personID: UUID
+                let role: CaseHandlerRole
+            }
+            var refs: [CaseHandlerReference] = []
+            var seen: Set<HandlerKey> = []
+            for handler in row.handlers {
+                guard let personID = ensureHandlerPersonID(for: handler),
+                      seen.insert(HandlerKey(personID: personID, role: handler.role)).inserted else {
+                    continue
+                }
+                refs.append(CaseHandlerReference(personId: personID, role: handler.role, note: handler.note))
+            }
+            return refs
+        }
+
+        func mergeProceedings(
+            existing: [CaseProceeding],
+            incoming: [CaseProceeding],
+            incomingCurrentIndex: Int?
+        ) -> (proceedings: [CaseProceeding], currentID: UUID?) {
+            guard !incoming.isEmpty else {
+                return (existing, existing.last?.id)
+            }
+            var usedExistingIndices: Set<Int> = []
+            var merged: [CaseProceeding] = []
+            merged.reserveCapacity(incoming.count)
+
+            for (idx, item) in incoming.enumerated() {
+                var matchedExistingIdx: Int? = nil
+                if let cn = item.caseNumber.trimmedNonEmpty {
+                    matchedExistingIdx = existing.indices.first {
+                        !usedExistingIndices.contains($0)
+                            && existing[$0].stage == item.stage
+                            && existing[$0].caseNumber.trimmedNonEmpty == cn
+                    }
+                }
+                if matchedExistingIdx == nil,
+                   existing.indices.contains(idx),
+                   !usedExistingIndices.contains(idx),
+                   existing[idx].stage == item.stage {
+                    matchedExistingIdx = idx
+                }
+                if matchedExistingIdx == nil {
+                    matchedExistingIdx = existing.indices.first {
+                        !usedExistingIndices.contains($0) && existing[$0].stage == item.stage
+                    }
+                }
+                var copy = item
+                if let existingIdx = matchedExistingIdx {
+                    usedExistingIndices.insert(existingIdx)
+                    copy.id = existing[existingIdx].id
+                }
+                merged.append(copy)
+            }
+
+            let resolvedCurrentID: UUID?
+            if let currentIdx = incomingCurrentIndex, merged.indices.contains(currentIdx) {
+                resolvedCurrentID = merged[currentIdx].id
+            } else {
+                resolvedCurrentID = merged.last?.id
+            }
+            return (merged, resolvedCurrentID)
+        }
+
         func appendNodes(
             from row: CaseLedgerParsedRow,
-            projectID: UUID,
+            project: Project,
             isNewProject: Bool
         ) {
+            let projectID = project.id
             for parsed in row.nodes {
+                let procID: UUID?
+                if let procIdx = parsed.proceedingIndex, project.proceedings.indices.contains(procIdx) {
+                    procID = project.proceedings[procIdx].id
+                } else {
+                    procID = project.currentProceedingID
+                }
                 let node = Node(
                     title: parsed.title,
                     projectID: projectID,
@@ -1733,7 +2304,10 @@ final class AppStore {
                     start: parsed.start,
                     end: parsed.end,
                     includesTime: parsed.includesTime,
-                    deadlineKind: parsed.deadlineKind
+                    deadlineKind: parsed.deadlineKind,
+                    proceedingID: procID,
+                    amount: parsed.amount,
+                    paymentDirection: parsed.paymentDirection
                 )
                 let key = ledgerNodeKey(node, calendar: calendar)
                 guard nodeKeys[projectID, default: []].insert(key).inserted else { continue }
@@ -1758,7 +2332,8 @@ final class AppStore {
                 start: day,
                 end: day,
                 includesTime: false,
-                scopeSummary: CaseLedgerCodec.syntheticNodeMarker
+                scopeSummary: CaseLedgerCodec.syntheticNodeMarker,
+                proceedingID: project.currentProceedingID
             )
             let key = ledgerNodeKey(synthetic, calendar: calendar)
             guard nodeKeys[projectID, default: []].insert(key).inserted else { return }
@@ -1767,38 +2342,140 @@ final class AppStore {
             didMutate = true
         }
 
-        func ledgerValues(for row: CaseLedgerParsedRow, preserveMissingExtraNote: Bool) -> [String: String] {
-            var values: [String: String] = [
-                Project.ledgerKeyRegistrationUnit: row.registrationUnit ?? "",
-                Project.ledgerKeyProjectContact: row.projectContact ?? "",
-                Project.ledgerKeyRegistrationDate: row.registrationDate ?? "",
-                Project.ledgerKeyArchiveNumber: row.archiveNumber ?? "",
-                Project.ledgerKeyClosedDate: row.closedDate ?? "",
-                Project.ledgerKeyCaseStage: row.caseStage ?? "",
-                Project.ledgerKeyCauseOfAction: row.causeOfAction ?? "",
-                Project.ledgerKeyCaseSummary: row.caseSummary ?? "",
-                Project.ledgerKeyLawyerContact: row.lawyerContact ?? "",
-                Project.ledgerKeySheetName: row.sheetName,
-            ]
-            if let extraNote = row.extraNote {
-                values[Project.ledgerKeyExtraNote] = extraNote
-            } else if !preserveMissingExtraNote {
-                values[Project.ledgerKeyExtraNote] = ""
+        func applyStructuredRowFields(
+            _ row: CaseLedgerParsedRow,
+            to project: inout Project,
+            handlers: [CaseHandlerReference],
+            isUpdate: Bool
+        ) {
+            if let archive = uniqueArchiveNumber(
+                row.archiveNumber,
+                excludingProjectID: isUpdate ? project.id : nil
+            ) {
+                project.archiveNumber = archive
+            } else if !isUpdate {
+                project.archiveNumber = nil
             }
-            return values
+            if let unit = row.registrationUnit.trimmedNonEmpty {
+                project.registrationUnit = unit
+                project.registrationUnitClosed = row.registrationUnitClosed
+            } else if !isUpdate {
+                project.registrationUnit = nil
+                project.registrationUnitClosed = false
+            }
+            if let regDate = row.registrationDate.trimmedNonEmpty {
+                project.ledgerRegistrationDate = regDate
+            } else if !isUpdate {
+                project.ledgerRegistrationDate = nil
+            }
+            if let bp = row.businessProject.trimmedNonEmpty {
+                project.businessProject = bp
+            } else if !isUpdate {
+                project.businessProject = nil
+            }
+            if let cause = row.causeOfAction.trimmedNonEmpty {
+                project.causeOfAction = cause
+            } else if !isUpdate {
+                project.causeOfAction = nil
+            }
+            if let summary = row.caseSummary.trimmedNonEmpty {
+                project.caseSummary = summary
+            } else if !isUpdate {
+                project.caseSummary = nil
+            }
+            if !row.riskHighlights.isEmpty {
+                project.riskHighlights = row.riskHighlights
+            } else if !isUpdate {
+                project.riskHighlights = []
+            }
+            if let extraNote = row.extraNote.trimmedNonEmpty {
+                project.extraNote = extraNote
+            } else if !isUpdate {
+                project.extraNote = nil
+            }
+            if let financials = row.financials {
+                project.financials = financials
+            } else if !isUpdate {
+                project.financials = nil
+            }
+
+            if !row.proceedings.isEmpty {
+                let merged = mergeProceedings(
+                    existing: isUpdate ? project.proceedings : [],
+                    incoming: row.proceedings,
+                    incomingCurrentIndex: row.currentProceedingIndex
+                )
+                project.proceedings = merged.proceedings
+                project.currentProceedingID = merged.currentID
+            } else if !isUpdate {
+                project.proceedings = []
+                project.currentProceedingID = nil
+                if let closedDate = row.closedDate.trimmedNonEmpty {
+                    project.ledgerClosedDate = closedDate
+                }
+            }
+
+            if plan.options.importHandlers {
+                if !handlers.isEmpty {
+                    project.handlers = handlers
+                } else if !isUpdate {
+                    project.handlers = []
+                }
+                project.ledgerProjectContact = nil
+                project.ledgerLawyerContact = nil
+            } else {
+                if let contact = row.projectContact.trimmedNonEmpty {
+                    project.ledgerProjectContact = contact
+                } else if !isUpdate {
+                    project.ledgerProjectContact = nil
+                }
+                if let lawyer = row.lawyerContact.trimmedNonEmpty {
+                    project.ledgerLawyerContact = lawyer
+                } else if !isUpdate {
+                    project.ledgerLawyerContact = nil
+                }
+            }
+
+            project.caseStatus = row.caseStatus
+            project.ledgerSheetName = row.sheetName
+
+            // 清理已提升的一等字段在 customFields 中的遗留副本
+            if var fields = project.customFields {
+                for key in [
+                    Project.ledgerKeyArchiveNumber,
+                    Project.ledgerKeyRegistrationUnit,
+                    Project.ledgerKeyCaseStage,
+                    Project.ledgerKeyCauseOfAction,
+                    Project.ledgerKeyCaseSummary,
+                    Project.ledgerKeyExtraNote,
+                ] {
+                    fields.removeValue(forKey: key)
+                }
+                if !project.proceedings.isEmpty {
+                    fields.removeValue(forKey: Project.ledgerKeyClosedDate)
+                }
+                project.customFields = fields.isEmpty ? nil : fields
+            }
         }
 
         func localMatch(_ row: CaseLedgerParsedRow) -> UUID? {
-            if let archive = row.archiveNumber, let id = localArchives[archive] {
-                return id
+            if let archive = row.archiveNumber.trimmedNonEmpty {
+                return localArchives[archive]
             }
-            if let caseNumber = row.caseNumber, let id = localCaseNumbers[caseNumber] {
-                return id
+            if let rawCN = row.caseNumber.trimmedNonEmpty {
+                let dockets = rawCN
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .components(separatedBy: "\n")
+                    .compactMap(\.trimmedNonEmpty)
+                for docket in dockets {
+                    if let id = localCaseNumbers[docket] {
+                        return id
+                    }
+                }
+                return nil
             }
-            if row.archiveNumber == nil, row.caseNumber == nil {
-                return localNamesAndDates[ledgerNameDateKey(row.caseName, row.registrationDate)]
-            }
-            return nil
+            return localNamesAndDates[ledgerNameDateKey(row.caseName, row.registrationDate)]
         }
 
         for (rowIndex, row) in plan.rows.enumerated() {
@@ -1806,6 +2483,7 @@ final class AppStore {
                 ? (row.matchedExistingProjectID ?? localMatch(row))
                 : nil
             let projectReferences = references(for: row)
+            let projectHandlers = handlerReferences(for: row)
 
             if let matchedID,
                let index = next.projects.firstIndex(where: { $0.id == matchedID }) {
@@ -1817,7 +2495,6 @@ final class AppStore {
                 if let caseNumber = row.caseNumber, !caseNumber.isEmpty {
                     project.caseNumber = caseNumber
                 }
-                project.isArchived = row.isArchived
                 if !projectReferences.isEmpty {
                     project.parties = projectReferences
                 }
@@ -1825,16 +2502,18 @@ final class AppStore {
                 if currentName.isEmpty || (existingNameCounts[currentName] ?? 0) > 1 {
                     project.name = row.caseName
                 }
-                project.applyLedgerFieldValues(ledgerValues(for: row, preserveMissingExtraNote: true))
+                applyStructuredRowFields(row, to: &project, handlers: projectHandlers, isUpdate: true)
                 if project != original {
                     didMutate = true
                 }
                 next.projects[index] = project
                 updatedProjects += 1
-                appendNodes(from: row, projectID: matchedID, isNewProject: false)
+                appendNodes(from: row, project: project, isNewProject: false)
 
-                if let archive = row.archiveNumber { localArchives[archive] = matchedID }
-                if let caseNumber = row.caseNumber { localCaseNumbers[caseNumber] = matchedID }
+                if let archive = project.archiveNumber.trimmedNonEmpty {
+                    localArchives[archive] = matchedID
+                }
+                for cn in project.allCaseNumbers where !cn.isEmpty { localCaseNumbers[cn] = matchedID }
                 localNamesAndDates[ledgerNameDateKey(project.name, row.registrationDate)] = matchedID
             } else {
                 var project = Project(
@@ -1843,16 +2522,18 @@ final class AppStore {
                     caseNumber: row.caseNumber,
                     parties: projectReferences,
                     court: row.court,
-                    isArchived: row.isArchived
+                    caseStatus: row.caseStatus
                 )
-                project.applyLedgerFieldValues(ledgerValues(for: row, preserveMissingExtraNote: false))
+                applyStructuredRowFields(row, to: &project, handlers: projectHandlers, isUpdate: false)
                 next.projects.append(project)
                 createdProjects += 1
                 didMutate = true
-                appendNodes(from: row, projectID: project.id, isNewProject: true)
+                appendNodes(from: row, project: project, isNewProject: true)
 
-                if let archive = row.archiveNumber { localArchives[archive] = project.id }
-                if let caseNumber = row.caseNumber { localCaseNumbers[caseNumber] = project.id }
+                if let archive = project.archiveNumber.trimmedNonEmpty {
+                    localArchives[archive] = project.id
+                }
+                for cn in project.allCaseNumbers where !cn.isEmpty { localCaseNumbers[cn] = project.id }
                 localNamesAndDates[ledgerNameDateKey(project.name, row.registrationDate)] = project.id
             }
         }
@@ -1865,6 +2546,7 @@ final class AppStore {
         )
         guard didMutate else { return result }
 
+        next = next.sanitized()
         recordUndoSnapshot()
         data = next
         if wasEmpty || plan.options.replaceDemoData {
@@ -1996,6 +2678,11 @@ final class AppStore {
         if fixed.end < fixed.start { fixed.end = fixed.start }
         if fixed.kind == .milestone { fixed.end = fixed.start }
         if let progress = fixed.progress, !progress.isFinite { fixed.progress = nil }
+        if let amount = fixed.amount, (!amount.isFinite || amount < 0) { fixed.amount = nil }
+        if let proceedingID = fixed.proceedingID {
+            let belongsToProject = project(with: fixed.projectID)?.proceedings.contains { $0.id == proceedingID } ?? false
+            if !belongsToProject { fixed.proceedingID = nil }
+        }
 
         if let candidateParentID = fixed.parentID {
             let validParent: Bool
@@ -2210,6 +2897,46 @@ final class AppStore {
         return node
     }
 
+    /// 批量生成调解/和解分期履行里程碑节点（单帧撤销、一次落盘）。
+    @discardableResult
+    func generateInstallmentNodes(
+        projectID: UUID,
+        proceedingID: UUID? = nil,
+        titlePrefix: String,
+        firstDueDate: Date,
+        periodCount: Int,
+        dayOfMonth: Int,
+        amountPerPeriod: Double,
+        direction: PaymentDirection,
+        deadlineKind: DeadlineKind = .statutory,
+        calendar: Calendar = .current
+    ) -> [Node] {
+        guard let targetProject = project(with: projectID) else { return [] }
+        let validatedProceedingID: UUID?
+        if let proceedingID, targetProject.proceedings.contains(where: { $0.id == proceedingID }) {
+            validatedProceedingID = proceedingID
+        } else {
+            validatedProceedingID = nil
+        }
+        let generated = InstallmentPlanGenerator.generateNodes(
+            projectID: projectID,
+            proceedingID: validatedProceedingID,
+            titlePrefix: titlePrefix,
+            firstDueDate: firstDueDate,
+            periodCount: periodCount,
+            dayOfMonth: dayOfMonth,
+            amountPerPeriod: amountPerPeriod,
+            direction: direction,
+            deadlineKind: deadlineKind,
+            calendar: calendar
+        )
+        guard !generated.isEmpty else { return [] }
+        recordUndoSnapshot()
+        data.nodes.append(contentsOf: generated)
+        save()
+        return generated
+    }
+
     func deleteNode(_ nodeID: UUID) {
         recordUndoSnapshot()
         data.nodes.removeAll { $0.id == nodeID }
@@ -2378,10 +3105,16 @@ final class AppStore {
         return personByIDCache[id]
     }
 
-    /// 某人参与的全部案件（项目 + 该案的引用），按项目顺序。
+    /// 某人参与的全部案件（项目 + 该案的当事人引用），按项目顺序。
     func participations(forPerson id: UUID) -> [(project: Project, reference: PartyReference)] {
         ensureIndexCache()
         return participationsByPersonIDCache[id] ?? []
+    }
+
+    /// 某人作为经办人员（代理律师 / 内部联系人）参与的全部案件，按项目顺序。
+    func handlerParticipations(forPerson id: UUID) -> [(project: Project, handler: CaseHandlerReference)] {
+        ensureIndexCache()
+        return handlerParticipationsByPersonIDCache[id] ?? []
     }
 
     func referenceCount(forPerson id: UUID) -> Int {
@@ -2397,21 +3130,33 @@ final class AppStore {
         return conflictCacheAll
     }
 
-    /// 涉及某人的冲突（直接冲突与关联方冲突的双向两端都计入）。
+    /// 涉及某人的冲突（直接冲突、关联方冲突与代理律师软提示的双向两端都计入）。
     func interestConflicts(involvingPerson personID: UUID, includeArchived: Bool = true) -> [InterestConflict] {
         ensureConflictCache(includeArchived: includeArchived)
         return conflictCacheByPersonID[personID] ?? []
+    }
+
+    /// 仅实质利害冲突（排除经办律师侧软提示 `isSoftHint`）。
+    func substantiveInterestConflicts(includeArchived: Bool = true) -> [InterestConflict] {
+        interestConflicts(includeArchived: includeArchived).filter { !$0.isSoftHint }
+    }
+
+    /// 涉及某人的实质利害冲突（排除经办律师侧软提示 `isSoftHint`）。
+    func substantiveInterestConflicts(involvingPerson personID: UUID, includeArchived: Bool = true) -> [InterestConflict] {
+        interestConflicts(involvingPerson: personID, includeArchived: includeArchived).filter { !$0.isSoftHint }
     }
 
     /// 保存前的草稿实时预检（不落盘、不影响撤销栈）。
     func interestConflictsForDraft(
         projectID: UUID?,
         draftParties: [PartyReference],
+        draftHandlers: [CaseHandlerReference] = [],
         draftName: String? = nil
     ) -> [InterestConflict] {
         InterestConflictEngine.detectForDraft(
             projectID: projectID,
             draftParties: draftParties,
+            draftHandlers: draftHandlers,
             draftName: draftName,
             in: data
         )
@@ -2450,9 +3195,23 @@ final class AppStore {
     }
 
     @discardableResult
-    func addPerson(name: String, kind: PersonKind = .natural, phone: String? = nil, note: String? = nil) -> Person {
+    func addPerson(
+        name: String,
+        kind: PersonKind = .natural,
+        phone: String? = nil,
+        note: String? = nil,
+        lawFirm: String? = nil,
+        aliases: [String] = []
+    ) -> Person {
         recordUndoSnapshot()
-        let person = Person(name: name, kind: kind, phone: phone, note: note)
+        let person = Person(
+            name: name,
+            kind: kind,
+            phone: phone,
+            note: note,
+            lawFirm: lawFirm,
+            aliases: aliases
+        )
         data.persons.append(person)
         save()
         return person
@@ -2461,17 +3220,52 @@ final class AppStore {
     func updatePerson(_ person: Person) {
         guard let index = data.persons.firstIndex(where: { $0.id == person.id }) else { return }
         recordUndoSnapshot(coalescingKey: "person-\(person.id.uuidString)")
-        data.persons[index] = person
+        var sanitized = person
+        sanitized.name = sanitized.name.trimmedNonEmpty ?? data.persons[index].name
+        sanitized.phone = sanitized.phone.trimmedNonEmpty
+        sanitized.note = sanitized.note.trimmedNonEmpty
+        sanitized.lawFirm = sanitized.lawFirm.trimmedNonEmpty
+        let primaryKey = sanitized.name.lowercased()
+        var seen: Set<String> = []
+        sanitized.aliases = sanitized.aliases.compactMap { raw in
+            guard let trimmed = raw.trimmedNonEmpty else { return nil }
+            let key = trimmed.lowercased()
+            guard key != primaryKey, seen.insert(key).inserted else { return nil }
+            return trimmed
+        }
+        data.persons[index] = sanitized
         save()
     }
 
-    /// 删除人员：连同其在各项目的当事人引用、以及涉及他的人员关系一并移除。
+    func updatePerson(
+        id: UUID,
+        name: String,
+        kind: PersonKind,
+        phone: String? = nil,
+        note: String? = nil,
+        lawFirm: String? = nil,
+        aliases: [String] = []
+    ) {
+        guard var existing = person(id: id) else { return }
+        if let trimmedName = name.trimmedNonEmpty {
+            existing.name = trimmedName
+        }
+        existing.kind = kind
+        existing.phone = phone.trimmedNonEmpty
+        existing.note = note.trimmedNonEmpty
+        existing.lawFirm = lawFirm.trimmedNonEmpty
+        existing.aliases = aliases
+        updatePerson(existing)
+    }
+
+    /// 删除人员：连同其在各项目的当事人引用、经办人员引用、以及涉及他的人员关系一并移除。
     /// 调用方（UI）须先向用户列出受影响案件并取得确认。
     func deletePerson(id: UUID) {
         recordUndoSnapshot()
         data.persons.removeAll { $0.id == id }
         for index in data.projects.indices {
             data.projects[index].parties.removeAll { $0.personId == id }
+            data.projects[index].handlers.removeAll { $0.personId == id }
         }
         data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
         if selectedPersonID == id { selectedPersonID = nil }
@@ -2508,7 +3302,7 @@ final class AppStore {
     func toggleArchiveProject(_ projectID: UUID) {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
         recordUndoSnapshot()
-        data.projects[index].isArchived.toggle()
+        data.projects[index].caseStatus = data.projects[index].caseStatus == .closed ? .active : .closed
         if data.projects[index].isArchived {
             caseFilter.selectedProjectIDs.remove(projectID)
             let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))

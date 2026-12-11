@@ -249,7 +249,7 @@ enum RelationGraphEngine {
             side: side,
             title: project.name,
             caseName: project.name,
-            caseNumber: project.caseNumber,
+            caseNumber: project.effectiveCaseNumber,
             color: project.color,
             customColorHex: project.customColorHex,
             isArchived: project.isArchived,
@@ -405,7 +405,7 @@ enum RelationGraphEngine {
                 side: sideOf[id] ?? .lateral,
                 title: node.title,
                 caseName: project?.name ?? "未分组案件",
-                caseNumber: project?.caseNumber,
+                caseNumber: project?.effectiveCaseNumber,
                 color: project?.color ?? .blue,
                 customColorHex: project?.customColorHex,
                 isArchived: project?.isArchived ?? false,
@@ -566,6 +566,7 @@ enum RelationGraphEngine {
         if includePartyLinks {
             let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
+                .filter { !$0.isSoftHint }
             let conflictProjectPairs = Set(conflicts.map {
                 canonicalProjectPair($0.ourProjectID, $0.opposingProjectID)
             })
@@ -840,6 +841,7 @@ enum RelationGraphEngine {
         let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
         let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
+            .filter { !$0.isSoftHint }
 
         var conflictPersonProjectPairs: Set<String> = []
         var conflictRelationPairs: Set<String> = []
@@ -893,6 +895,27 @@ enum RelationGraphEngine {
                         isConflictHighlight: conflictPersonProjectPairs.contains(
                             personProjectKey(reference.personId, project.id)
                         )
+                    )
+                ))
+            }
+            for handler in project.handlers where personByID[handler.personId] != nil {
+                projectsByPerson[handler.personId, default: []].insert(project.id)
+                let edgeID = "handler-\(handler.personId.uuidString)-\(project.id.uuidString)-\(handler.role.rawValue)"
+                guard seenEdgeIDs.insert(edgeID).inserted else { continue }
+                let label = handler.role.label
+                keyedEdges.append(KeyedRawEdge(
+                    sourceKey: .person(handler.personId),
+                    targetKey: .project(project.id),
+                    raw: RawEdge(
+                        id: edgeID,
+                        sourceID: handler.personId,
+                        targetID: project.id,
+                        kind: .reference,
+                        note: handler.note.trimmedNonEmpty ?? label,
+                        linkCount: 1,
+                        isCrossProject: false,
+                        label: label,
+                        isConflictHighlight: false
                     )
                 ))
             }
@@ -1279,7 +1302,8 @@ enum RelationGraphEngine {
         let needle = trimmed.lowercased()
 
         let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let personNameMap = Dictionary(data.persons.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let personNameMap = personByID.mapValues(\.name)
         let nodeByID = Dictionary(data.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
         let now = Date()
@@ -1296,18 +1320,18 @@ enum RelationGraphEngine {
             }
         }
 
-        // 1. 检索案件（案号 / 案名 / 当事人 / 法院）
+        // 1. 检索案件（案号 / 档案号 / 案名 / 业务项目 / 法院 / 登记单位 / 案由 / 阶段 / 事由 / 风险提示 / 当事人 / 经办人）
         for project in data.projects {
             if !includeArchived && project.isArchived { continue }
             let year = projectYearLabel(project: project, nodes: nodesByProject[project.id] ?? [], fallback: now)
+            let displayCaseNumber = project.effectiveCaseNumber
+            let displayCourt = project.effectiveCourt
+            let displayArchive = project.archiveNumber.trimmedNonEmpty ?? project.ledgerArchiveNumber
             var subtitleParts: [String] = []
-            let trimmedCaseNumber = project.caseNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (trimmedCaseNumber?.isEmpty ?? true),
-               let archive = project.ledgerArchiveNumber,
-               !archive.isEmpty {
+            if displayCaseNumber == nil, let archive = displayArchive, !archive.isEmpty {
                 subtitleParts.append("档案号 \(archive)")
             }
-            subtitleParts.append(contentsOf: [project.caseNumber, project.court]
+            subtitleParts.append(contentsOf: [displayCaseNumber, displayCourt]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty })
             let subtitle = subtitleParts.isEmpty ? (project.partyDisplayText(personNames: personNameMap) ?? "案件") : subtitleParts.joined(separator: " · ")
@@ -1315,30 +1339,63 @@ enum RelationGraphEngine {
             var bestScore = 0
             var bestReason = ""
 
+            for cn in project.allCaseNumbers {
+                considerMatch(cn, needle: needle, exact: 1000, prefix: 950, contains: 900, reason: "匹配案号", bestScore: &bestScore, bestReason: &bestReason)
+            }
             let projectFields: [(String?, Int, Int, Int, String)] = [
-                (project.caseNumber, 1000, 950, 900, "匹配案号"),
+                (displayArchive, 990, 940, 890, "匹配档案号"),
                 (project.name, 980, 920, 820, "匹配案件"),
-                (project.court, 740, 660, 600, "匹配法院"),
-                (project.ledgerArchiveNumber, 990, 940, 890, "匹配档案号"),
+                (project.businessProject, 860, 790, 720, "匹配项目"),
+                (project.registrationUnit, 760, 690, 630, "匹配登记单位"),
                 (project.ledgerRegistrationUnit, 760, 690, 630, "匹配登记单位"),
                 (project.ledgerCauseOfAction, 750, 680, 620, "匹配案由"),
                 (project.ledgerCaseStage, 720, 650, 590, "匹配阶段"),
+                (project.ledgerCaseSummary, 650, 610, 570, "匹配事由"),
             ]
             for (text, e, p, c, reason) in projectFields {
                 considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
             }
-            // 当事人：遍历引用（人员姓名/地位/归属都可命中）；无引用时回退旧字段。
-            var partyTexts: [String] = []
+            for court in project.allCourts {
+                considerMatch(court, needle: needle, exact: 740, prefix: 660, contains: 600, reason: "匹配法院", bestScore: &bestScore, bestReason: &bestReason)
+            }
+            for proceeding in project.proceedings {
+                considerMatch(proceeding.stage.label, needle: needle, exact: 720, prefix: 650, contains: 590, reason: "匹配阶段", bestScore: &bestScore, bestReason: &bestReason)
+            }
+            for highlight in project.riskHighlights {
+                considerMatch(highlight, needle: needle, exact: 710, prefix: 645, contains: 585, reason: "匹配风险提示", bestScore: &bestScore, bestReason: &bestReason)
+            }
+
+            // 当事人：遍历引用（人员姓名 / 别名 / 律所 / 地位 / 归属都可命中）；无引用时回退旧字段。
+            var hasPartyRefs = false
             for reference in project.parties {
-                if let name = personNameMap[reference.personId] { partyTexts.append(name) }
-                if let role = reference.role { partyTexts.append(role.label) }
-                if let side = reference.side { partyTexts.append(side.label) }
+                hasPartyRefs = true
+                if let person = personByID[reference.personId] {
+                    considerMatch(person.name, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+                    for alias in person.aliases {
+                        considerMatch(alias, needle: needle, exact: 830, prefix: 750, contains: 690, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+                    }
+                    considerMatch(person.lawFirm, needle: needle, exact: 730, prefix: 665, contains: 605, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+                }
+                considerMatch(reference.role?.label, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+                considerMatch(reference.side?.label, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
             }
-            if partyTexts.isEmpty {
-                partyTexts = [project.clientName, project.partyRole?.label, project.partySide?.label].compactMap { $0 }
+            if !hasPartyRefs {
+                for text in [project.clientName, project.partyRole?.label, project.partySide?.label] {
+                    considerMatch(text, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+                }
             }
-            for text in partyTexts {
-                considerMatch(text, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
+
+            // 经办人员（代理律师 / 内部联系人）
+            for handler in project.handlers {
+                if let person = personByID[handler.personId] {
+                    considerMatch(person.name, needle: needle, exact: 800, prefix: 730, contains: 670, reason: "匹配经办人员", bestScore: &bestScore, bestReason: &bestReason)
+                    for alias in person.aliases {
+                        considerMatch(alias, needle: needle, exact: 790, prefix: 720, contains: 660, reason: "匹配经办人员", bestScore: &bestScore, bestReason: &bestReason)
+                    }
+                    considerMatch(person.lawFirm, needle: needle, exact: 750, prefix: 685, contains: 625, reason: "匹配律所", bestScore: &bestScore, bestReason: &bestReason)
+                }
+                considerMatch(handler.role.label, needle: needle, exact: 700, prefix: 640, contains: 580, reason: "匹配经办人员", bestScore: &bestScore, bestReason: &bestReason)
+                considerMatch(handler.note, needle: needle, exact: 640, prefix: 600, contains: 560, reason: "匹配经办人员", bestScore: &bestScore, bestReason: &bestReason)
             }
 
             if bestScore > 0 {
@@ -1395,7 +1452,7 @@ enum RelationGraphEngine {
             }
 
             if bestScore > 0 {
-                let subtitle = [project?.name, project?.caseNumber].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let subtitle = [project?.name, project?.effectiveCaseNumber].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 record(QuickSearchMatch(
                     id: "node-\(node.id.uuidString)",
                     focus: .node(node.id),
@@ -1466,7 +1523,7 @@ enum RelationGraphEngine {
         }
     }
 
-    /// 人员库快速检索：姓名 / 联系电话 / 备注。与关系图谱检索独立，供 ⌘K 人员跳转使用。
+    /// 人员库快速检索：姓名 / 别名 / 律所 / 联系电话 / 备注。与关系图谱检索独立，供 ⌘K 人员跳转使用。
     static func searchPersons(query: String, data: AppData) -> [PersonSearchMatch] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -1479,14 +1536,18 @@ enum RelationGraphEngine {
 
             for (text, e, p, c, reason) in [
                 (person.name as String?, 880, 820, 760, "匹配人员姓名"),
+                (person.lawFirm, 790, 730, 670, "匹配律所"),
                 (person.phone, 780, 720, 660, "匹配联系电话"),
                 (person.note, 620, 590, 560, "匹配人员备注"),
             ] {
                 considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
             }
+            for alias in person.aliases {
+                considerMatch(alias, needle: needle, exact: 850, prefix: 790, contains: 730, reason: "匹配人员别名", bestScore: &bestScore, bestReason: &bestReason)
+            }
 
             guard bestScore > 0 else { continue }
-            let subtitle = [person.kind.label, person.phone]
+            let subtitle = [person.kind.label, person.lawFirm, person.phone]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
@@ -1570,6 +1631,8 @@ enum RelationGraphEngine {
         case .natural: return .blue
         case .legalEntity: return .teal
         case .otherOrganization: return .orange
+        case .lawyer: return .purple
+        case .internalContact: return .green
         }
     }
 
@@ -1608,7 +1671,7 @@ enum RelationGraphEngine {
     }
 
     private static func projectYearLabel(project: Project, nodes: [Node], fallback: Date) -> String {
-        if let cn = project.caseNumber, let parsed = extractFirstYear(from: cn) {
+        if let cn = project.effectiveCaseNumber, let parsed = extractFirstYear(from: cn) {
             return parsed
         }
         if let earliest = nodes.map(\.start).min() {

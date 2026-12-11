@@ -259,17 +259,27 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     var stage: String? = nil
     /// 仅显示含至少一个未完成节点的案件。
     var onlyWithActionableNodes: Bool = false
+    /// 显式勾选的案件。空集合表示不额外收窄；非空时与其余筛选条件取交集。
+    var selectedProjectIDs: Set<UUID> = []
 
     var trimmedSearch: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var isActive: Bool {
+        hasFilterCriteria || !selectedProjectIDs.isEmpty
+    }
+
+    /// 关键词、单位、阶段与仅待办是否至少有一项启用。多选集合不算筛选条件。
+    var hasFilterCriteria: Bool {
         !trimmedSearch.isEmpty || unit != nil || stage != nil || onlyWithActionableNodes
     }
 
     var summaryParts: [String] {
         var parts: [String] = []
+        if !selectedProjectIDs.isEmpty {
+            parts.append("已选 \(selectedProjectIDs.count) 案")
+        }
         if let unit {
             parts.append(unit == Self.unassignedUnitKey ? "未填单位" : unit)
         }

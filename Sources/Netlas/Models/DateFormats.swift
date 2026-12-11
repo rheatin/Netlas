@@ -18,6 +18,22 @@ enum DateFormats {
         return f
     }()
 
+    /// 悬浮完整日期："2025年3月14日 周五"（周头只显示月日，年份靠它补足）。
+    static let fullDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日 EEE"
+        return f
+    }()
+
+    /// 跨年时间轴提示："2024年3月"
+    static let yearMonth: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月"
+        return f
+    }()
+
     /// 纯时间："09:30"
     static let timeOnly: DateFormatter = {
         let f = DateFormatter()

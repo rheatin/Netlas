@@ -16,6 +16,8 @@ struct AppData: Codable {
     var persons: [Person]
     /// 人员之间的关系（v3 起）。
     var personRelations: [PersonRelation]
+    /// 用户保存的聚焦案件组（v3 扩展字段，旧数据为空）。
+    var savedCaseGroups: [SavedCaseGroup]
 
     static let currentSchemaVersion = 3
 
@@ -40,7 +42,8 @@ struct AppData: Codable {
         workspaceTemplate: WorkspaceTemplate = .legal,
         recentCustomColors: [String] = [],
         persons: [Person] = [],
-        personRelations: [PersonRelation] = []
+        personRelations: [PersonRelation] = [],
+        savedCaseGroups: [SavedCaseGroup] = []
     ) {
         self.schemaVersion = schemaVersion
         self.projects = projects
@@ -51,10 +54,11 @@ struct AppData: Codable {
         self.recentCustomColors = recentCustomColors
         self.persons = persons
         self.personRelations = personRelations
+        self.savedCaseGroups = savedCaseGroups
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors, persons, personRelations
+        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors, persons, personRelations, savedCaseGroups
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +74,7 @@ struct AppData: Codable {
             default: .general
         )
         self.recentCustomColors = try container.decodeIfPresent([String].self, forKey: .recentCustomColors) ?? []
+        self.savedCaseGroups = try container.decodeIfPresent([SavedCaseGroup].self, forKey: .savedCaseGroups) ?? []
         self.personRelations = try container.decodeIfPresent([PersonRelation].self, forKey: .personRelations) ?? []
         if let decodedPersons = try container.decodeIfPresent([Person].self, forKey: .persons) {
             self.persons = decodedPersons

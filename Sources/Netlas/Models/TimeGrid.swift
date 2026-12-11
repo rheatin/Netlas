@@ -1,20 +1,5 @@
 import Foundation
 
-/// 节点时刻的分钟网格：时间编辑器以 1 分钟步进提供完整精度（00–59 任意分钟可选）。
-/// 2026-12-09 纠正：Char 的要求是「精确到时分」自动勾选，不是把分钟限制到 10 分档位；
-/// 此前的 10 分钟吸附已撤销，`snapped(_:)` 只清零秒数，绝不改动小时/分钟。
-enum TimeGrid {
-    static let stepMinutes = 1
-
-    /// 归一化时刻：保留原小时与分钟，仅清零秒与小数秒。
-    static func snapped(_ date: Date, calendar: Calendar = .current) -> Date {
-        let startOfDay = calendar.startOfDay(for: date)
-        let comps = calendar.dateComponents([.hour, .minute], from: date)
-        let totalMinutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-        return startOfDay.addingTimeInterval(TimeInterval(totalMinutes * 60))
-    }
-}
-
 /// 时间选择的预设与文本解析：日期弹窗的时间行（预设 chips + 可键入文本框 + 时/分菜单）
 /// 与提醒编排器的分钟菜单共用同一套口径，纯逻辑收口于此以便单测。
 /// 设计取舍（2026-12-09 Char 点名）：像日历 app 一样给常用时刻预设、时刻可直接键入编辑；
@@ -39,10 +24,6 @@ enum TimeSelection {
 
     static func presetLabel(_ preset: (hour: Int, minute: Int)) -> String {
         format(hour: preset.hour, minute: preset.minute)
-    }
-
-    static func isPreset(hour: Int, minute: Int) -> Bool {
-        presets.contains { $0.hour == hour && $0.minute == minute }
     }
 
     /// 解析用户键入的时刻文本：接受 "9:37" / "09:37" / "9:5"；

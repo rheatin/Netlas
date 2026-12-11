@@ -117,9 +117,6 @@ struct Node: Identifiable, Codable, Hashable {
     /// 是否里程碑（单日节点）
     var isMilestone: Bool { kind == .milestone }
 
-    /// 是否子任务
-    var isSubtask: Bool { parentID != nil }
-
     /// 是否条件分支节点
     var isBranch: Bool { kind == .branch }
 
@@ -154,5 +151,97 @@ struct Node: Identifiable, Codable, Hashable {
         } else {
             return "剩余 \(days) 天"
         }
+    }
+
+    /// 悬停提示文案（甘特条形与网络图卡片共用）。
+    func tooltipText(now: Date, vocabulary: DomainVocabulary? = nil) -> String {
+        let deadlineLabel = vocabulary?.deadlineLabel(for: deadlineKind)
+            ?? (deadlineKind == .statutory ? "法定死线" : "计划时间")
+        var statusLine = "\(status.label) · \(kind.label)"
+        if !status.isTerminal { statusLine += " · \(deadlineCountdownLabel(relativeTo: now))" }
+        var lines = [title, "\(DateFormats.nodeRange(self)) · \(deadlineLabel)", statusLine]
+        if let scope = scopeSummary, !scope.isEmpty { lines.append(scope) }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// 同项目父优先 DFS 排序（纯下标实现，甘特、网络图与列表共用，零 Node 复制且含防环兜底）。
+enum NodeHierarchyOrdering {
+    static func buildSameProjectChildren(
+        nodes: [Node],
+        indexByID: [UUID: Int]
+    ) -> (childrenByIndex: [[Int]], hasAnyChildren: Bool) {
+        var children = [[Int]](repeating: [], count: nodes.count)
+        var hasAny = false
+        for idx in 0..<nodes.count {
+            if let parentID = nodes[idx].parentID,
+               let parentIdx = indexByID[parentID],
+               nodes[parentIdx].projectID == nodes[idx].projectID {
+                children[parentIdx].append(idx)
+                hasAny = true
+            }
+        }
+        return (children, hasAny)
+    }
+
+    static func forEachParentFirst(
+        in groupIndices: [Int],
+        projectID: UUID,
+        nodes: [Node],
+        indexByID: [UUID: Int],
+        childrenByIndex: [[Int]],
+        visited: inout [Bool],
+        comesBefore: (Int, Int) -> Bool,
+        visit: (Int, Int) -> Void
+    ) {
+        var roots: [Int] = []
+        roots.reserveCapacity(groupIndices.count)
+        for idx in groupIndices {
+            if let parentID = nodes[idx].parentID,
+               let parentIdx = indexByID[parentID],
+               nodes[parentIdx].projectID == projectID { continue }
+            roots.append(idx)
+        }
+        if roots.count > 1 { roots.sort(by: comesBefore) }
+        var emitted = 0
+        func dfs(_ idx: Int, depth: Int) {
+            let canon = indexByID[nodes[idx].id] ?? idx
+            guard !visited[canon] else { return }
+            visited[canon] = true
+            emitted += 1
+            visit(idx, depth)
+            var children = childrenByIndex[canon]
+            guard !children.isEmpty else { return }
+            if children.count > 1 { children.sort(by: comesBefore) }
+            for childIdx in children { dfs(childIdx, depth: depth + 1) }
+        }
+        for rootIdx in roots { dfs(rootIdx, depth: 0) }
+        if emitted < groupIndices.count {
+            for idx in groupIndices.sorted(by: comesBefore) { dfs(idx, depth: 0) }
+        }
+    }
+
+    static func orderedParentFirst(_ nodes: [Node], comesBefore: (Node, Node) -> Bool) -> [Node] {
+        guard nodes.count > 1 else { return nodes }
+        var indexByID: [UUID: Int] = [:]
+        indexByID.reserveCapacity(nodes.count)
+        for idx in 0..<nodes.count where indexByID[nodes[idx].id] == nil {
+            indexByID[nodes[idx].id] = idx
+        }
+        let (children, _) = buildSameProjectChildren(nodes: nodes, indexByID: indexByID)
+        var visited = [Bool](repeating: false, count: nodes.count)
+        var result: [Node] = []
+        result.reserveCapacity(nodes.count)
+        forEachParentFirst(
+            in: Array(0..<nodes.count),
+            projectID: nodes[0].projectID,
+            nodes: nodes,
+            indexByID: indexByID,
+            childrenByIndex: children,
+            visited: &visited,
+            comesBefore: { comesBefore(nodes[$0], nodes[$1]) },
+            visit: { idx, _ in result.append(nodes[idx]) }
+        )
+        return result
     }
 }

@@ -33,12 +33,7 @@ struct Person: Identifiable, Codable, Equatable, Hashable {
         self.id = try container.decode(UUID.self, forKey: .id)
         self.name = try container.decode(String.self, forKey: .name)
         // 类型缺失/未知值容错为自然人，不整档拒读。
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .kind)) ?? nil,
-           let parsed = PersonKind(rawValue: raw) {
-            self.kind = parsed
-        } else {
-            self.kind = .natural
-        }
+        self.kind = container.decodeEnumOrDefault(PersonKind.self, forKey: .kind, default: .natural)
         self.phone = try container.decodeIfPresent(String.self, forKey: .phone)
         self.note = try container.decodeIfPresent(String.self, forKey: .note)
     }
@@ -87,16 +82,8 @@ struct PartyReference: Codable, Equatable, Hashable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.personId = try container.decode(UUID.self, forKey: .personId)
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .role)) ?? nil {
-            self.role = PartyRole(rawValue: raw)
-        } else {
-            self.role = nil
-        }
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .side)) ?? nil {
-            self.side = PartySide(rawValue: raw)
-        } else {
-            self.side = nil
-        }
+        self.role = container.decodeOptionalEnum(PartyRole.self, forKey: .role)
+        self.side = container.decodeOptionalEnum(PartySide.self, forKey: .side)
     }
 }
 
@@ -179,12 +166,7 @@ struct PersonRelation: Identifiable, Codable, Equatable, Hashable {
         self.id = try container.decode(UUID.self, forKey: .id)
         self.fromId = try container.decode(UUID.self, forKey: .fromId)
         self.toId = try container.decode(UUID.self, forKey: .toId)
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .type)) ?? nil,
-           let parsed = PersonRelationType(rawValue: raw) {
-            self.type = parsed
-        } else {
-            self.type = .other
-        }
+        self.type = container.decodeEnumOrDefault(PersonRelationType.self, forKey: .type, default: .other)
         self.note = try container.decodeIfPresent(String.self, forKey: .note)
     }
 }

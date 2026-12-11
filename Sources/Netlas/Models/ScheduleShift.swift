@@ -9,8 +9,15 @@ enum NodeScheduleMath {
 
     /// 横向拖动像素 → 整天数（四舍五入，半日以内归零）。
     static func dayDelta(translationX: CGFloat, pxPerDay: CGFloat) -> Int {
+        guard translationX.isFinite, pxPerDay.isFinite, pxPerDay > 0 else { return 0 }
         let scale = max(1, pxPerDay)
-        return Int((translationX / scale).rounded())
+        let raw = (translationX / scale).rounded()
+        guard raw.isFinite,
+              raw >= CGFloat(Int.min / 2),
+              raw <= CGFloat(Int.max / 2) else {
+            return 0
+        }
+        return Int(raw)
     }
 
     /// 按拖拽模式计算新起止日期：保留时分秒，里程碑始终 end == start。
@@ -29,8 +36,14 @@ enum NodeScheduleMath {
             if node.isMilestone {
                 return (newStart, newStart)
             }
-            let newEnd = calendar.date(byAdding: .day, value: deltaDays, to: node.end)
+            var newEnd = calendar.date(byAdding: .day, value: deltaDays, to: node.end)
                 ?? node.end
+            if node.includesTime && node.end > node.start && newEnd <= newStart {
+                let duration = node.end.timeIntervalSince(node.start)
+                if duration.isFinite && duration > 0 {
+                    newEnd = newStart.addingTimeInterval(duration)
+                }
+            }
             return (newStart, max(newStart, newEnd))
 
         case .resizeEnd:

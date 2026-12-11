@@ -9,10 +9,18 @@ extension KeyedDecodingContainer {
         forKey key: Key,
         default defaultValue: T
     ) -> T where T.RawValue == String {
-        guard let raw = try? decodeIfPresent(String.self, forKey: key),
-              let value = T(rawValue: raw) else {
-            return defaultValue
+        decodeOptionalEnum(type, forKey: key) ?? defaultValue
+    }
+
+    /// Decodes an optional RawRepresentable String enum tolerantly: returns `nil`
+    /// if missing, null, wrong type, or unknown raw string.
+    func decodeOptionalEnum<T: RawRepresentable>(
+        _ type: T.Type,
+        forKey key: Key
+    ) -> T? where T.RawValue == String {
+        guard let raw = (try? decodeIfPresent(String.self, forKey: key)) ?? nil else {
+            return nil
         }
-        return value
+        return T(rawValue: raw)
     }
 }

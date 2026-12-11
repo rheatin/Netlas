@@ -364,6 +364,27 @@ struct ReminderRule: Identifiable, Codable, Hashable, Sendable {
         return .escalated(reason: "前序提醒未确认，已自动升格为闹钟强提醒")
     }
 
+    /// 一次计算同时返回生效强度与动态升级状态，避免调用方重复扫描 `siblingRules`。
+    func resolvedUrgency(
+        for node: Node,
+        siblingRules: [ReminderRule],
+        now: Date,
+        morningHour: Int = 9,
+        morningMinute: Int = 0,
+        calendar: Calendar = .current
+    ) -> (urgency: ReminderUrgency, state: ReminderEscalationState) {
+        if urgency == .alarm { return (.alarm, .normal) }
+        let state = escalationState(
+            for: node,
+            siblingRules: siblingRules,
+            now: now,
+            morningHour: morningHour,
+            morningMinute: morningMinute,
+            calendar: calendar
+        )
+        return (state.isEscalated ? .alarm : .standard, state)
+    }
+
     /// 实际生效的提醒强度：显式闹钟或动态升级都返回 `.alarm`。
     func effectiveUrgency(
         for node: Node,
@@ -373,21 +394,20 @@ struct ReminderRule: Identifiable, Codable, Hashable, Sendable {
         morningMinute: Int = 0,
         calendar: Calendar = .current
     ) -> ReminderUrgency {
-        if urgency == .alarm { return .alarm }
-        return escalationState(
+        resolvedUrgency(
             for: node,
             siblingRules: siblingRules,
             now: now,
             morningHour: morningHour,
             morningMinute: morningMinute,
             calendar: calendar
-        ).isEscalated ? .alarm : .standard
+        ).urgency
     }
 }
 
 /// 应用内常驻闹钟横幅的数据项。
 struct ActiveAlarmItem: Identifiable, Equatable {
-    var id: UUID { ruleID }
+    var id: String { "\(nodeID.uuidString)|\(ruleID.uuidString)" }
     let nodeID: UUID
     let ruleID: UUID
     let projectName: String
@@ -469,71 +489,5 @@ enum ReminderEscalationState: Equatable, Sendable {
     var reason: String? {
         if case .escalated(let text) = self { return text }
         return nil
-    }
-}
-
-/// 常见诉讼/仲裁场景的多级提醒预设模板。
-enum ReminderPreset: String, CaseIterable, Identifiable {
-    case appeal15Days
-    case preservationRenewal
-    case courtHearing
-    case evidencePeriod
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .appeal15Days: return "上诉期（15天）"
-        case .preservationRenewal: return "财产保全续封"
-        case .courtHearing: return "开庭准备"
-        case .evidencePeriod: return "举证期限"
-        }
-    }
-
-    func makeRules() -> [ReminderRule] {
-        switch self {
-        case .appeal15Days:
-            return [
-                ReminderRule(schedule: .daysBefore(days: 10, hour: 9, minute: 0), message: "确认当事人是否上诉"),
-                ReminderRule(schedule: .daysBefore(days: 5, hour: 9, minute: 0), message: "完成上诉状初稿"),
-                ReminderRule(schedule: .daysBefore(days: 2, hour: 9, minute: 0), message: "核对签章寄出"),
-                ReminderRule(
-                    schedule: .daysBefore(days: 0, hour: 9, minute: 0),
-                    urgency: .alarm,
-                    message: "法定上诉期截止"
-                ),
-            ]
-        case .preservationRenewal:
-            return [
-                ReminderRule(schedule: .daysBefore(days: 45, hour: 9, minute: 0), message: "评估续保与保函"),
-                ReminderRule(
-                    schedule: .daysBefore(days: 30, hour: 9, minute: 0),
-                    urgency: .alarm,
-                    message: "到达续封申请红线"
-                ),
-                ReminderRule(schedule: .daysBefore(days: 7, hour: 9, minute: 0), message: "复核法院办理回执"),
-            ]
-        case .courtHearing:
-            return [
-                ReminderRule(schedule: .daysBefore(days: 7, hour: 9, minute: 0), message: "核对证据与当事人辅导"),
-                ReminderRule(schedule: .daysBefore(days: 1, hour: 9, minute: 0), message: "检查出庭原件与律所公函"),
-                ReminderRule(schedule: .minutesBefore(minutes: 120), message: "开庭前2小时核对材料并出发"),
-                ReminderRule(
-                    schedule: .minutesBefore(minutes: 30),
-                    urgency: .alarm,
-                    message: "开庭前30分钟到庭候审"
-                ),
-            ]
-        case .evidencePeriod:
-            return [
-                ReminderRule(schedule: .daysBefore(days: 7, hour: 9, minute: 0), message: "催收当事人原始凭证"),
-                ReminderRule(schedule: .daysBefore(days: 3, hour: 9, minute: 0), message: "整理装订证据目录"),
-                ReminderRule(
-                    schedule: .daysBefore(days: 1, hour: 9, minute: 0),
-                    urgency: .alarm,
-                    message: "提交法院并留存签收单"
-                ),
-            ]
-        }
     }
 }

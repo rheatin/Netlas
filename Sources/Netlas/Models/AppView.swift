@@ -1,8 +1,21 @@
 import Foundation
 
-/// AppView 的展示元数据。枚举 case 位于 Models/AppViewCases.swift，
-/// 以便 Store 与无 UI 自检在不编译 Views 的情况下仍可解析视图路由。
-extension AppView {
+/// 顶层视图类型及展示元数据：供视图层、Store 与无 UI 自检共同使用。
+enum AppView: String, CaseIterable, Identifiable {
+    case inbox
+    case network
+    case gantt
+    case list
+    case relation
+    case persons
+
+    var id: String { rawValue }
+
+    /// 顶部视图切换器只展示工作台视图；提醒总览是侧栏的独立目的地。
+    static var workspaceViews: [AppView] {
+        [.network, .gantt, .list, .relation]
+    }
+
     var title: String {
         switch self {
         case .inbox: return "提醒总览"

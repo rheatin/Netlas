@@ -1,19 +1,36 @@
 import Foundation
 
-/// 甘特节点在时间轴上的横向位置与日期，用于计算视口外提示，不参与布局计算。
+/// 甘特/网络图节点在时间轴上的横向位置与日期，用于计算视口外提示，不参与布局计算。
 struct TimelineViewportMarker: Equatable, Sendable {
+    let nodeID: UUID?
     let minX: CGFloat
     let maxX: CGFloat
     let startDate: Date
     let endDate: Date
+
+    init(
+        nodeID: UUID? = nil,
+        minX: CGFloat,
+        maxX: CGFloat,
+        startDate: Date,
+        endDate: Date
+    ) {
+        self.nodeID = nodeID
+        self.minX = minX
+        self.maxX = maxX
+        self.startDate = startDate
+        self.endDate = endDate
+    }
 }
 
 /// 当前视口左右两侧被隐藏的节点摘要。
 struct TimelineOffscreenSummary: Equatable, Sendable {
     let earlierCount: Int
     let earlierDate: Date?
+    let earlierNodeID: UUID?
     let laterCount: Int
     let laterDate: Date?
+    let laterNodeID: UUID?
 
     var isEmpty: Bool {
         earlierCount == 0 && laterCount == 0
@@ -101,19 +118,23 @@ enum TimelineViewportMath {
     ) -> TimelineOffscreenSummary {
         var earlierCount = 0
         var earlierDate: Date?
+        var earlierNodeID: UUID?
         var laterCount = 0
         var laterDate: Date?
+        var laterNodeID: UUID?
 
         for marker in markers {
             if marker.maxX < visibleMinX + tolerance {
                 earlierCount += 1
                 if earlierDate == nil || marker.startDate < earlierDate! {
                     earlierDate = marker.startDate
+                    earlierNodeID = marker.nodeID
                 }
             } else if marker.minX > visibleMaxX - tolerance {
                 laterCount += 1
                 if laterDate == nil || marker.endDate > laterDate! {
                     laterDate = marker.endDate
+                    laterNodeID = marker.nodeID
                 }
             }
         }
@@ -121,8 +142,10 @@ enum TimelineViewportMath {
         return TimelineOffscreenSummary(
             earlierCount: earlierCount,
             earlierDate: earlierDate,
+            earlierNodeID: earlierNodeID,
             laterCount: laterCount,
-            laterDate: laterDate
+            laterDate: laterDate,
+            laterNodeID: laterNodeID
         )
     }
 
@@ -138,8 +161,19 @@ enum TimelineViewportMath {
         leadingInset: CGFloat,
         calendar: Calendar = .current
     ) -> Date? {
-        guard pxPerDay > 0, contentX >= leadingInset else { return nil }
-        let dayOffset = Int(floor((contentX - leadingInset) / pxPerDay))
+        guard contentX.isFinite,
+              pxPerDay.isFinite,
+              leadingInset.isFinite,
+              origin.timeIntervalSinceReferenceDate.isFinite,
+              pxPerDay > 0,
+              contentX >= leadingInset else { return nil }
+        let rawOffset = floor((contentX - leadingInset) / pxPerDay)
+        guard rawOffset.isFinite,
+              rawOffset >= CGFloat(Int.min / 2),
+              rawOffset <= CGFloat(Int.max / 2) else {
+            return nil
+        }
+        let dayOffset = Int(rawOffset)
         return calendar.date(
             byAdding: .day,
             value: dayOffset,

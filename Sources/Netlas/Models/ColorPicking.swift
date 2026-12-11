@@ -40,6 +40,7 @@ struct HSBColor: Equatable {
     }
 
     var rgbComponents: (red: Double, green: Double, blue: Double) {
+        guard hue.isFinite, saturation.isFinite, brightness.isFinite else { return (0, 0, 0) }
         if saturation == 0 { return (brightness, brightness, brightness) }
         let h = (hue - hue.rounded(.down)) * 6
         let f = h - h.rounded(.down)
@@ -51,6 +52,7 @@ struct HSBColor: Equatable {
         case 1: return (q, brightness, p)
         case 2: return (p, brightness, t)
         case 3: return (p, q, brightness)
+        case 4: return (t, p, brightness)
         default: return (brightness, p, q)
         }
     }

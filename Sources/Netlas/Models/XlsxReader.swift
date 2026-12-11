@@ -238,9 +238,18 @@ enum XlsxReader {
         }
 
         let sheetsAndRelations = try parseWorkbook(workbookData)
-        let relationshipsData = entries["xl/_rels/workbook.xml.rels"]
-        let relationships = relationshipsData.map { (try? parseRelationships($0)) ?? [:] } ?? [:]
-        let sharedStrings = entries["xl/sharedStrings.xml"].map { (try? parseSharedStrings($0)) ?? [] } ?? []
+        let relationships: [String: String]
+        if let relationshipsData = entries["xl/_rels/workbook.xml.rels"] {
+            relationships = try parseRelationships(relationshipsData)
+        } else {
+            relationships = [:]
+        }
+        let sharedStrings: [String]
+        if let sharedStringsData = entries["xl/sharedStrings.xml"] {
+            sharedStrings = try parseSharedStrings(sharedStringsData)
+        } else {
+            sharedStrings = []
+        }
 
         var sheets: [XlsxSheet] = []
         for descriptor in sheetsAndRelations {
@@ -261,8 +270,12 @@ enum XlsxReader {
         let delegate = WorkbookXMLDelegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse() else {
-            throw XlsxReadError.xmlParseFailed(delegate.failureMessage ?? "workbook.xml")
+        let ok = parser.parse()
+        if let message = delegate.failureMessage {
+            throw XlsxReadError.xmlParseFailed(message)
+        }
+        guard ok else {
+            throw XlsxReadError.xmlParseFailed("workbook.xml")
         }
         return delegate.sheets
     }
@@ -271,8 +284,12 @@ enum XlsxReader {
         let delegate = RelationshipsXMLDelegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse() else {
-            throw XlsxReadError.xmlParseFailed(delegate.failureMessage ?? "workbook.xml.rels")
+        let ok = parser.parse()
+        if let message = delegate.failureMessage {
+            throw XlsxReadError.xmlParseFailed(message)
+        }
+        guard ok else {
+            throw XlsxReadError.xmlParseFailed("workbook.xml.rels")
         }
         return delegate.targets
     }
@@ -281,8 +298,12 @@ enum XlsxReader {
         let delegate = SharedStringsXMLDelegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse() else {
-            throw XlsxReadError.xmlParseFailed(delegate.failureMessage ?? "sharedStrings.xml")
+        let ok = parser.parse()
+        if let message = delegate.failureMessage {
+            throw XlsxReadError.xmlParseFailed(message)
+        }
+        guard ok else {
+            throw XlsxReadError.xmlParseFailed("sharedStrings.xml")
         }
         return delegate.strings
     }
@@ -307,8 +328,12 @@ enum XlsxReader {
         let delegate = WorksheetXMLDelegate(sharedStrings: sharedStrings)
         let parser = XMLParser(data: data)
         parser.delegate = delegate
-        guard parser.parse() else {
-            throw XlsxReadError.xmlParseFailed(delegate.failureMessage ?? "sheet \(name)")
+        let ok = parser.parse()
+        if let message = delegate.failureMessage {
+            throw XlsxReadError.xmlParseFailed(message)
+        }
+        guard ok else {
+            throw XlsxReadError.xmlParseFailed("sheet \(name)")
         }
         return XlsxSheet(name: name, rows: delegate.rows)
     }
@@ -605,13 +630,16 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
         case "c":
             if let column = currentCellColumn {
                 var value = currentCellValue
-                if currentCellType == "s",
-                   let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    if sharedStrings.indices.contains(index) {
-                        value = sharedStrings[index]
-                    } else {
-                        failureMessage = "sharedString 索引越界：\(index)"
-                        value = ""
+                if currentCellType == "s" {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        if let index = Int(trimmed), sharedStrings.indices.contains(index) {
+                            value = sharedStrings[index]
+                        } else {
+                            failureMessage = "sharedString 索引越界：\(trimmed)"
+                            parser.abortParsing()
+                            return
+                        }
                     }
                 }
                 currentCells[column] = XlsxCell(
@@ -641,7 +669,9 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
-        failureMessage = parseError.localizedDescription
+        if failureMessage == nil {
+            failureMessage = parseError.localizedDescription
+        }
     }
 
     private func columnPart(of reference: String) -> String? {

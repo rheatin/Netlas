@@ -83,18 +83,6 @@ struct TemplateReminderPreset: Identifiable {
     init(
         id: String,
         label: String,
-        rules: [(Int, Int, Int, String)]
-    ) {
-        self.id = id
-        self.label = label
-        self.rules = rules.map {
-            (.daysBefore(days: $0.0, hour: $0.1, minute: $0.2), .standard, $0.3)
-        }
-    }
-
-    init(
-        id: String,
-        label: String,
         rules: [(schedule: ReminderSchedule, urgency: ReminderUrgency, message: String)]
     ) {
         self.id = id

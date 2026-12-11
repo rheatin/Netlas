@@ -194,16 +194,8 @@ struct Project: Identifiable, Codable, Hashable {
         self.caseNumber = try container.decodeIfPresent(String.self, forKey: .caseNumber)
         self.clientName = try container.decodeIfPresent(String.self, forKey: .clientName)
         // 诉讼地位/归属：缺字段或未知 raw 值（新版本数据/手改 JSON）一律容错为 nil（未定），不整档拒读。
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .partyRole)) ?? nil {
-            self.partyRole = PartyRole(rawValue: raw)
-        } else {
-            self.partyRole = nil
-        }
-        if let raw = (try? container.decodeIfPresent(String.self, forKey: .partySide)) ?? nil {
-            self.partySide = PartySide(rawValue: raw)
-        } else {
-            self.partySide = nil
-        }
+        self.partyRole = container.decodeOptionalEnum(PartyRole.self, forKey: .partyRole)
+        self.partySide = container.decodeOptionalEnum(PartySide.self, forKey: .partySide)
         self.parties = try container.decodeIfPresent([PartyReference].self, forKey: .parties) ?? []
         self.court = try container.decodeIfPresent(String.self, forKey: .court)
         self.isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false

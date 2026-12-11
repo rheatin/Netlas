@@ -15,119 +15,43 @@ extension Project {
     static let ledgerKeySheetName = "ledger.sheetName"
     static let ledgerKeyExtraNote = "ledger.extraNote"
 
-    var ledgerRegistrationUnit: String? {
-        get { ledgerValue(Project.ledgerKeyRegistrationUnit) }
-        set { setLedgerValue(Project.ledgerKeyRegistrationUnit, newValue) }
-    }
+    private static let allLedgerKeys = [
+        ledgerKeyRegistrationUnit, ledgerKeyProjectContact, ledgerKeyRegistrationDate,
+        ledgerKeyArchiveNumber, ledgerKeyClosedDate, ledgerKeyCaseStage,
+        ledgerKeyCauseOfAction, ledgerKeyCaseSummary, ledgerKeyLawyerContact,
+        ledgerKeySheetName, ledgerKeyExtraNote,
+    ]
 
-    var ledgerProjectContact: String? {
-        get { ledgerValue(Project.ledgerKeyProjectContact) }
-        set { setLedgerValue(Project.ledgerKeyProjectContact, newValue) }
-    }
-
-    var ledgerRegistrationDate: String? {
-        get { ledgerValue(Project.ledgerKeyRegistrationDate) }
-        set { setLedgerValue(Project.ledgerKeyRegistrationDate, newValue) }
-    }
-
-    var ledgerArchiveNumber: String? {
-        get { ledgerValue(Project.ledgerKeyArchiveNumber) }
-        set { setLedgerValue(Project.ledgerKeyArchiveNumber, newValue) }
-    }
-
-    var ledgerClosedDate: String? {
-        get { ledgerValue(Project.ledgerKeyClosedDate) }
-        set { setLedgerValue(Project.ledgerKeyClosedDate, newValue) }
-    }
-
-    var ledgerCaseStage: String? {
-        get { ledgerValue(Project.ledgerKeyCaseStage) }
-        set { setLedgerValue(Project.ledgerKeyCaseStage, newValue) }
-    }
-
-    var ledgerCauseOfAction: String? {
-        get { ledgerValue(Project.ledgerKeyCauseOfAction) }
-        set { setLedgerValue(Project.ledgerKeyCauseOfAction, newValue) }
-    }
-
-    var ledgerCaseSummary: String? {
-        get { ledgerValue(Project.ledgerKeyCaseSummary) }
-        set { setLedgerValue(Project.ledgerKeyCaseSummary, newValue) }
-    }
-
-    var ledgerLawyerContact: String? {
-        get { ledgerValue(Project.ledgerKeyLawyerContact) }
-        set { setLedgerValue(Project.ledgerKeyLawyerContact, newValue) }
-    }
-
-    var ledgerSheetName: String? {
-        get { ledgerValue(Project.ledgerKeySheetName) }
-        set { setLedgerValue(Project.ledgerKeySheetName, newValue) }
-    }
-
-    var ledgerExtraNote: String? {
-        get { ledgerValue(Project.ledgerKeyExtraNote) }
-        set { setLedgerValue(Project.ledgerKeyExtraNote, newValue) }
-    }
+    var ledgerRegistrationUnit: String? { get { ledgerValue(Self.ledgerKeyRegistrationUnit) } set { setLedgerValue(Self.ledgerKeyRegistrationUnit, newValue) } }
+    var ledgerProjectContact: String? { get { ledgerValue(Self.ledgerKeyProjectContact) } set { setLedgerValue(Self.ledgerKeyProjectContact, newValue) } }
+    var ledgerRegistrationDate: String? { get { ledgerValue(Self.ledgerKeyRegistrationDate) } set { setLedgerValue(Self.ledgerKeyRegistrationDate, newValue) } }
+    var ledgerArchiveNumber: String? { get { ledgerValue(Self.ledgerKeyArchiveNumber) } set { setLedgerValue(Self.ledgerKeyArchiveNumber, newValue) } }
+    var ledgerClosedDate: String? { get { ledgerValue(Self.ledgerKeyClosedDate) } set { setLedgerValue(Self.ledgerKeyClosedDate, newValue) } }
+    var ledgerCaseStage: String? { get { ledgerValue(Self.ledgerKeyCaseStage) } set { setLedgerValue(Self.ledgerKeyCaseStage, newValue) } }
+    var ledgerCauseOfAction: String? { get { ledgerValue(Self.ledgerKeyCauseOfAction) } set { setLedgerValue(Self.ledgerKeyCauseOfAction, newValue) } }
+    var ledgerCaseSummary: String? { get { ledgerValue(Self.ledgerKeyCaseSummary) } set { setLedgerValue(Self.ledgerKeyCaseSummary, newValue) } }
+    var ledgerLawyerContact: String? { get { ledgerValue(Self.ledgerKeyLawyerContact) } set { setLedgerValue(Self.ledgerKeyLawyerContact, newValue) } }
+    var ledgerSheetName: String? { get { ledgerValue(Self.ledgerKeySheetName) } set { setLedgerValue(Self.ledgerKeySheetName, newValue) } }
+    var ledgerExtraNote: String? { get { ledgerValue(Self.ledgerKeyExtraNote) } set { setLedgerValue(Self.ledgerKeyExtraNote, newValue) } }
 
     var hasLedgerMetadata: Bool {
-        guard let customFields else { return false }
-        return customFields.contains { key, value in
-            key.hasPrefix("ledger.") && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        customFields?.contains { $0.key.hasPrefix("ledger.") && $0.value.trimmedNonEmpty != nil } ?? false
     }
 
     mutating func applyLedgerFieldValues(_ values: [String: String]) {
-        if let value = values[Project.ledgerKeyRegistrationUnit] {
-            ledgerRegistrationUnit = value
-        }
-        if let value = values[Project.ledgerKeyProjectContact] {
-            ledgerProjectContact = value
-        }
-        if let value = values[Project.ledgerKeyRegistrationDate] {
-            ledgerRegistrationDate = value
-        }
-        if let value = values[Project.ledgerKeyArchiveNumber] {
-            ledgerArchiveNumber = value
-        }
-        if let value = values[Project.ledgerKeyClosedDate] {
-            ledgerClosedDate = value
-        }
-        if let value = values[Project.ledgerKeyCaseStage] {
-            ledgerCaseStage = value
-        }
-        if let value = values[Project.ledgerKeyCauseOfAction] {
-            ledgerCauseOfAction = value
-        }
-        if let value = values[Project.ledgerKeyCaseSummary] {
-            ledgerCaseSummary = value
-        }
-        if let value = values[Project.ledgerKeyLawyerContact] {
-            ledgerLawyerContact = value
-        }
-        if let value = values[Project.ledgerKeySheetName] {
-            ledgerSheetName = value
-        }
-        if let value = values[Project.ledgerKeyExtraNote] {
-            ledgerExtraNote = value
+        for key in Self.allLedgerKeys {
+            if let value = values[key] { setLedgerValue(key, value) }
         }
     }
 
     private func ledgerValue(_ key: String) -> String? {
-        guard let raw = customFields?[key] else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        customFields?[key].trimmedNonEmpty
     }
 
     private mutating func setLedgerValue(_ key: String, _ raw: String?) {
         var fields = customFields ?? [:]
-        if let raw {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
-                fields.removeValue(forKey: key)
-            } else {
-                fields[key] = trimmed
-            }
+        if let trimmed = raw.trimmedNonEmpty {
+            fields[key] = trimmed
         } else {
             fields.removeValue(forKey: key)
         }
@@ -331,20 +255,23 @@ enum CaseLedgerCodec {
         }
 
         var isThirdParty = false
-        for prefix in ["第三人：", "第三人:"] where name.hasPrefix(prefix) {
+        for prefix in ["第三人：", "第三人:", "第三人 ", "第三人、", "（第三人）", "(第三人)"]
+        where name.hasPrefix(prefix) {
             name.removeFirst(prefix.count)
             name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             isThirdParty = true
+            break
         }
-        if !isThirdParty, name.hasPrefix("第三人 ") {
-            name.removeFirst("第三人 ".count)
-            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            isThirdParty = true
-        }
-        if !isThirdParty, name.hasPrefix("第三人") {
+        // 仅在紧贴我方主体/简称（如「第三人苏安」）时剥离无分隔符的「第三人」前缀，
+        // 绝不误伤「第三人民医院」「第三人民法院」「第三人寿」等含「第三人」的机构名。
+        if !isThirdParty, name.hasPrefix("第三人"), !name.hasPrefix("第三人民") {
+            let trimmedKeyword = ourEntityKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
             let remainder = String(name.dropFirst("第三人".count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if remainder.count >= 2 {
+            if remainder.count >= 2,
+               !trimmedKeyword.isEmpty,
+               !name.localizedCaseInsensitiveContains(trimmedKeyword),
+               isOurEntity(name: remainder, keyword: trimmedKeyword) {
                 name = remainder
                 isThirdParty = true
             }
@@ -455,109 +382,65 @@ enum CaseLedgerCodec {
         options: []
     )
 
+    private static func firstRegexMatch(
+        _ regex: NSRegularExpression?,
+        in line: String
+    ) -> (match: NSTextCheckingResult, groups: [String?])? {
+        guard let regex,
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let groups = captureGroups(match: match, regex: regex, text: line) else { return nil }
+        return (match, groups)
+    }
+
     private static func parseDatedMilestone(
         _ line: String,
         isClosed: Bool,
         referenceDate: Date,
         calendar: Calendar
     ) -> ParsedLedgerNode? {
-        if let regex = chineseDateRegex,
-           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let groups = captureGroups(match: match, regex: regex, text: line),
-           let year = groups[0].flatMap(Int.init),
-           let month = groups[1].flatMap(Int.init),
-           let day = groups[2].flatMap(Int.init) {
-            let meridiem = groups[3]
-            let rawHour = groups[4].flatMap(Int.init)
-            let rawMinute = groups[5].flatMap(Int.init) ?? 0
-            var hour = rawHour ?? 0
-            if let meridiem,
-               ["下午", "晚上", "中午"].contains(meridiem),
-               (1...11).contains(hour) {
-                hour += 12
+        let parsed: (match: NSTextCheckingResult, date: Date, includesTime: Bool)? = {
+            if let (match, g) = firstRegexMatch(chineseDateRegex, in: line),
+               let y = g[0].flatMap(Int.init), let m = g[1].flatMap(Int.init), let d = g[2].flatMap(Int.init) {
+                let rawHour = g[4].flatMap(Int.init)
+                var hour = rawHour ?? 0
+                if let meridiem = g[3], ["下午", "晚上", "中午"].contains(meridiem), (1...11).contains(hour) {
+                    hour += 12
+                }
+                let includesTime = rawHour != nil
+                guard let date = validDate(
+                    year: y, month: m, day: d,
+                    hour: includesTime ? hour : 0,
+                    minute: includesTime ? (g[5].flatMap(Int.init) ?? 0) : 0,
+                    calendar: calendar
+                ) else { return nil }
+                return (match, date, includesTime)
             }
-            let includesTime = rawHour != nil
-            guard let date = validDate(
-                year: year,
-                month: month,
-                day: day,
-                hour: includesTime ? hour : 0,
-                minute: includesTime ? rawMinute : 0,
-                calendar: calendar
-            ) else { return nil }
-            return makeMilestone(
-                line: line,
-                match: match,
-                date: date,
-                includesTime: includesTime,
-                isClosed: isClosed,
-                referenceDate: referenceDate,
-                calendar: calendar
-            )
-        }
-
-        if let regex = compactDateRegex,
-           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let groups = captureGroups(match: match, regex: regex, text: line),
-           let year = groups[0].flatMap(Int.init),
-           let month = groups[1].flatMap(Int.init),
-           let day = groups[2].flatMap(Int.init),
-           let date = validDate(year: year, month: month, day: day, hour: 0, minute: 0, calendar: calendar) {
-            return makeMilestone(
-                line: line,
-                match: match,
-                date: calendar.startOfDay(for: date),
-                includesTime: false,
-                isClosed: isClosed,
-                referenceDate: referenceDate,
-                calendar: calendar
-            )
-        }
-
-        if let regex = monthEndRegex,
-           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let groups = captureGroups(match: match, regex: regex, text: line),
-           let year = groups[0].flatMap(Int.init),
-           let month = groups[1].flatMap(Int.init),
-           let firstOfMonth = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
-           let dayRange = calendar.range(of: .day, in: .month, for: firstOfMonth),
-           let date = validDate(
-               year: year,
-               month: month,
-               day: dayRange.count,
-               hour: 0,
-               minute: 0,
-               calendar: calendar
-           ) {
-            return makeMilestone(
-                line: line,
-                match: match,
-                date: calendar.startOfDay(for: date),
-                includesTime: false,
-                isClosed: isClosed,
-                referenceDate: referenceDate,
-                calendar: calendar
-            )
-        }
-
-        if let regex = slashDateRegex,
-           let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-           let groups = captureGroups(match: match, regex: regex, text: line),
-           let year = groups[0].flatMap(Int.init),
-           let month = groups[1].flatMap(Int.init),
-           let day = groups[2].flatMap(Int.init),
-           let date = validDate(year: year, month: month, day: day, hour: 0, minute: 0, calendar: calendar) {
-            return makeMilestone(
-                line: line,
-                match: match,
-                date: calendar.startOfDay(for: date),
-                includesTime: false,
-                isClosed: isClosed,
-                referenceDate: referenceDate,
-                calendar: calendar
-            )
-        }
-        return nil
+            for regex in [compactDateRegex, slashDateRegex] {
+                if let (match, g) = firstRegexMatch(regex, in: line),
+                   let y = g[0].flatMap(Int.init), let m = g[1].flatMap(Int.init), let d = g[2].flatMap(Int.init),
+                   let date = validDate(year: y, month: m, day: d, hour: 0, minute: 0, calendar: calendar) {
+                    return (match, calendar.startOfDay(for: date), false)
+                }
+            }
+            if let (match, g) = firstRegexMatch(monthEndRegex, in: line),
+               let y = g[0].flatMap(Int.init), let m = g[1].flatMap(Int.init),
+               let firstOfMonth = calendar.date(from: DateComponents(year: y, month: m, day: 1)),
+               let dayRange = calendar.range(of: .day, in: .month, for: firstOfMonth),
+               let date = validDate(year: y, month: m, day: dayRange.count, hour: 0, minute: 0, calendar: calendar) {
+                return (match, calendar.startOfDay(for: date), false)
+            }
+            return nil
+        }()
+        guard let parsed else { return nil }
+        return makeMilestone(
+            line: line,
+            match: parsed.match,
+            date: parsed.date,
+            includesTime: parsed.includesTime,
+            isClosed: isClosed,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
     }
 
     private static func makeMilestone(
@@ -575,7 +458,13 @@ enum CaseLedgerCodec {
         } else {
             suffix = ""
         }
-        let title = cleanedTitle(suffix)
+        let title: String
+        if suffix.hasPrefix("｜") {
+            let literal = String(suffix.dropFirst())
+            title = literal.isEmpty ? "重要节点" : literal
+        } else {
+            title = cleanedTitle(suffix)
+        }
         let start = includesTime ? date : calendar.startOfDay(for: date)
         return ParsedLedgerNode(
             title: title,
@@ -766,8 +655,8 @@ enum CaseLedgerCodec {
                     continue
                 }
 
-                let archiveNumber = optionalText(row.text(layout.columns["档案号"] ?? "E"))
-                let caseNumber = optionalText(row.text(layout.columns["案号"] ?? "O"))
+                let archiveNumber = row.text(layout.columns["档案号"] ?? "E").trimmedNonEmpty
+                let caseNumber = row.text(layout.columns["案号"] ?? "O").trimmedNonEmpty
                 let registrationDate = normalizedDateText(row.text(layout.columns["登记日期"] ?? "D"))
                 let closedDate = normalizedDateText(row.text(layout.columns["结案时间"] ?? "I"))
                 let isArchived = row.text(layout.columns["是否结案"] ?? "H")
@@ -804,9 +693,9 @@ enum CaseLedgerCodec {
                     isClosed: isArchived,
                     referenceDate: options.referenceDate
                 )
-                let causeOfAction = optionalText(row.text(layout.columns["案由"] ?? "M"))
-                let caseStage = optionalText(row.text(layout.columns["案件阶段"] ?? "J"))
-                let caseSummary = optionalText(row.text(layout.columns["事由"] ?? "N"))
+                let causeOfAction = row.text(layout.columns["案由"] ?? "M").trimmedNonEmpty
+                let caseStage = row.text(layout.columns["案件阶段"] ?? "J").trimmedNonEmpty
+                let caseSummary = row.text(layout.columns["事由"] ?? "N").trimmedNonEmpty
                 let caseName = synthesizeCaseName(
                     parties: parties,
                     causeOfAction: causeOfAction,
@@ -823,16 +712,16 @@ enum CaseLedgerCodec {
                     archiveNumber: archiveNumber,
                     caseName: caseName,
                     caseNumber: caseNumber,
-                    court: optionalText(row.text(layout.columns["法院"] ?? "L")),
-                    registrationUnit: optionalText(row.text(layout.columns["登记单位"] ?? "B")),
-                    projectContact: optionalText(row.text(layout.columns["项目联系人"] ?? "C")),
+                    court: row.text(layout.columns["法院"] ?? "L").trimmedNonEmpty,
+                    registrationUnit: row.text(layout.columns["登记单位"] ?? "B").trimmedNonEmpty,
+                    projectContact: row.text(layout.columns["项目联系人"] ?? "C").trimmedNonEmpty,
                     registrationDate: registrationDate,
                     closedDate: closedDate,
                     caseStage: caseStage,
                     causeOfAction: causeOfAction,
                     caseSummary: caseSummary,
-                    lawyerContact: optionalText(row.text(layout.columns["律师及电话"] ?? "P")),
-                    extraNote: optionalText(row.text("Q")),
+                    lawyerContact: row.text(layout.columns["律师及电话"] ?? "P").trimmedNonEmpty,
+                    extraNote: row.text("Q").trimmedNonEmpty,
                     isArchived: isArchived,
                     parties: parties,
                     nodes: nodes,
@@ -995,16 +884,11 @@ enum CaseLedgerCodec {
         return false
     }
 
-    private static func optionalText(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     private static func normalizedDateText(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let serial = Double(trimmed),
-           serial >= 25_569, serial <= 73_050,
+           serial >= 1, serial <= 73_415,
            let date = XlsxReader.dateFromExcelSerial(serial) {
             return XlsxReader.formatDateYMD(date)
         }
@@ -1054,22 +938,6 @@ enum CaseLedgerCodec {
             return nil
         }
 
-        mutating func record(
-            id: UUID,
-            archiveNumber: String?,
-            caseNumber: String?,
-            caseName: String,
-            registrationDate: String?
-        ) {
-            if let archiveNumber, !archiveNumber.isEmpty {
-                archives[archiveNumber] = id
-            }
-            if let caseNumber, !caseNumber.isEmpty {
-                caseNumbers[caseNumber] = id
-            }
-            namesAndDates[Self.nameDateKey(caseName, registrationDate)] = id
-        }
-
         static func nameDateKey(_ name: String, _ date: String?) -> String {
             "\(normalizedName(name))|\(date?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")"
         }
@@ -1101,7 +969,7 @@ enum CaseLedgerCodec {
             return "\(partyName)·\(cause)"
         }
 
-        if let summary = projectTitleFromSummary(caseSummary) {
+        if let summary = extractProjectSnippet(from: caseSummary) {
             return summary
         }
         if let archiveNumber, !archiveNumber.isEmpty {
@@ -1160,10 +1028,6 @@ enum CaseLedgerCodec {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
         return line
-    }
-
-    private static func projectTitleFromSummary(_ raw: String?) -> String? {
-        extractProjectSnippet(from: raw)
     }
 
     /// 从「事由」多行文本中提取项目名，兼容 WPS/Excel 的常见字段前缀。
@@ -1305,7 +1169,29 @@ enum CaseLedgerCodec {
 
     static func exportXLSX(data: AppData, projects: [Project]? = nil) -> Data {
         let sourceProjects = projects ?? data.projects
-        let personNames = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
+        let personNames = Dictionary(data.persons.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var importantNodesByProjectID: [UUID: [Node]] = [:]
+        importantNodesByProjectID.reserveCapacity(sourceProjects.count)
+        var minStart = Date.distantFuture
+        var maxStart = Date.distantPast
+        for node in data.nodes where node.scopeSummary != syntheticNodeMarker {
+            importantNodesByProjectID[node.projectID, default: []].append(node)
+            if node.start < minStart { minStart = node.start }
+            if node.start > maxStart { maxStart = node.start }
+        }
+        let calendar = Calendar.current
+        let dayIndex: CalendarDayIndex?
+        if minStart <= maxStart {
+            dayIndex = CalendarDayIndex(
+                calendar: calendar,
+                origin: calendar.startOfDay(for: minStart),
+                spanMin: minStart,
+                spanMax: maxStart
+            )
+        } else {
+            dayIndex = nil
+        }
+
         let primaryProjects = sourceProjects.filter {
             ($0.ledgerSheetName ?? primarySheetName) != bankruptcySheetName
         }
@@ -1320,8 +1206,10 @@ enum CaseLedgerCodec {
                 exportRow(
                     project: project,
                     index: index + 1,
-                    nodes: data.nodes,
-                    personNames: personNames
+                    projectNodes: importantNodesByProjectID[project.id] ?? [],
+                    personNames: personNames,
+                    calendar: calendar,
+                    dayIndex: dayIndex
                 )
             },
             columnWidths: columnWidths
@@ -1333,8 +1221,10 @@ enum CaseLedgerCodec {
                 exportRow(
                     project: project,
                     index: index + 1,
-                    nodes: data.nodes,
-                    personNames: personNames
+                    projectNodes: importantNodesByProjectID[project.id] ?? [],
+                    personNames: personNames,
+                    calendar: calendar,
+                    dayIndex: dayIndex
                 )
             },
             columnWidths: columnWidths
@@ -1345,8 +1235,10 @@ enum CaseLedgerCodec {
     private static func exportRow(
         project: Project,
         index: Int,
-        nodes: [Node],
-        personNames: [UUID: String]
+        projectNodes: [Node],
+        personNames: [UUID: String],
+        calendar: Calendar,
+        dayIndex: CalendarDayIndex?
     ) -> [XlsxCellValue] {
         let plaintiffs = partyNames(
             references: project.parties,
@@ -1366,13 +1258,13 @@ enum CaseLedgerCodec {
             }
         }
 
-        let importantNodes = nodes
-            .filter {
-                $0.projectID == project.id
-                    && $0.scopeSummary != syntheticNodeMarker
-            }
-            .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
-        let importantText = importantNodes.map(exportNodeLine).joined(separator: "\n")
+        let importantNodes = projectNodes.sorted {
+            if $0.start != $1.start { return $0.start < $1.start }
+            return $0.title < $1.title
+        }
+        let importantText = importantNodes
+            .map { exportNodeLine($0, calendar: calendar, dayIndex: dayIndex) }
+            .joined(separator: "\n")
 
         let registrationCell: XlsxCellValue
         if let raw = project.ledgerRegistrationDate,
@@ -1426,18 +1318,71 @@ enum CaseLedgerCodec {
         }
     }
 
-    private static func exportNodeLine(_ node: Node) -> String {
-        let calendar = Calendar.current
-        let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: node.start)
-        let year = components.year ?? 0
-        let month = components.month ?? 0
-        let day = components.day ?? 0
-        var text = "\(year)年\(month)月\(day)日"
-        if node.includesTime {
-            text += String(format: "%02d:%02d", components.hour ?? 0, components.minute ?? 0)
+    private static func hasLeadingTimeLikePrefix(_ title: String) -> Bool {
+        if title.hasPrefix("上午") || title.hasPrefix("下午")
+            || title.hasPrefix("中午") || title.hasPrefix("晚上") {
+            return true
         }
-        text += node.title
-        if node.status == .skipped, !node.title.contains("未开") {
+        let scalars = title.unicodeScalars
+        var idx = scalars.startIndex
+        var digits = 0
+        while idx < scalars.endIndex && digits < 2 {
+            let s = scalars[idx]
+            let isDigit = (s.value >= 0x30 && s.value <= 0x39)
+                || (s.value >= 0x0660 && s.properties.numericType == .decimal)
+            guard isDigit else { break }
+            digits += 1
+            idx = scalars.index(after: idx)
+        }
+        guard digits > 0 else { return false }
+        while idx < scalars.endIndex && scalars[idx].properties.isWhitespace {
+            idx = scalars.index(after: idx)
+        }
+        guard idx < scalars.endIndex else { return false }
+        let v = scalars[idx].value
+        return v == 0x3A || v == 0xFF1A || v == 0x65F6 || v == 0x70B9 // : ： 时 点
+    }
+
+    private static func exportNodeLine(
+        _ node: Node,
+        calendar: Calendar,
+        dayIndex: CalendarDayIndex?
+    ) -> String {
+        let dt: (year: Int, month: Int, day: Int, hour: Int, minute: Int)
+        if let dayIndex {
+            dt = dayIndex.localDateTime(for: node.start)
+        } else {
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: node.start)
+            dt = (
+                components.year ?? 0,
+                components.month ?? 0,
+                components.day ?? 0,
+                components.hour ?? 0,
+                components.minute ?? 0
+            )
+        }
+        var text = "\(dt.year)年\(dt.month)月\(dt.day)日"
+        if node.includesTime {
+            let hh = dt.hour < 10 ? "0\(dt.hour)" : "\(dt.hour)"
+            let mm = dt.minute < 10 ? "0\(dt.minute)" : "\(dt.minute)"
+            text += "\(hh):\(mm)"
+        }
+        let title = node.title
+        let needsDelimiter: Bool = {
+            guard let first = title.first else { return false }
+            if "，,：:、-—。.｜".contains(first) || first.isWhitespace {
+                return true
+            }
+            if node.includesTime {
+                return first == "分"
+            }
+            return hasLeadingTimeLikePrefix(title)
+        }()
+        if needsDelimiter {
+            text += "｜"
+        }
+        text += title
+        if node.status == .skipped, !title.contains("未开") {
             text += "（未开）"
         }
         return text

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 数据文件根结构。`schemaVersion` 用于跨版本边界迁移。
-struct AppData: Codable {
+struct AppData: Codable, Equatable {
     var schemaVersion: Int
     var projects: [Project]
     var nodes: [Node]
@@ -142,26 +142,209 @@ struct AppData: Codable {
         var nodes: [LegacyNodeV1]
     }
 
+    /// 从原始 UTF-8 字节的顶层 JSON 对象快速提取 `"schemaVersion"` 整数值；
+    /// 严格只在深度 1 匹配键名，绝不被节点备注里的同名文本误导；若未找到清晰整数则返回 nil 交由 `VersionProbe` 兜底。
+    private static func fastScanTopLevelSchemaVersion(in data: Data) -> Int? {
+        let targetKey: [UInt8] = [
+            0x73, 0x63, 0x68, 0x65, 0x6D, 0x61, // schema
+            0x56, 0x65, 0x72, 0x73, 0x69, 0x6F, 0x6E, // Version
+        ]
+        return data.withUnsafeBytes { rawBuffer -> Int? in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var i = 0
+
+            // 跳过可选 UTF-8 BOM
+            if count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+                i = 3
+            }
+
+            @inline(__always)
+            func skipWhitespace() {
+                while i < count {
+                    let b = bytes[i]
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                        i += 1
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            @inline(__always)
+            func skipString() -> Bool {
+                guard i < count, bytes[i] == 0x22 else { return false }
+                i += 1
+                while i < count {
+                    let b = bytes[i]
+                    if b == 0x5C { // backslash escape
+                        i += 2
+                        continue
+                    }
+                    if b == 0x22 { // closing quote
+                        i += 1
+                        return true
+                    }
+                    i += 1
+                }
+                return false
+            }
+
+            skipWhitespace()
+            guard i < count, bytes[i] == 0x7B else { return nil } // '{'
+            i += 1
+
+            while i < count {
+                skipWhitespace()
+                guard i < count else { return nil }
+                if bytes[i] == 0x7D { return nil } // '}'
+                guard bytes[i] == 0x22 else { return nil } // '"'
+
+                let keyStart = i + 1
+                i += 1
+                var hasEscape = false
+                while i < count {
+                    let b = bytes[i]
+                    if b == 0x5C {
+                        hasEscape = true
+                        i += 2
+                        continue
+                    }
+                    if b == 0x22 {
+                        break
+                    }
+                    i += 1
+                }
+                guard i < count, bytes[i] == 0x22 else { return nil }
+                let keyEnd = i
+                i += 1
+
+                var isSchemaVersionKey = false
+                if !hasEscape && (keyEnd - keyStart) == targetKey.count {
+                    isSchemaVersionKey = true
+                    for offset in 0..<targetKey.count {
+                        if bytes[keyStart + offset] != targetKey[offset] {
+                            isSchemaVersionKey = false
+                            break
+                        }
+                    }
+                }
+
+                skipWhitespace()
+                guard i < count, bytes[i] == 0x3A else { return nil } // ':'
+                i += 1
+                skipWhitespace()
+                guard i < count else { return nil }
+
+                if isSchemaVersionKey {
+                    var negative = false
+                    if bytes[i] == 0x2D { // '-'
+                        negative = true
+                        i += 1
+                    }
+                    var digitCount = 0
+                    var value = 0
+                    while i < count {
+                        let b = bytes[i]
+                        if b >= 0x30 && b <= 0x39 {
+                            let digit = Int(b - 0x30)
+                            let (mul, o1) = value.multipliedReportingOverflow(by: 10)
+                            let (add, o2) = mul.addingReportingOverflow(digit)
+                            if o1 || o2 { return nil }
+                            value = add
+                            digitCount += 1
+                            i += 1
+                        } else {
+                            break
+                        }
+                    }
+                    guard digitCount > 0 else { return nil }
+                    skipWhitespace()
+                    guard i < count, bytes[i] == 0x2C || bytes[i] == 0x7D else { return nil }
+                    return negative ? -value : value
+                }
+
+                // 跳过非 schemaVersion 的顶层值（字符串 / 嵌套容器 / 原始字面量）
+                let first = bytes[i]
+                if first == 0x22 {
+                    guard skipString() else { return nil }
+                } else if first == 0x7B || first == 0x5B { // '{' or '['
+                    var depth = 1
+                    i += 1
+                    while i < count && depth > 0 {
+                        let b = bytes[i]
+                        if b == 0x22 {
+                            guard skipString() else { return nil }
+                        } else if b == 0x7B || b == 0x5B {
+                            depth += 1
+                            i += 1
+                        } else if b == 0x7D || b == 0x5D {
+                            depth -= 1
+                            i += 1
+                        } else {
+                            i += 1
+                        }
+                    }
+                    guard depth == 0 else { return nil }
+                } else {
+                    while i < count {
+                        let b = bytes[i]
+                        if b == 0x2C || b == 0x7D || b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                            break
+                        }
+                        i += 1
+                    }
+                }
+
+                skipWhitespace()
+                guard i < count else { return nil }
+                if bytes[i] == 0x2C { // ','
+                    i += 1
+                } else if bytes[i] == 0x7D { // '}'
+                    return nil
+                } else {
+                    return nil
+                }
+            }
+            return nil
+        }
+    }
+
     /// 从磁盘字节解码，同时报告原始文件版本（无 schemaVersion 时为 0）。
     /// 新版本文件保持原 schemaVersion，不静默降级；旧版本走 v0/v1 → v2 迁移。
     static func decodeWithMeta(from data: Data) throws -> (data: AppData, sourceVersion: Int) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
-        let probe = try decoder.decode(VersionProbe.self, from: data)
-        let sourceVersion = probe.schemaVersion ?? 0
-        if let version = probe.schemaVersion, version >= 2 {
-            // v2 → v3 的当事人迁移在 AppData 解码内完成（persons 缺失时触发），此处直接解码并盖新版本号。
-            var decoded = try decoder.decode(AppData.self, from: data)
-            if version > currentSchemaVersion {
-                decoded.schemaVersion = version
-            } else if version < currentSchemaVersion {
-                decoded.schemaVersion = currentSchemaVersion
-            }
-            return (decoded, sourceVersion)
+        let scannedVersion = fastScanTopLevelSchemaVersion(in: data)
+        let sourceVersion: Int
+        if let scannedVersion {
+            sourceVersion = scannedVersion
+        } else {
+            let probe = try decoder.decode(VersionProbe.self, from: data)
+            sourceVersion = probe.schemaVersion ?? 0
         }
 
-        // v0（无 schemaVersion）与 v1（节点内嵌 dependencyIDs）统一迁移到 v2
+        if sourceVersion >= 2 {
+            // v2 → v3 的当事人迁移在 AppData 解码内完成（persons 缺失时触发），标准加载仅解析整份 JSON 一次。
+            var decoded = try decoder.decode(AppData.self, from: data)
+            let actualVersion = decoded.schemaVersion
+            if actualVersion >= 2 {
+                if actualVersion > currentSchemaVersion {
+                    decoded.schemaVersion = actualVersion
+                } else if actualVersion < currentSchemaVersion {
+                    decoded.schemaVersion = currentSchemaVersion
+                }
+                return (decoded.sanitized(), actualVersion)
+            }
+            // 极端异常（如手工构造重复顶层 schemaVersion 且后者 < 2）：回退旧版迁移
+            let legacy = try decoder.decode(LegacyAppDataV1.self, from: data)
+            var migrated = migrateFromV1(legacy)
+            migrated.schemaVersion = currentSchemaVersion
+            return (migrated, actualVersion)
+        }
+
+        // v0（无 schemaVersion）与 v1（节点内嵌 dependencyIDs）统一迁移到 v3
         let legacy = try decoder.decode(LegacyAppDataV1.self, from: data)
         var migrated = migrateFromV1(legacy)
         migrated.schemaVersion = currentSchemaVersion
@@ -171,6 +354,174 @@ struct AppData: Codable {
     /// 兼容入口：只返回解码/迁移后的数据。
     static func decode(from data: Data) throws -> AppData {
         try decodeWithMeta(from: data).data
+    }
+
+    /// 边界清洗：去重核心实体与当事人引用、修复非有限日期/倒挂区间/非法 parentID 与环、
+    /// 剔除自连/悬空/重复/混合成环的连线、裁剪悬空案件集成员与孤儿联动告警。
+    func sanitized() -> AppData {
+        var result = self
+
+        func dedupeByID<T: Identifiable>(_ items: [T]) -> [T] where T.ID: Hashable {
+            var seen: Set<T.ID> = []
+            seen.reserveCapacity(items.count)
+            return items.filter { seen.insert($0.id).inserted }
+        }
+
+        result.projects = dedupeByID(result.projects)
+        result.nodes = dedupeByID(result.nodes)
+        result.links = dedupeByID(result.links)
+        result.persons = dedupeByID(result.persons)
+        result.personRelations = dedupeByID(result.personRelations)
+        result.savedCaseGroups = dedupeByID(result.savedCaseGroups)
+        result.triggeredAlerts = dedupeByID(result.triggeredAlerts)
+
+        for index in result.projects.indices {
+            var seenPersonIDs: Set<UUID> = []
+            result.projects[index].parties = result.projects[index].parties.filter {
+                seenPersonIDs.insert($0.personId).inserted
+            }
+        }
+
+        let fallbackEpoch = Date(timeIntervalSinceReferenceDate: 0)
+        for index in result.nodes.indices {
+            let startFinite = result.nodes[index].start.timeIntervalSinceReferenceDate.isFinite
+            let endFinite = result.nodes[index].end.timeIntervalSinceReferenceDate.isFinite
+            if !startFinite && !endFinite {
+                result.nodes[index].start = fallbackEpoch
+                result.nodes[index].end = fallbackEpoch
+            } else if !startFinite {
+                result.nodes[index].start = result.nodes[index].end
+            } else if !endFinite {
+                result.nodes[index].end = result.nodes[index].start
+            }
+            if result.nodes[index].end < result.nodes[index].start {
+                result.nodes[index].end = result.nodes[index].start
+            }
+            if let progress = result.nodes[index].progress, !progress.isFinite {
+                result.nodes[index].progress = nil
+            }
+        }
+
+        let nodeProjectByID: [UUID: UUID] = Dictionary(
+            uniqueKeysWithValues: result.nodes.map { ($0.id, $0.projectID) }
+        )
+        let nodeIndexByID: [UUID: Int] = Dictionary(
+            uniqueKeysWithValues: result.nodes.enumerated().map { ($0.element.id, $0.offset) }
+        )
+
+        for index in result.nodes.indices {
+            guard let parentID = result.nodes[index].parentID else { continue }
+            let nodeID = result.nodes[index].id
+            guard parentID != nodeID,
+                  let parentProjectID = nodeProjectByID[parentID],
+                  parentProjectID == result.nodes[index].projectID else {
+                result.nodes[index].parentID = nil
+                continue
+            }
+        }
+
+        for index in result.nodes.indices {
+            guard result.nodes[index].parentID != nil else { continue }
+            var visited: Set<UUID> = [result.nodes[index].id]
+            var currentIndex = index
+            while let parentID = result.nodes[currentIndex].parentID {
+                if visited.contains(parentID) {
+                    result.nodes[currentIndex].parentID = nil
+                    break
+                }
+                visited.insert(parentID)
+                guard let nextIndex = nodeIndexByID[parentID] else {
+                    result.nodes[currentIndex].parentID = nil
+                    break
+                }
+                currentIndex = nextIndex
+            }
+        }
+
+        var combinedDAGAdj: [UUID: [UUID]] = [:]
+        combinedDAGAdj.reserveCapacity(result.nodes.count)
+        for node in result.nodes {
+            if let parentID = node.parentID {
+                combinedDAGAdj[parentID, default: []].append(node.id)
+            }
+        }
+
+        var reachVisited: Set<UUID> = []
+        var reachStack: [UUID] = []
+        func canReach(from start: UUID, to target: UUID) -> Bool {
+            guard let firstNeighbors = combinedDAGAdj[start], !firstNeighbors.isEmpty else {
+                return false
+            }
+            reachVisited.removeAll(keepingCapacity: true)
+            reachStack.removeAll(keepingCapacity: true)
+            reachVisited.insert(start)
+            reachStack.append(contentsOf: firstNeighbors)
+            while let current = reachStack.popLast() {
+                if current == target { return true }
+                guard reachVisited.insert(current).inserted else { continue }
+                if let neighbors = combinedDAGAdj[current] {
+                    reachStack.append(contentsOf: neighbors)
+                }
+            }
+            return false
+        }
+
+        struct LinkTriple: Hashable {
+            let source: UUID
+            let target: UUID
+            let kind: LinkKind
+        }
+        var seenTriples: Set<LinkTriple> = []
+        seenTriples.reserveCapacity(result.links.count)
+        var cleanLinks: [NodeLink] = []
+        cleanLinks.reserveCapacity(result.links.count)
+        for link in result.links {
+            guard link.sourceNodeID != link.targetNodeID,
+                  nodeProjectByID[link.sourceNodeID] != nil,
+                  nodeProjectByID[link.targetNodeID] != nil else { continue }
+            let triple = LinkTriple(
+                source: link.sourceNodeID,
+                target: link.targetNodeID,
+                kind: link.kind
+            )
+            guard seenTriples.insert(triple).inserted else { continue }
+            if link.kind.enforcesAcyclic {
+                if canReach(from: link.targetNodeID, to: link.sourceNodeID) {
+                    continue
+                }
+                combinedDAGAdj[link.sourceNodeID, default: []].append(link.targetNodeID)
+            }
+            cleanLinks.append(link)
+        }
+        result.links = cleanLinks
+
+        if !result.savedCaseGroups.isEmpty {
+            let projectIDSet = Set(result.projects.map(\.id))
+            for index in result.savedCaseGroups.indices {
+                var seenProjIDs: Set<UUID> = []
+                result.savedCaseGroups[index].projectIDs = result.savedCaseGroups[index].projectIDs.filter {
+                    projectIDSet.contains($0) && seenProjIDs.insert($0).inserted
+                }
+            }
+        }
+
+        if !result.triggeredAlerts.isEmpty {
+            let linkIDSet = Set(result.links.map(\.id))
+            var seenUnresolvedLinkIDs: Set<UUID> = []
+            result.triggeredAlerts = result.triggeredAlerts.filter { alert in
+                guard linkIDSet.contains(alert.linkID),
+                      nodeProjectByID[alert.sourceNodeID] != nil,
+                      nodeProjectByID[alert.targetNodeID] != nil else {
+                    return false
+                }
+                if !alert.isResolved {
+                    return seenUnresolvedLinkIDs.insert(alert.linkID).inserted
+                }
+                return true
+            }
+        }
+
+        return result
     }
 
     private static func migrateFromV1(_ legacy: LegacyAppDataV1) -> AppData {
@@ -214,13 +565,15 @@ struct AppData: Codable {
             }
         }
 
-        return AppData(
+        var migrated = AppData(
             schemaVersion: currentSchemaVersion,
             projects: legacy.projects,
             nodes: migratedNodes,
             links: migratedLinks,
             triggeredAlerts: []
         )
+        migrated.migrateLegacyParties()
+        return migrated.sanitized()
     }
 
     // MARK: - 法律案件演示种子数据（锚定 2026-12-06，固定 UUID 保证测试可复现）
@@ -465,6 +818,12 @@ struct AppData: Codable {
             return Calendar.current.date(from: c) ?? Date()
         }
 
+        func legalReminderRules(_ templateID: String) -> [ReminderRule] {
+            DomainVocabulary.legal.reminderTemplates
+                .first { $0.id == templateID }?
+                .makeRules() ?? []
+        }
+
         let projects: [Project] = [
             Project(
                 id: huashengProjectID,
@@ -541,7 +900,7 @@ struct AppData: Codable {
                     ChecklistItem(title: "编制工程款本金及逾期利息计算表", isDone: false),
                     ChecklistItem(title: "装订证据目录并在线/窗口提交法院", isDone: false),
                 ],
-                reminders: ReminderPreset.evidencePeriod.makeRules()
+                reminders: legalReminderRules("legal-evidence")
             ),
             Node(
                 id: SeedIDs.huashengHearing,
@@ -560,7 +919,7 @@ struct AppData: Codable {
                     ChecklistItem(title: "携带律师执业证、律所公函与授权委托书", isDone: false),
                     ChecklistItem(title: "准备工程造价鉴定申请预案", isDone: false),
                 ],
-                reminders: ReminderPreset.courtHearing.makeRules()
+                reminders: legalReminderRules("legal-hearing")
             ),
             Node(
                 id: SeedIDs.huashengJudgment,
@@ -599,7 +958,7 @@ struct AppData: Codable {
                 deadlineKind: .statutory,
                 parentID: SeedIDs.huashengJudgment,
                 scopeSummary: "如工程签证或违约金认定不利，在签收判决书次日起 15 日法定期间内向北京三中院递交上诉状。",
-                reminders: ReminderPreset.appeal15Days.makeRules()
+                reminders: legalReminderRules("legal-appeal")
             ),
             Node(
                 id: SeedIDs.huashengRenewal,
@@ -612,7 +971,7 @@ struct AppData: Codable {
                 includesTime: false,
                 deadlineKind: .statutory,
                 scopeSummary: "账户冻结满一年前30日提交续行查封申请，漏续将导致资产解封",
-                reminders: ReminderPreset.preservationRenewal.makeRules()
+                reminders: legalReminderRules("legal-preservation")
             ),
 
             // MARK: 案件二 · 鼎泰担保追偿权纠纷（3 节点）
@@ -703,7 +1062,7 @@ struct AppData: Codable {
                 includesTime: true,
                 deadlineKind: .statutory,
                 scopeSummary: "北京仲裁委员会第二仲裁庭开庭审理；注意与华盛案开庭时间冲突需协调延期或代庭。",
-                reminders: ReminderPreset.courtHearing.makeRules()
+                reminders: legalReminderRules("legal-hearing")
             ),
 
             // MARK: 案件四 · 华盛2024诉前财产保全案（历史归档，2 节点）
@@ -889,22 +1248,52 @@ extension AppData {
         let demoNodeIDs = Set(
             data.nodes.filter { demoProjectIDs.contains($0.projectID) }.map(\.id)
         )
-        let demoPersonIDs = Set(demoProjects.flatMap { $0.parties.map(\.personId) })
+        var demoPersonIDs = Set(demoProjects.flatMap { $0.parties.map(\.personId) })
+        demoPersonIDs.insert(AppData.wangJianguoPersonID)
 
         var cleaned = data
         cleaned.projects.removeAll { demoProjectIDs.contains($0.id) }
         cleaned.nodes.removeAll { demoNodeIDs.contains($0.id) }
+        for index in cleaned.nodes.indices {
+            if let parentID = cleaned.nodes[index].parentID, demoNodeIDs.contains(parentID) {
+                cleaned.nodes[index].parentID = nil
+            }
+        }
         cleaned.links.removeAll {
             demoNodeIDs.contains($0.sourceNodeID) || demoNodeIDs.contains($0.targetNodeID)
         }
+        let remainingLinkIDs = Set(cleaned.links.map(\.id))
         cleaned.triggeredAlerts.removeAll {
-            demoNodeIDs.contains($0.sourceNodeID) || demoNodeIDs.contains($0.targetNodeID)
+            demoNodeIDs.contains($0.sourceNodeID)
+                || demoNodeIDs.contains($0.targetNodeID)
+                || !remainingLinkIDs.contains($0.linkID)
+        }
+        for index in cleaned.savedCaseGroups.indices {
+            cleaned.savedCaseGroups[index].projectIDs.removeAll { demoProjectIDs.contains($0) }
         }
 
         let remainingPersonIDs = Set(
             cleaned.projects.flatMap { $0.parties.map(\.personId) }
         )
-        let orphanDemoPersonIDs = demoPersonIDs.subtracting(remainingPersonIDs)
+        let orphanDirectDemoPersonIDs = demoPersonIDs.subtracting(remainingPersonIDs)
+        var demoRelatedPersonIDs: Set<UUID> = []
+        var nonDemoRelatedPersonIDs: Set<UUID> = []
+        for relation in cleaned.personRelations {
+            let touchesDemo = orphanDirectDemoPersonIDs.contains(relation.fromId)
+                || orphanDirectDemoPersonIDs.contains(relation.toId)
+            if touchesDemo {
+                demoRelatedPersonIDs.insert(relation.fromId)
+                demoRelatedPersonIDs.insert(relation.toId)
+            } else {
+                nonDemoRelatedPersonIDs.insert(relation.fromId)
+                nonDemoRelatedPersonIDs.insert(relation.toId)
+            }
+        }
+        let orphanDemoPersonIDs = orphanDirectDemoPersonIDs.union(
+            demoRelatedPersonIDs
+                .subtracting(remainingPersonIDs)
+                .subtracting(nonDemoRelatedPersonIDs)
+        )
         cleaned.persons.removeAll { orphanDemoPersonIDs.contains($0.id) }
         cleaned.personRelations.removeAll {
             orphanDemoPersonIDs.contains($0.fromId) || orphanDemoPersonIDs.contains($0.toId)

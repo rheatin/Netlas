@@ -37,144 +37,283 @@ struct InterestConflict: Identifiable, Hashable, Sendable {
 
 /// 纯计算利害冲突引擎：只依赖项目当事人引用与人员关系，不落盘、不依赖 UI 状态。
 enum InterestConflictEngine {
+    private typealias PartyEntry = (project: Project, reference: PartyReference)
+    private typealias SideEndpoint = (
+        projectID: UUID, projectName: String, isArchived: Bool,
+        personName: String, ref: PartyReference
+    )
+
     /// 扫描全部在办/归档案件，检出直接与 1 跳关联方冲突。
     static func detect(in data: AppData, includeArchived: Bool = true) -> [InterestConflict] {
         let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let projects = includeArchived ? data.projects : data.projects.filter { !$0.isArchived }
+        let projects = (includeArchived ? data.projects : data.projects.filter { !$0.isArchived })
+            .sorted { uuidLessThan($0.id, $1.id) }
 
-        var ourEntries: [(project: Project, reference: PartyReference)] = []
-        var opposingEntries: [(project: Project, reference: PartyReference)] = []
+        var ourEntries: [PartyEntry] = []
+        var opposingByPerson: [UUID: [PartyEntry]] = [:]
         for project in projects {
-            for reference in project.parties {
+            for reference in project.parties.sorted(by: { uuidLessThan($0.personId, $1.personId) })
+            where personByID[reference.personId] != nil {
                 switch reference.side {
-                case .ours:
-                    ourEntries.append((project, reference))
-                case .opposing:
-                    opposingEntries.append((project, reference))
-                case .other, .none:
-                    continue
+                case .ours: ourEntries.append((project, reference))
+                case .opposing: opposingByPerson[reference.personId, default: []].append((project, reference))
+                case .other, .none: continue
                 }
             }
         }
 
-        var opposingByPerson: [UUID: [(project: Project, reference: PartyReference)]] = [:]
-        for entry in opposingEntries {
-            opposingByPerson[entry.reference.personId, default: []].append(entry)
-        }
-
         var relationsByPerson: [UUID: [PersonRelation]] = [:]
-        for relation in data.personRelations where relation.fromId != relation.toId {
+        for relation in data.personRelations.filter({ $0.fromId != $0.toId }).sorted(by: relationComesBefore) {
             relationsByPerson[relation.fromId, default: []].append(relation)
             relationsByPerson[relation.toId, default: []].append(relation)
         }
 
         var conflicts: [InterestConflict] = []
         var seenIDs: Set<String> = []
-
         for our in ourEntries {
-            for opposing in opposingByPerson[our.reference.personId] ?? []
-            where our.project.id != opposing.project.id {
-                let conflictID = "direct-\(our.reference.personId.uuidString)-"
-                    + "\(our.project.id.uuidString)-\(opposing.project.id.uuidString)"
-                guard seenIDs.insert(conflictID).inserted else { continue }
-                let personName = personByID[our.reference.personId]?.name ?? "未知人员"
-                let summary = "「\(personName)」在「\(our.project.name)」为我方，"
-                    + "但在「\(opposing.project.name)」为对方"
-                conflicts.append(InterestConflict(
-                    id: conflictID,
-                    kind: .direct,
-                    ourProjectID: our.project.id,
-                    ourPersonID: our.reference.personId,
-                    ourRole: our.reference.role,
-                    opposingProjectID: opposing.project.id,
-                    opposingPersonID: opposing.reference.personId,
-                    opposingRole: opposing.reference.role,
-                    relationType: nil,
-                    relationNote: nil,
-                    summary: summary,
-                    involvesArchivedProject: our.project.isArchived || opposing.project.isArchived
-                ))
+            guard let ourPerson = personByID[our.reference.personId] else { continue }
+            let ourSide: SideEndpoint = (our.project.id, our.project.name, our.project.isArchived, ourPerson.name, our.reference)
+            for opposing in opposingByPerson[our.reference.personId] ?? [] where our.project.id != opposing.project.id {
+                let oppSide: SideEndpoint = (opposing.project.id, opposing.project.name, opposing.project.isArchived, ourPerson.name, opposing.reference)
+                appendDirectConflict(our: ourSide, opposing: oppSide, seenIDs: &seenIDs, into: &conflicts)
             }
-
             for relation in relationsByPerson[our.reference.personId] ?? [] {
-                let otherPersonID = relation.fromId == our.reference.personId
-                    ? relation.toId
-                    : relation.fromId
-                guard otherPersonID != our.reference.personId,
-                      personByID[otherPersonID] != nil else { continue }
-                for opposing in opposingByPerson[otherPersonID] ?? []
-                where our.project.id != opposing.project.id {
-                    let conflictID = "related-\(our.reference.personId.uuidString)-"
-                        + "\(opposing.reference.personId.uuidString)-"
-                        + "\(our.project.id.uuidString)-\(opposing.project.id.uuidString)-"
-                        + relation.type.rawValue
-                    guard seenIDs.insert(conflictID).inserted else { continue }
-                    let ourName = personByID[our.reference.personId]?.name ?? "未知人员"
-                    let opposingName = personByID[otherPersonID]?.name ?? "未知人员"
-                    let summary = "我方「\(ourName)」与「\(opposing.project.name)」对方"
-                        + "「\(opposingName)」存在「\(relation.type.label)」关系"
-                    conflicts.append(InterestConflict(
-                        id: conflictID,
-                        kind: .relatedParty,
-                        ourProjectID: our.project.id,
-                        ourPersonID: our.reference.personId,
-                        ourRole: our.reference.role,
-                        opposingProjectID: opposing.project.id,
-                        opposingPersonID: otherPersonID,
-                        opposingRole: opposing.reference.role,
-                        relationType: relation.type,
-                        relationNote: relation.note,
-                        summary: summary,
-                        involvesArchivedProject: our.project.isArchived || opposing.project.isArchived
-                    ))
+                let otherID = relation.fromId == our.reference.personId ? relation.toId : relation.fromId
+                guard otherID != our.reference.personId, let opposingPerson = personByID[otherID] else { continue }
+                for opposing in opposingByPerson[otherID] ?? [] where our.project.id != opposing.project.id {
+                    // 若我们在对方案中本就代理 ourPerson 对抗 opposingPerson，则在其他案件继续代理 ourPerson 不构成与 opposingPerson 的关联冲突。
+                    if opposing.project.parties.contains(where: { $0.personId == our.reference.personId && $0.side == .ours }) {
+                        continue
+                    }
+                    let oppSide: SideEndpoint = (opposing.project.id, opposing.project.name, opposing.project.isArchived, opposingPerson.name, opposing.reference)
+                    appendRelatedConflict(our: ourSide, opposing: oppSide, relation: relation, seenIDs: &seenIDs, into: &conflicts)
                 }
             }
         }
-
-        return conflicts.sorted { lhs, rhs in
-            if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
-            if lhs.involvesArchivedProject != rhs.involvesArchivedProject {
-                return !lhs.involvesArchivedProject
-            }
-            return lhs.id < rhs.id
-        }
+        return conflicts.sorted(by: conflictComesBefore)
     }
 
-    /// 保存前实时预检：在数据副本中替换/追加草稿项目，只返回涉及该草稿项目的冲突。
+    /// 保存前实时预检：仅计算涉及草稿项目的冲突，不克隆 AppData 也不扫描无关项目对，
+    /// 与全库 `detect` 按 `draftProjectID` 过滤的结果严格逐项等价。
     static func detectForDraft(
         projectID: UUID?,
         draftParties: [PartyReference],
         draftName: String? = nil,
         in data: AppData
     ) -> [InterestConflict] {
-        var working = data
-        let draftProjectID: UUID
-        let resolvedName = draftName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = (resolvedName?.isEmpty == false) ? resolvedName! : "未保存草稿"
-
-        if let projectID,
-           let index = working.projects.firstIndex(where: { $0.id == projectID }) {
-            draftProjectID = projectID
-            if let resolvedName, !resolvedName.isEmpty {
-                working.projects[index].name = resolvedName
+        var rawDraftOurs: [PartyReference] = []
+        var rawDraftOpposing: [PartyReference] = []
+        var draftOurPersonIDs: Set<UUID> = []
+        var draftPersonIDs: Set<UUID> = []
+        for ref in draftParties {
+            switch ref.side {
+            case .ours:
+                rawDraftOurs.append(ref)
+                draftOurPersonIDs.insert(ref.personId)
+                draftPersonIDs.insert(ref.personId)
+            case .opposing:
+                rawDraftOpposing.append(ref)
+                draftPersonIDs.insert(ref.personId)
+            case .other, .none:
+                continue
             }
-            working.projects[index].parties = draftParties
-            working.projects[index].clientName = nil
-            working.projects[index].partyRole = nil
-            working.projects[index].partySide = nil
+        }
+        guard !draftPersonIDs.isEmpty else { return [] }
+
+        let resolvedName = draftName.trimmedNonEmpty
+        let draftProjectID: UUID
+        let draftProjectName: String
+        let draftProjectIsArchived: Bool
+        if let projectID, let existing = data.projects.first(where: { $0.id == projectID }) {
+            draftProjectID = projectID
+            draftProjectName = resolvedName ?? existing.name
+            draftProjectIsArchived = existing.isArchived
         } else {
             let fixedID = UUID(uuidString: "F0000000-0000-0000-0000-0000000000D1")!
-            draftProjectID = working.projects.contains(where: { $0.id == fixedID }) ? UUID() : fixedID
-            working.projects.append(Project(
-                id: draftProjectID,
-                name: displayName,
-                color: .blue,
-                parties: draftParties
-            ))
+            draftProjectID = data.projects.contains(where: { $0.id == fixedID }) ? UUID() : fixedID
+            draftProjectName = resolvedName ?? "未保存草稿"
+            draftProjectIsArchived = false
         }
 
-        return detect(in: working, includeArchived: true).filter {
-            $0.ourProjectID == draftProjectID || $0.opposingProjectID == draftProjectID
+        // 只收集与草稿当事人直接相连的人员关系，避免对全库关系排序建表
+        var relevantRelations = data.personRelations.filter {
+            $0.fromId != $0.toId && (draftPersonIDs.contains($0.fromId) || draftPersonIDs.contains($0.toId))
         }
+        if relevantRelations.count > 1 { relevantRelations.sort(by: relationComesBefore) }
+
+        var relationsByDraftPerson: [UUID: [PersonRelation]] = [:]
+        var neededPersonIDs = draftPersonIDs
+        for relation in relevantRelations {
+            if draftPersonIDs.contains(relation.fromId) {
+                relationsByDraftPerson[relation.fromId, default: []].append(relation)
+                neededPersonIDs.insert(relation.toId)
+            }
+            if draftPersonIDs.contains(relation.toId) {
+                relationsByDraftPerson[relation.toId, default: []].append(relation)
+                neededPersonIDs.insert(relation.fromId)
+            }
+        }
+
+        var personByID: [UUID: Person] = [:]
+        personByID.reserveCapacity(neededPersonIDs.count)
+        for person in data.persons where neededPersonIDs.contains(person.id) && personByID[person.id] == nil {
+            personByID[person.id] = person
+        }
+
+        let draftOurs = rawDraftOurs.filter { personByID[$0.personId] != nil }.sorted { uuidLessThan($0.personId, $1.personId) }
+        let draftOpposing = rawDraftOpposing.filter { personByID[$0.personId] != nil }.sorted { uuidLessThan($0.personId, $1.personId) }
+        guard !draftOurs.isEmpty || !draftOpposing.isEmpty else { return [] }
+
+        let wantOtherOpposingIDs = expandOneHopIDs(from: draftOurs, relationsByPerson: relationsByDraftPerson, personByID: personByID)
+        let wantOtherOurIDs = expandOneHopIDs(from: draftOpposing, relationsByPerson: relationsByDraftPerson, personByID: personByID)
+
+        var otherOpposingByPerson: [UUID: [PartyEntry]] = [:]
+        var otherOurByPerson: [UUID: [PartyEntry]] = [:]
+        for project in data.projects where project.id != draftProjectID {
+            for ref in project.parties {
+                if ref.side == .opposing, wantOtherOpposingIDs.contains(ref.personId) {
+                    otherOpposingByPerson[ref.personId, default: []].append((project, ref))
+                } else if ref.side == .ours, wantOtherOurIDs.contains(ref.personId) {
+                    otherOurByPerson[ref.personId, default: []].append((project, ref))
+                }
+            }
+        }
+        sortEntriesByProjectID(&otherOpposingByPerson)
+        sortEntriesByProjectID(&otherOurByPerson)
+
+        var conflicts: [InterestConflict] = []
+        var seenIDs: Set<String> = []
+
+        // 方向 A：草稿作为我方，既有案件作为对方
+        for ourRef in draftOurs {
+            guard let ourPerson = personByID[ourRef.personId] else { continue }
+            let ourSide: SideEndpoint = (draftProjectID, draftProjectName, draftProjectIsArchived, ourPerson.name, ourRef)
+            for opposing in otherOpposingByPerson[ourRef.personId] ?? [] {
+                let oppSide: SideEndpoint = (opposing.project.id, opposing.project.name, opposing.project.isArchived, ourPerson.name, opposing.reference)
+                appendDirectConflict(our: ourSide, opposing: oppSide, seenIDs: &seenIDs, into: &conflicts)
+            }
+            for relation in relationsByDraftPerson[ourRef.personId] ?? [] {
+                let otherID = relation.fromId == ourRef.personId ? relation.toId : relation.fromId
+                guard otherID != ourRef.personId, let opposingPerson = personByID[otherID] else { continue }
+                for opposing in otherOpposingByPerson[otherID] ?? [] {
+                    if opposing.project.parties.contains(where: { $0.personId == ourRef.personId && $0.side == .ours }) {
+                        continue
+                    }
+                    let oppSide: SideEndpoint = (opposing.project.id, opposing.project.name, opposing.project.isArchived, opposingPerson.name, opposing.reference)
+                    appendRelatedConflict(our: ourSide, opposing: oppSide, relation: relation, seenIDs: &seenIDs, into: &conflicts)
+                }
+            }
+        }
+
+        // 方向 B：既有案件作为我方，草稿作为对方
+        for oppRef in draftOpposing {
+            guard let oppPerson = personByID[oppRef.personId] else { continue }
+            let oppSide: SideEndpoint = (draftProjectID, draftProjectName, draftProjectIsArchived, oppPerson.name, oppRef)
+            for our in otherOurByPerson[oppRef.personId] ?? [] {
+                let ourSide: SideEndpoint = (our.project.id, our.project.name, our.project.isArchived, oppPerson.name, our.reference)
+                appendDirectConflict(our: ourSide, opposing: oppSide, seenIDs: &seenIDs, into: &conflicts)
+            }
+            for relation in relationsByDraftPerson[oppRef.personId] ?? [] {
+                let otherID = relation.fromId == oppRef.personId ? relation.toId : relation.fromId
+                guard otherID != oppRef.personId,
+                      !draftOurPersonIDs.contains(otherID),
+                      let ourPerson = personByID[otherID] else { continue }
+                for our in otherOurByPerson[otherID] ?? [] {
+                    let ourSide: SideEndpoint = (our.project.id, our.project.name, our.project.isArchived, ourPerson.name, our.reference)
+                    appendRelatedConflict(our: ourSide, opposing: oppSide, relation: relation, seenIDs: &seenIDs, into: &conflicts)
+                }
+            }
+        }
+        return conflicts.sorted(by: conflictComesBefore)
+    }
+
+    // MARK: - Shared helpers
+
+    @inline(__always)
+    private static func relationComesBefore(_ lhs: PersonRelation, _ rhs: PersonRelation) -> Bool {
+        if lhs.fromId != rhs.fromId { return uuidLessThan(lhs.fromId, rhs.fromId) }
+        if lhs.toId != rhs.toId { return uuidLessThan(lhs.toId, rhs.toId) }
+        if lhs.type.rawValue != rhs.type.rawValue { return lhs.type.rawValue < rhs.type.rawValue }
+        return uuidLessThan(lhs.id, rhs.id)
+    }
+
+    @inline(__always)
+    private static func conflictComesBefore(_ lhs: InterestConflict, _ rhs: InterestConflict) -> Bool {
+        if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+        if lhs.involvesArchivedProject != rhs.involvesArchivedProject { return !lhs.involvesArchivedProject }
+        return lhs.id < rhs.id
+    }
+
+    private static func expandOneHopIDs(
+        from refs: [PartyReference],
+        relationsByPerson: [UUID: [PersonRelation]],
+        personByID: [UUID: Person]
+    ) -> Set<UUID> {
+        var ids: Set<UUID> = []
+        for ref in refs {
+            ids.insert(ref.personId)
+            for relation in relationsByPerson[ref.personId] ?? [] {
+                let otherID = relation.fromId == ref.personId ? relation.toId : relation.fromId
+                if otherID != ref.personId, personByID[otherID] != nil { ids.insert(otherID) }
+            }
+        }
+        return ids
+    }
+
+    private static func sortEntriesByProjectID(_ map: inout [UUID: [PartyEntry]]) {
+        for key in map.keys where map[key]!.count > 1 {
+            map[key]!.sort { uuidLessThan($0.project.id, $1.project.id) }
+        }
+    }
+
+    @inline(__always)
+    private static func appendDirectConflict(
+        our: SideEndpoint,
+        opposing: SideEndpoint,
+        seenIDs: inout Set<String>,
+        into conflicts: inout [InterestConflict]
+    ) {
+        let conflictID = "direct-\(our.ref.personId.uuidString)-\(our.projectID.uuidString)-\(opposing.projectID.uuidString)"
+        guard seenIDs.insert(conflictID).inserted else { return }
+        conflicts.append(InterestConflict(
+            id: conflictID,
+            kind: .direct,
+            ourProjectID: our.projectID,
+            ourPersonID: our.ref.personId,
+            ourRole: our.ref.role,
+            opposingProjectID: opposing.projectID,
+            opposingPersonID: opposing.ref.personId,
+            opposingRole: opposing.ref.role,
+            relationType: nil,
+            relationNote: nil,
+            summary: "「\(our.personName)」在「\(our.projectName)」为我方，但在「\(opposing.projectName)」为对方",
+            involvesArchivedProject: our.isArchived || opposing.isArchived
+        ))
+    }
+
+    @inline(__always)
+    private static func appendRelatedConflict(
+        our: SideEndpoint,
+        opposing: SideEndpoint,
+        relation: PersonRelation,
+        seenIDs: inout Set<String>,
+        into conflicts: inout [InterestConflict]
+    ) {
+        let conflictID = "related-\(our.ref.personId.uuidString)-\(opposing.ref.personId.uuidString)-\(our.projectID.uuidString)-\(opposing.projectID.uuidString)-\(relation.type.rawValue)"
+        guard seenIDs.insert(conflictID).inserted else { return }
+        conflicts.append(InterestConflict(
+            id: conflictID,
+            kind: .relatedParty,
+            ourProjectID: our.projectID,
+            ourPersonID: our.ref.personId,
+            ourRole: our.ref.role,
+            opposingProjectID: opposing.projectID,
+            opposingPersonID: opposing.ref.personId,
+            opposingRole: opposing.ref.role,
+            relationType: relation.type,
+            relationNote: relation.note,
+            summary: "我方「\(our.personName)」与「\(opposing.projectName)」对方「\(opposing.personName)」存在「\(relation.type.label)」关系",
+            involvesArchivedProject: our.isArchived || opposing.isArchived
+        ))
     }
 }

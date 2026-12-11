@@ -103,78 +103,26 @@ enum XlsxWriter {
         rows: [[String]],
         columnWidths: [Double]
     ) -> Data {
-        let contentTypes = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>
-        """
-        let rootRels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>
-        """
-        let workbook = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="\(escapeXML(sheetName))" sheetId="1" r:id="rId1"/></sheets></workbook>
-        """
-        let workbookRels = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>
-        """
-        let styles = """
-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-        <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
-        """
-
-        var zip = ZipArchiveBuilder()
-        zip.add(name: "[Content_Types].xml", content: Data(contentTypes.utf8))
-        zip.add(name: "_rels/.rels", content: Data(rootRels.utf8))
-        zip.add(name: "xl/workbook.xml", content: Data(workbook.utf8))
-        zip.add(name: "xl/_rels/workbook.xml.rels", content: Data(workbookRels.utf8))
-        zip.add(name: "xl/styles.xml", content: Data(styles.utf8))
-        zip.add(name: "xl/worksheets/sheet1.xml", content: Data(
-            worksheetXML(headers: headers, rows: rows, columnWidths: columnWidths).utf8
-        ))
-        return zip.finish()
+        makeMultiSheetXLSX(sheets: [
+            XlsxSheetSpec(
+                name: sheetName,
+                headers: headers,
+                rows: rows.map { $0.map(XlsxCellValue.text) },
+                columnWidths: columnWidths
+            ),
+        ])
     }
 
-    private static func worksheetXML(headers: [String], rows: [[String]], columnWidths: [Double]) -> String {
-        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-        xml += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-        xml += "<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/><selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews>"
-        if !columnWidths.isEmpty {
-            xml += "<cols>"
-            for (index, width) in columnWidths.enumerated() {
-                xml += "<col min=\"\(index + 1)\" max=\"\(index + 1)\" width=\"\(width)\" customWidth=\"1\"/>"
-            }
-            xml += "</cols>"
-        }
-        xml += "<sheetData>"
-        xml += rowXML(rowIndex: 1, values: headers, isHeader: true)
-        for (offset, row) in rows.enumerated() {
-            xml += rowXML(rowIndex: offset + 2, values: row, isHeader: false)
-        }
-        xml += "</sheetData>"
-        xml += "<autoFilter ref=\"A1:\(columnLetters(headers.count))\(rows.count + 1)\"/>"
-        xml += "</worksheet>"
-        return xml
-    }
-
-    private static func rowXML(rowIndex: Int, values: [String], isHeader: Bool) -> String {
-        var xml = "<row r=\"\(rowIndex)\">"
-        for (colIndex, value) in values.enumerated() {
-            let ref = "\(columnLetters(colIndex + 1))\(rowIndex)"
-            let style = isHeader ? " s=\"1\"" : ""
-            if value.isEmpty {
-                xml += "<c r=\"\(ref)\"\(style)/>"
-            } else {
-                xml += "<c r=\"\(ref)\" t=\"inlineStr\"\(style)><is><t xml:space=\"preserve\">\(escapeXML(value))</t></is></c>"
-            }
-        }
-        xml += "</row>"
-        return xml
-    }
+    private static let singleColumnLetters: [String] = [
+        "", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    ]
 
     /// 1 → A，26 → Z，27 → AA。
     static func columnLetters(_ index: Int) -> String {
+        if index >= 1 && index <= 26 {
+            return singleColumnLetters[index]
+        }
         var n = index
         var letters = ""
         while n > 0 {
@@ -186,8 +134,28 @@ enum XlsxWriter {
     }
 
     static func escapeXML(_ text: String) -> String {
+        // 快速 UTF-8 扫描：不含任何需转义字符或非法控制字符（含 U+FFFE=EF BF BE / U+FFFF=EF BF BF）时零分配直返原文。
+        var copy = text
+        let needsEscape: Bool = copy.withUTF8 { bytes in
+            let count = bytes.count
+            var i = 0
+            while i < count {
+                let b = bytes[i]
+                if b == 0x26 || b == 0x3C || b == 0x3E || b == 0x22 || b == 0x27
+                    || (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) {
+                    return true
+                }
+                if b == 0xEF, i + 2 < count, bytes[i + 1] == 0xBF, bytes[i + 2] >= 0xBE {
+                    return true
+                }
+                i += 1
+            }
+            return false
+        }
+        if !needsEscape { return text }
+
         var result = ""
-        result.reserveCapacity(text.count)
+        result.reserveCapacity(text.utf8.count + 8)
         for scalar in text.unicodeScalars {
             switch scalar {
             case "&": result += "&amp;"
@@ -196,8 +164,10 @@ enum XlsxWriter {
             case "\"": result += "&quot;"
             case "'": result += "&apos;"
             default:
-                // XML 1.0 不允许的控制字符（\t \n \r 除外）直接剔除，避免整表损坏。
-                if scalar.value < 0x20, scalar.value != 0x09, scalar.value != 0x0A, scalar.value != 0x0D {
+                // XML 1.0 不允许的控制字符（\t \n \r 除外）及非字符 U+FFFE / U+FFFF 直接剔除，避免整表损坏。
+                if (scalar.value < 0x20 && scalar.value != 0x09 && scalar.value != 0x0A && scalar.value != 0x0D)
+                    || scalar.value == 0xFFFE
+                    || scalar.value == 0xFFFF {
                     continue
                 }
                 result.unicodeScalars.append(scalar)
@@ -215,7 +185,13 @@ struct ZipArchiveBuilder {
     private var body = Data()
 
     mutating func add(name: String, content: Data) {
+        guard entries.count < Int(UInt16.max) else { return }
         let nameData = Data(name.utf8)
+        guard nameData.count <= Int(UInt16.max),
+              content.count <= Int(UInt32.max),
+              body.count <= Int(UInt32.max) else {
+            return
+        }
         let crc = CRC32.checksum(content)
         let offset = body.count
         appendUInt32(0x0403_4B50, to: &body) // 本地文件头签名 PK\3\4
@@ -247,25 +223,26 @@ struct ZipArchiveBuilder {
             appendUInt16(0, to: &out)
             appendUInt16(0x21, to: &out)
             appendUInt32(entry.crc, to: &out)
-            appendUInt32(UInt32(entry.size), to: &out)
-            appendUInt32(UInt32(entry.size), to: &out)
-            appendUInt16(UInt16(nameData.count), to: &out)
+            appendUInt32(UInt32(clamping: entry.size), to: &out)
+            appendUInt32(UInt32(clamping: entry.size), to: &out)
+            appendUInt16(UInt16(clamping: nameData.count), to: &out)
             appendUInt16(0, to: &out) // 扩展长度
             appendUInt16(0, to: &out) // 注释长度
             appendUInt16(0, to: &out) // 起始磁盘号
             appendUInt16(0, to: &out) // 内部属性
             appendUInt32(0, to: &out) // 外部属性
-            appendUInt32(UInt32(entry.offset), to: &out)
+            appendUInt32(UInt32(clamping: entry.offset), to: &out)
             out.append(nameData)
         }
         let centralSize = out.count - centralStart
+        let entryCount = UInt16(clamping: entries.count)
         appendUInt32(0x0605_4B50, to: &out) // 结束记录签名 PK\5\6
         appendUInt16(0, to: &out)
         appendUInt16(0, to: &out)
-        appendUInt16(UInt16(entries.count), to: &out)
-        appendUInt16(UInt16(entries.count), to: &out)
-        appendUInt32(UInt32(centralSize), to: &out)
-        appendUInt32(UInt32(centralStart), to: &out)
+        appendUInt16(entryCount, to: &out)
+        appendUInt16(entryCount, to: &out)
+        appendUInt32(UInt32(clamping: centralSize), to: &out)
+        appendUInt32(UInt32(clamping: centralStart), to: &out)
         appendUInt16(0, to: &out)
         return out
     }
@@ -291,11 +268,15 @@ enum CRC32 {
     }
 
     static func checksum(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var crc: UInt32 = 0xFFFF_FFFF
+            let tbl = table
+            for i in 0..<bytes.count {
+                crc = tbl[Int((crc ^ UInt32(bytes[i])) & 0xFF)] ^ (crc >> 8)
+            }
+            return crc ^ 0xFFFF_FFFF
         }
-        return crc ^ 0xFFFF_FFFF
     }
 }
 
@@ -384,7 +365,9 @@ extension XlsxWriter {
     private static func multiSheetWorksheetXML(_ sheet: XlsxSheetSpec) -> String {
         let lastColumn = columnLetters(max(sheet.headers.count, 1))
         let lastRow = sheet.rows.count + 1
-        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        var xml = ""
+        xml.reserveCapacity(2048 + sheet.rows.count * 1200)
+        xml += "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
         xml += "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
         xml += "<dimension ref=\"A1:\(lastColumn)\(lastRow)\"/>"
         xml += "<sheetViews><sheetView workbookViewId=\"0\">"
@@ -401,7 +384,8 @@ extension XlsxWriter {
             xml += "</cols>"
         }
         xml += "<sheetData>"
-        xml += multiSheetRowXML(
+        appendMultiSheetRowXML(
+            to: &xml,
             rowIndex: 1,
             values: sheet.headers.map { .text($0) },
             isHeader: true,
@@ -409,7 +393,8 @@ extension XlsxWriter {
         )
         for (offset, row) in sheet.rows.enumerated() {
             let rowIndex = offset + 2
-            xml += multiSheetRowXML(
+            appendMultiSheetRowXML(
+                to: &xml,
                 rowIndex: rowIndex,
                 values: row,
                 isHeader: false,
@@ -424,13 +409,17 @@ extension XlsxWriter {
         return xml
     }
 
-    private static func multiSheetRowXML(
+    private static func appendMultiSheetRowXML(
+        to xml: inout String,
         rowIndex: Int,
         values: [XlsxCellValue],
         isHeader: Bool,
         isHidden: Bool
-    ) -> String {
-        var xml = "<row r=\"\(rowIndex)\""
+    ) {
+        let rowStr = String(rowIndex)
+        xml += "<row r=\""
+        xml += rowStr
+        xml += "\""
         if isHeader {
             xml += " ht=\"28\" customHeight=\"1\""
         }
@@ -438,23 +427,44 @@ extension XlsxWriter {
             xml += " hidden=\"1\""
         }
         xml += ">"
+        let textStyle = isHeader ? "1" : "0"
         for (index, value) in values.enumerated() {
-            let reference = "\(columnLetters(index + 1))\(rowIndex)"
+            let col = columnLetters(index + 1)
             switch value {
             case .text(let text):
-                let style = isHeader ? "1" : "0"
                 if text.isEmpty {
-                    xml += "<c r=\"\(reference)\" s=\"\(style)\"/>"
+                    xml += "<c r=\""
+                    xml += col
+                    xml += rowStr
+                    xml += "\" s=\""
+                    xml += textStyle
+                    xml += "\"/>"
                 } else {
-                    xml += "<c r=\"\(reference)\" s=\"\(style)\" t=\"inlineStr\"><is><t xml:space=\"preserve\">\(escapeXML(text))</t></is></c>"
+                    xml += "<c r=\""
+                    xml += col
+                    xml += rowStr
+                    xml += "\" s=\""
+                    xml += textStyle
+                    xml += "\" t=\"inlineStr\"><is><t xml:space=\"preserve\">"
+                    xml += escapeXML(text)
+                    xml += "</t></is></c>"
                 }
             case .integer(let number):
-                xml += "<c r=\"\(reference)\" s=\"3\"><v>\(number)</v></c>"
+                xml += "<c r=\""
+                xml += col
+                xml += rowStr
+                xml += "\" s=\"3\"><v>"
+                xml += String(number)
+                xml += "</v></c>"
             case .dateSerial(let serial):
-                xml += "<c r=\"\(reference)\" s=\"2\"><v>\(serial)</v></c>"
+                xml += "<c r=\""
+                xml += col
+                xml += rowStr
+                xml += "\" s=\"2\"><v>"
+                xml += String(serial)
+                xml += "</v></c>"
             }
         }
         xml += "</row>"
-        return xml
     }
 }

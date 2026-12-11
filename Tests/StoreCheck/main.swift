@@ -3622,6 +3622,322 @@ if FileManager.default.fileExists(atPath: s35RealPath),
     print("SKIP  35.2 真实台账文件不存在或无法读取")
 }
 
+// 36. v0.4.3 智能案名消歧、隐藏/结案过滤、示范清理与单位分组
+func s36LedgerWorkbook(
+    rows: [[XlsxCellValue]],
+    hiddenRowNumbers: Set<Int> = []
+) -> Data {
+    XlsxWriter.makeMultiSheetXLSX(sheets: [
+        XlsxSheetSpec(
+            name: CaseLedgerCodec.primarySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: rows,
+            columnWidths: CaseLedgerCodec.columnWidths,
+            hiddenRowNumbers: hiddenRowNumbers
+        ),
+        XlsxSheetSpec(
+            name: CaseLedgerCodec.bankruptcySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: [],
+            columnWidths: CaseLedgerCodec.columnWidths
+        ),
+    ])
+}
+
+let s36HiddenBookData = s36LedgerWorkbook(
+    rows: [
+        s33LedgerRow([
+            0: .integer(1),
+            1: .text("二分公司"),
+            4: .text("S36-VISIBLE"),
+            5: .text("苏州工业设备安装集团有限公司"),
+            6: .text("苏州速充新能源科技有限公司"),
+            7: .text("否"),
+            12: .text("建设工程施工合同纠纷"),
+            13: .text("项目：上海康桥镇超级充电站电力工程"),
+        ]),
+        s33LedgerRow([
+            0: .integer(2),
+            1: .text("二分公司"),
+            4: .text("S36-HIDDEN"),
+            5: .text("苏州工业设备安装集团有限公司"),
+            6: .text("合肥宣卓机电设备有限公司"),
+            7: .text("是"),
+            8: .text("2025/10/31撤诉"),
+            12: .text("建设工程施工合同纠纷"),
+        ]),
+    ],
+    hiddenRowNumbers: [3]
+)
+let s36HiddenBook = try! XlsxReader.read(data: s36HiddenBookData)
+let s36SheetRows = Dictionary(
+    uniqueKeysWithValues: s36HiddenBook.sheets[0].rows.map { ($0.rowNumber, $0) }
+)
+check("36.1a Excel hidden=\"1\" 行被解析为 isHidden",
+      s36SheetRows[2]?.isHidden == false
+      && s36SheetRows[3]?.isHidden == true)
+
+var s36FilterOptions = CaseLedgerImportOptions()
+s36FilterOptions.mode = .mergeByKey
+s36FilterOptions.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+s36FilterOptions.createInitialNodeWhenEmpty = false
+s36FilterOptions.referenceDate = anchorNow
+let s36FilterEmptyData = AppData.empty(template: .legal)
+let s36BasePlan = CaseLedgerCodec.planImport(
+    workbook: s36HiddenBook,
+    fileName: "s36-hidden.xlsx",
+    existingData: s36FilterEmptyData,
+    options: s36FilterOptions
+)
+var s36SkipHiddenOptions = s36FilterOptions
+s36SkipHiddenOptions.skipHiddenRows = true
+let s36SkipHiddenPlan = CaseLedgerCodec.planImport(
+    workbook: s36HiddenBook,
+    fileName: "s36-hidden.xlsx",
+    existingData: s36FilterEmptyData,
+    options: s36SkipHiddenOptions
+)
+var s36SkipClosedOptions = s36FilterOptions
+s36SkipClosedOptions.skipClosedCases = true
+let s36SkipClosedPlan = CaseLedgerCodec.planImport(
+    workbook: s36HiddenBook,
+    fileName: "s36-hidden.xlsx",
+    existingData: s36FilterEmptyData,
+    options: s36SkipClosedOptions
+)
+check("36.1b 隐藏行/结案行过滤与计数",
+      s36BasePlan.rows.count == 2
+      && s36BasePlan.totalHiddenRowsInWorkbook == 1
+      && s36BasePlan.totalClosedRowsInWorkbook == 1
+      && s36SkipHiddenPlan.rows.count == 1
+      && s36SkipHiddenPlan.skippedHiddenCount == 1
+      && s36SkipHiddenPlan.skippedClosedCount == 0
+      && s36SkipClosedPlan.rows.count == 1
+      && s36SkipClosedPlan.skippedClosedCount == 1
+      && s36SkipClosedPlan.skippedHiddenCount == 0)
+
+let s36ProjectBook = try! XlsxReader.read(data: s36LedgerWorkbook(rows: [
+    s33LedgerRow([
+        0: .integer(1),
+        1: .text("二分公司"),
+        4: .text("S36-P1"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        7: .text("否"),
+        11: .text("上海市浦东新区人民法院"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：上海康桥镇超级充电站电力工程"),
+    ]),
+    s33LedgerRow([
+        0: .integer(2),
+        1: .text("二分公司"),
+        4: .text("S36-P2"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        7: .text("否"),
+        11: .text("上海市闵行区人民法院"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：摩尔广场充电站电力工程"),
+    ]),
+]))
+let s36ProjectPlan = CaseLedgerCodec.planImport(
+    workbook: s36ProjectBook,
+    fileName: "s36-project.xlsx",
+    existingData: s36FilterEmptyData,
+    options: s36FilterOptions
+)
+let s36ProjectNames = Set(s36ProjectPlan.rows.map(\.caseName))
+check("36.2a 项目：片段生成项目优先案名并消除克隆",
+      s36ProjectNames.contains("苏州速充·上海康桥镇超级充电站")
+      && s36ProjectNames.contains("苏州速充·摩尔广场充电站")
+      && s36ProjectNames.count == 2)
+
+let s36NoProjectBook = try! XlsxReader.read(data: s36LedgerWorkbook(rows: [
+    s33LedgerRow([
+        0: .integer(1),
+        1: .text("二分公司"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("合肥宣卓机电设备有限公司"),
+        7: .text("否"),
+        12: .text("建设工程施工合同纠纷"),
+    ]),
+    s33LedgerRow([
+        0: .integer(2),
+        1: .text("二分公司"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("合肥宣卓机电设备有限公司"),
+        7: .text("否"),
+        12: .text("建设工程施工合同纠纷"),
+    ]),
+]))
+let s36NoProjectPlan = CaseLedgerCodec.planImport(
+    workbook: s36NoProjectBook,
+    fileName: "s36-no-project.xlsx",
+    existingData: s36FilterEmptyData,
+    options: s36FilterOptions
+)
+let s36NoProjectNames = Set(s36NoProjectPlan.rows.map(\.caseName))
+check("36.2b 无项目片段时同案名批次仍保证唯一",
+      s36NoProjectPlan.rows.count == 2
+      && s36NoProjectNames.count == 2
+      && s36NoProjectNames.allSatisfy { $0.hasPrefix("合肥宣卓·建工施工纠纷") })
+
+var s36CloneProjectA = Project(name: "苏州速充·建工施工纠纷", color: .blue)
+s36CloneProjectA.customFields = [Project.ledgerKeyArchiveNumber: "SC-1"]
+var s36CloneProjectB = Project(name: "苏州速充·建工施工纠纷", color: .purple)
+s36CloneProjectB.customFields = [Project.ledgerKeyArchiveNumber: "SC-2"]
+var s36CustomProject = Project(name: "我手动改的独特案名", color: .teal)
+s36CustomProject.customFields = [Project.ledgerKeyArchiveNumber: "SC-3"]
+let s36CloneStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s36-clone.json")),
+    useSeedOnly: true,
+    initialDataOverride: AppData(
+        projects: [s36CloneProjectA, s36CloneProjectB, s36CustomProject],
+        nodes: []
+    )
+)
+let s36CloneBook = try! XlsxReader.read(data: s36LedgerWorkbook(rows: [
+    s33LedgerRow([
+        0: .integer(1),
+        4: .text("SC-1"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：上海康桥镇超级充电站电力工程"),
+    ]),
+    s33LedgerRow([
+        0: .integer(2),
+        4: .text("SC-2"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：摩尔广场充电站电力工程"),
+    ]),
+    s33LedgerRow([
+        0: .integer(3),
+        4: .text("SC-3"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：无锡某充电站工程"),
+    ]),
+]))
+let s36ClonePlan = CaseLedgerCodec.planImport(
+    workbook: s36CloneBook,
+    fileName: "s36-clone.xlsx",
+    existingData: s36CloneStore.data,
+    options: s36FilterOptions
+)
+_ = s36CloneStore.applyCaseLedgerImport(s36ClonePlan)
+let s36UpgradedA = s36CloneStore.data.projects.first {
+    $0.ledgerArchiveNumber == "SC-1"
+}
+let s36UpgradedB = s36CloneStore.data.projects.first {
+    $0.ledgerArchiveNumber == "SC-2"
+}
+let s36CustomAfter = s36CloneStore.data.projects.first {
+    $0.ledgerArchiveNumber == "SC-3"
+}
+let s36CloneNames = s36CloneStore.data.projects.map(\.name)
+check("36.2c 重导入自动升级重复克隆名并保留自定义唯一名",
+      s36UpgradedA?.name.contains("上海康桥镇") == true
+      && s36UpgradedB?.name.contains("摩尔广场") == true
+      && s36CustomAfter?.name == "我手动改的独特案名"
+      && Set(s36CloneNames).count == s36CloneNames.count
+      && s36CloneStore.undoStack.count == 1)
+
+let s36DemoStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s36-demo.json")),
+    useSeedOnly: true,
+    initialDataOverride: AppData.seed()
+)
+var s36DemoOptions = s36FilterOptions
+s36DemoOptions.replaceDemoData = true
+let s36DemoBook = try! XlsxReader.read(data: s36LedgerWorkbook(rows: [
+    s33LedgerRow([
+        0: .integer(1),
+        1: .text("二分公司"),
+        4: .text("S36-DEMO"),
+        5: .text("苏州工业设备安装集团有限公司"),
+        6: .text("苏州速充新能源科技有限公司"),
+        7: .text("否"),
+        12: .text("建设工程施工合同纠纷"),
+        13: .text("项目：上海康桥镇超级充电站电力工程"),
+    ]),
+]))
+let s36DemoPlan = CaseLedgerCodec.planImport(
+    workbook: s36DemoBook,
+    fileName: "s36-demo.xlsx",
+    existingData: s36DemoStore.data,
+    options: s36DemoOptions
+)
+let s36DemoResult = s36DemoStore.applyCaseLedgerImport(s36DemoPlan)
+let s36DemoSeedNames = Set(AppData.seed().projects.map(\.name))
+check("36.3a 清除内置示范案并单帧撤销",
+      s36DemoResult.createdProjects == 1
+      && s36DemoStore.data.projects.count == 1
+      && s36DemoStore.data.projects.first?.ledgerArchiveNumber == "S36-DEMO"
+      && s36DemoStore.data.projects.allSatisfy { !s36DemoSeedNames.contains($0.name) }
+      && s36DemoStore.data.persons.allSatisfy { $0.name != "华盛建工集团" }
+      && s36DemoStore.undoStack.count == 1)
+s36DemoStore.undo()
+check("36.3b 单次 undo 同时恢复示范案并移除导入案",
+      s36DemoStore.data.projects.count == AppData.seed().projects.count
+      && s36DemoStore.data.projects.contains { $0.name == "华盛建设工程施工合同纠纷" }
+      && !s36DemoStore.data.projects.contains { $0.ledgerArchiveNumber == "S36-DEMO" }
+      && s36DemoStore.data.persons.contains { $0.name == "华盛建工集团" }
+      && s36DemoStore.undoStack.isEmpty
+      && s36DemoStore.canRedo)
+
+let s36RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+if FileManager.default.fileExists(atPath: s36RealPath),
+   let s36RealData = try? Data(contentsOf: URL(fileURLWithPath: s36RealPath)),
+   let s36RealWorkbook = try? XlsxReader.read(data: s36RealData) {
+    var s36RealOptions = CaseLedgerImportOptions()
+    s36RealOptions.mode = .mergeByKey
+    s36RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s36RealWorkbook) ?? ""
+    s36RealOptions.createInitialNodeWhenEmpty = false
+    s36RealOptions.referenceDate = anchorNow
+    let s36RealPlan = CaseLedgerCodec.planImport(
+        workbook: s36RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: AppData.empty(template: .legal),
+        options: s36RealOptions
+    )
+    let s36RealNames = Set(s36RealPlan.rows.map(\.caseName))
+    check("36.4a 真实 109 案：41 隐藏 / 42 结案 / 全部案名唯一",
+          s36RealPlan.rows.count == 109
+          && s36RealPlan.totalHiddenRowsInWorkbook == 41
+          && s36RealPlan.totalClosedRowsInWorkbook == 42
+          && s36RealNames.count == s36RealPlan.rows.count)
+
+    var s36RealHiddenOptions = s36RealOptions
+    s36RealHiddenOptions.skipHiddenRows = true
+    let s36RealHiddenPlan = CaseLedgerCodec.planImport(
+        workbook: s36RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: AppData.empty(template: .legal),
+        options: s36RealHiddenOptions
+    )
+    check("36.4b 真实台账跳过 41 隐藏行后为 68 案",
+          s36RealHiddenPlan.rows.count == 68
+          && s36RealHiddenPlan.skippedHiddenCount == 41)
+
+    var s36RealClosedOptions = s36RealOptions
+    s36RealClosedOptions.skipClosedCases = true
+    let s36RealClosedPlan = CaseLedgerCodec.planImport(
+        workbook: s36RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: AppData.empty(template: .legal),
+        options: s36RealClosedOptions
+    )
+    check("36.4c 真实台账跳过 42 结案行后为 67 案",
+          s36RealClosedPlan.rows.count == 67
+          && s36RealClosedPlan.skippedClosedCount == 42)
+} else {
+    print("SKIP  36.4 真实台账文件不存在或无法读取")
+}
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

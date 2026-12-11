@@ -4144,6 +4144,334 @@ if FileManager.default.fileExists(atPath: s37RealPath),
     print("SKIP  37.4 真实台账文件不存在或无法读取")
 }
 
+s37Store.caseFilter = SidebarCaseFilter()
+s37Store.focusedProjectID = nil
+s37Store.caseFilter.selectedProjectIDs = Set([s37ProjectAID, s37ProjectCID])
+check("37.5a 多选集合驱动右侧作用域，左侧候选列表保持完整",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectAID, s37ProjectCID])
+      && Set(s37Store.scopedNodes.map(\.projectID)) == Set([s37ProjectAID, s37ProjectCID])
+      && Set(s37Store.networkScope().projects.map(\.id)) == Set([s37ProjectAID, s37ProjectCID])
+      && s37Store.projectMatchesCaseFilter(
+          s37Store.data.projects.first { $0.id == s37ProjectBID }!,
+          applyingSelection: false
+      )
+      && s37Store.projectMatchesCaseFilter(
+          s37Store.data.projects.first { $0.id == s37ProjectDID }!,
+          applyingSelection: false
+      ))
+
+s37Store.caseFilter.stage = "执行"
+check("37.5b 多选与阶段筛选取交集",
+      Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectCID])
+      && s37Store.caseFilter.summaryText == "已选 2 案 · 执行")
+
+s37Store.caseFilter.selectedProjectIDs = Set([])
+s37Store.caseFilter.stage = nil
+s37Store.caseFilter.unit = "二分公司"
+s37Store.caseFilter.selectedProjectIDs = Set([
+    s37ProjectAID, s37ProjectBID, s37ProjectEID,
+])
+s37Store.clearCaseSelection()
+check("37.5c 取消多选保留关键词/单位/阶段筛选",
+      s37Store.caseFilter.selectedProjectIDs.isEmpty
+      && s37Store.caseFilter.unit == "二分公司"
+      && Set(s37Store.scopedProjects.map(\.id))
+          == Set([s37ProjectAID, s37ProjectBID, s37ProjectEID]))
+
+s37Store.caseFilter = SidebarCaseFilter()
+s37Store.focusedProjectID = s37ProjectAID
+s37Store.toggleCaseSelection(s37ProjectBID)
+check("37.5d 从单案聚焦开始多选时自动纳入首个案件",
+      s37Store.focusedProjectID == nil
+      && s37Store.caseFilter.selectedProjectIDs == Set([s37ProjectAID, s37ProjectBID])
+      && Set(s37Store.scopedProjects.map(\.id))
+          == Set([s37ProjectAID, s37ProjectBID]))
+s37Store.toggleCaseSelection(s37ProjectBID)
+check("37.5d2 再点一次移除第二个案件并保留首个案件",
+      s37Store.caseFilter.selectedProjectIDs == Set([s37ProjectAID])
+      && Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectAID]))
+s37Store.toggleCaseSelection(s37ProjectAID)
+check("37.5d3 取消最后一个多选恢复全部在办案件",
+      s37Store.caseFilter.selectedProjectIDs.isEmpty
+      && !s37Store.caseFilter.isActive
+      && s37Store.scopedProjects.count == s37Data.projects.count)
+
+s37Store.focusedProjectID = s37ProjectCID
+s37Store.seedFocusedCaseIntoSelection()
+check("37.5d4 点击多选按钮先纳入当前聚焦案件",
+      s37Store.focusedProjectID == nil
+      && s37Store.caseFilter.selectedProjectIDs == Set([s37ProjectCID])
+      && Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectCID]))
+s37Store.clearCaseSelection()
+
+s37Store.caseFilter.selectedProjectIDs = Set([s37ProjectAID, s37ProjectBID])
+s37Store.focusSingleCase(s37ProjectCID)
+check("37.6a 普通单击单案会清空其他多选并只聚焦该案",
+      s37Store.focusedProjectID == s37ProjectCID
+      && s37Store.caseFilter.selectedProjectIDs.isEmpty
+      && s37Store.scopedProjects.map(\.id) == [s37ProjectCID])
+
+s37Store.caseFilter.unit = "二分公司"
+s37Store.caseFilter.selectedProjectIDs = Set([s37ProjectAID, s37ProjectBID])
+s37Store.focusedProjectID = s37ProjectCID
+s37Store.clearCaseFocus()
+check("37.6b 离开案件作用域清空单案与多选，但保留单位筛选",
+      s37Store.focusedProjectID == nil
+      && s37Store.caseFilter.selectedProjectIDs.isEmpty
+      && s37Store.caseFilter.unit == "二分公司"
+      && Set(s37Store.scopedProjects.map(\.id))
+          == Set([s37ProjectAID, s37ProjectBID, s37ProjectEID]))
+
+s37Store.caseFilter = SidebarCaseFilter(
+    selectedProjectIDs: Set([s37ProjectAID, s37ProjectCID])
+)
+let s37SavedGroup = s37Store.saveCaseSelectionGroup(name: "  重点两案  ")
+check("37.7a 多选批次可命名保存为案件集",
+      s37SavedGroup?.name == "重点两案"
+      && s37SavedGroup?.projectIDs == [s37ProjectAID, s37ProjectCID]
+      && s37Store.data.savedCaseGroups.count == 1
+      && s37Store.data.schemaVersion == 3)
+
+if let s37SavedGroup {
+    let s37Encoded = try! JSONEncoder().encode(s37Store.data)
+    let s37Decoded = try! JSONDecoder().decode(AppData.self, from: s37Encoded)
+    check("37.7b 案件集随 AppData 持久化往返",
+          s37Decoded.savedCaseGroups.count == 1
+          && s37Decoded.savedCaseGroups[0].id == s37SavedGroup.id
+          && s37Decoded.savedCaseGroups[0].name == "重点两案"
+          && s37Decoded.savedCaseGroups[0].projectIDs
+              == [s37ProjectAID, s37ProjectCID])
+
+    s37Store.resetCaseFilter()
+    s37Store.focusedProjectID = s37ProjectDID
+    s37Store.applyCaseGroup(s37SavedGroup.id)
+    check("37.7c 应用案件集进入文件夹式导航，不留下筛选或多选状态",
+          s37Store.focusedProjectID == nil
+          && s37Store.focusedCaseGroupID == s37SavedGroup.id
+          && s37Store.caseFilter.selectedProjectIDs.isEmpty
+          && !s37Store.caseFilter.isActive
+          && Set(s37Store.scopedProjects.map(\.id))
+              == Set([s37ProjectAID, s37ProjectCID])
+          && Set(s37Store.networkScope().projects.map(\.id))
+              == Set([s37ProjectAID, s37ProjectCID])
+          && s37Store.activeScopeSummary == "案件集：重点两案")
+
+    s37Store.toggleCaseSelection(s37ProjectBID)
+    check("37.7d 案件集内开始多选会退出文件夹导航",
+          s37Store.focusedCaseGroupID == nil
+          && s37Store.caseFilter.selectedProjectIDs == Set([s37ProjectBID])
+          && Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectBID]))
+
+    s37Store.resetCaseFilter()
+    s37Store.applyCaseGroup(s37SavedGroup.id)
+    s37Store.deleteCaseGroup(s37SavedGroup.id)
+    check("37.7d2 删除当前案件集同时退出文件夹导航",
+          s37Store.data.savedCaseGroups.isEmpty
+          && s37Store.focusedCaseGroupID == nil
+          && s37Store.caseFilter.selectedProjectIDs.isEmpty
+          && !s37Store.caseFilter.isActive
+          && s37Store.scopedProjects.count == s37Data.projects.count)
+}
+
+s37Store.caseFilter.selectedProjectIDs = Set([s37ProjectAID])
+let s37EmptyNameGroup = s37Store.saveCaseSelectionGroup(name: "   ")
+check("37.7e 空名称不创建案件集",
+      s37EmptyNameGroup == nil
+      && s37Store.data.savedCaseGroups.isEmpty)
+s37Store.clearCaseSelection()
+
+s37Store.caseFilter.selectedProjectIDs = Set([s37ProjectAID, s37ProjectCID])
+if let s37ArchiveGroup = s37Store.saveCaseSelectionGroup(name: "归档联动组") {
+    s37Store.resetCaseFilter()
+    s37Store.applyCaseGroup(s37ArchiveGroup.id)
+    s37Store.toggleArchiveProject(s37ProjectAID)
+    check("37.7f 组内案件归档后从案件集作用域移除",
+          Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectCID])
+          && s37Store.focusedCaseGroupID == s37ArchiveGroup.id)
+    s37Store.toggleArchiveProject(s37ProjectAID)
+
+    s37Store.applyCaseGroup(s37ArchiveGroup.id)
+    s37Store.focusSingleCase(s37ProjectAID)
+    check("37.7g 案件集内点开单个案件仍保留案件集上下文",
+          s37Store.focusedCaseGroupID == s37ArchiveGroup.id
+          && s37Store.focusedProjectID == s37ProjectAID
+          && s37Store.scopedProjects.map(\.id) == [s37ProjectAID])
+
+    s37Store.toggleCaseSelection(s37ProjectCID)
+    check("37.7h 案件集内开始多选仍留在组内并包含首个案件",
+          s37Store.focusedCaseGroupID == s37ArchiveGroup.id
+          && s37Store.focusedProjectID == nil
+          && s37Store.caseFilter.selectedProjectIDs == Set([s37ProjectAID, s37ProjectCID])
+          && Set(s37Store.scopedProjects.map(\.id))
+              == Set([s37ProjectAID, s37ProjectCID]))
+
+    s37Store.clearCaseSelection()
+    check("37.7i 取消组内多选回到案件集总览而不是全部案件",
+          s37Store.focusedCaseGroupID == s37ArchiveGroup.id
+          && s37Store.caseFilter.selectedProjectIDs.isEmpty
+          && Set(s37Store.scopedProjects.map(\.id))
+              == Set([s37ProjectAID, s37ProjectCID]))
+
+    s37Store.focusSingleCase(s37ProjectBID)
+    check("37.7j 案件集外案件会退出案件集",
+          s37Store.focusedCaseGroupID == nil
+          && s37Store.focusedProjectID == s37ProjectBID)
+}
+
+func s37TimelineNode(_ title: String, start: Date, end: Date) -> Node {
+    Node(
+        title: title,
+        projectID: s37ProjectAID,
+        kind: .task,
+        status: .notStarted,
+        start: start,
+        end: end
+    )
+}
+
+let s37OldDate = makeDate(2024, 3, 1, calendar: calendar)
+let s37RecentNodes = (0..<20).map { offset in
+    let day = calendar.date(byAdding: .day, value: offset - 10, to: anchorNow)!
+    return s37TimelineNode("近期\(offset)", start: day, end: day)
+}
+let s37MixedAnchor = TimelineViewportMath.initialAnchorDate(
+    nodes: [s37TimelineNode("旧案", start: s37OldDate, end: s37OldDate)] + s37RecentNodes,
+    now: anchorNow,
+    calendar: calendar
+)
+check("37.8a 长跨度数据优先锚定今天而不是最早节点",
+      calendar.isDate(s37MixedAnchor, inSameDayAs: anchorNow))
+
+let s37DenseOldDate = makeDate(2022, 5, 10, calendar: calendar)
+let s37DenseOldNodes = (0..<12).map { offset in
+    let day = calendar.date(byAdding: .day, value: offset, to: s37DenseOldDate)!
+    return s37TimelineNode("密集\(offset)", start: day, end: day)
+}
+let s37LoneOldNode = s37TimelineNode(
+    "孤立旧节点",
+    start: makeDate(2019, 1, 5, calendar: calendar),
+    end: makeDate(2019, 1, 5, calendar: calendar)
+)
+let s37DenseAnchor = TimelineViewportMath.initialAnchorDate(
+    nodes: s37DenseOldNodes + [s37LoneOldNode],
+    now: anchorNow,
+    calendar: calendar
+)
+check("37.8b 全部为历史数据时锚定最密集一组而非孤立最早节点",
+      calendar.component(.year, from: s37DenseAnchor) == 2022
+      && calendar.component(.month, from: s37DenseAnchor) == 5)
+
+let s37FarFutureNode = s37TimelineNode(
+    "远期孤立节点",
+    start: makeDate(2027, 12, 20, calendar: calendar),
+    end: makeDate(2027, 12, 20, calendar: calendar)
+)
+let s37NoNearbyAnchor = TimelineViewportMath.initialAnchorDate(
+    nodes: s37DenseOldNodes + [s37FarFutureNode],
+    now: anchorNow,
+    calendar: calendar
+)
+check("37.8b2 时间优先：即使远期稀疏也更靠近当前时间",
+      calendar.component(.year, from: s37NoNearbyAnchor) == 2027)
+
+let s37SparseRecent = s37TimelineNode(
+    "近期稀疏节点",
+    start: makeDate(2026, 10, 1, calendar: calendar),
+    end: makeDate(2026, 10, 1, calendar: calendar)
+)
+let s37SparseRecentAnchor = TimelineViewportMath.initialAnchorDate(
+    nodes: s37DenseOldNodes + [s37SparseRecent],
+    now: anchorNow,
+    calendar: calendar
+)
+check("37.8b3 稀疏但更近的节点优先于远处密集簇",
+      calendar.component(.year, from: s37SparseRecentAnchor) == 2026
+      && calendar.component(.month, from: s37SparseRecentAnchor) == 10)
+
+let s37LongBar = s37TimelineNode(
+    "跨年长案",
+    start: makeDate(2020, 1, 1, calendar: calendar),
+    end: makeDate(2027, 12, 31, calendar: calendar)
+)
+check("37.8c 今天落在长条跨度内时锚定今天",
+      calendar.isDate(
+          TimelineViewportMath.initialAnchorDate(
+              nodes: [s37LongBar],
+              now: anchorNow,
+              calendar: calendar
+          ),
+          inSameDayAs: anchorNow
+      ))
+check("37.8d 空节点集锚定今天",
+      calendar.isDate(
+          TimelineViewportMath.initialAnchorDate(
+              nodes: [],
+              now: anchorNow,
+              calendar: calendar
+          ),
+          inSameDayAs: anchorNow
+      ))
+
+let s37MarkerEarlier = TimelineViewportMarker(
+    minX: 0,
+    maxX: 40,
+    startDate: makeDate(2023, 1, 1, calendar: calendar),
+    endDate: makeDate(2023, 1, 2, calendar: calendar)
+)
+let s37MarkerSpanning = TimelineViewportMarker(
+    minX: 150,
+    maxX: 450,
+    startDate: makeDate(2024, 1, 1, calendar: calendar),
+    endDate: makeDate(2026, 1, 1, calendar: calendar)
+)
+let s37MarkerLater = TimelineViewportMarker(
+    minX: 700,
+    maxX: 760,
+    startDate: makeDate(2028, 6, 1, calendar: calendar),
+    endDate: makeDate(2028, 8, 1, calendar: calendar)
+)
+let s37Offscreen = TimelineViewportMath.offscreenSummary(
+    markers: [s37MarkerEarlier, s37MarkerSpanning, s37MarkerLater],
+    visibleMinX: 200,
+    visibleMaxX: 600
+)
+check("37.8e 视口外提示只统计真正被隐藏的更早/更晚节点",
+      s37Offscreen.earlierCount == 1
+      && s37Offscreen.laterCount == 1
+      && s37Offscreen.earlierDate == s37MarkerEarlier.startDate
+      && s37Offscreen.laterDate == s37MarkerLater.endDate)
+
+let s37EdgeOffscreen = TimelineViewportMath.offscreenSummary(
+    markers: [s37MarkerSpanning],
+    visibleMinX: 100,
+    visibleMaxX: 500
+)
+check("37.8f 跨视口节点的边缘容差不会触发抖动提示",
+      s37EdgeOffscreen.isEmpty)
+
+let s37HoverOrigin = makeDate(2025, 3, 3, calendar: calendar)
+let s37HoverDate = TimelineViewportMath.date(
+    atContentX: 300 + 22 * 4 + 10,
+    origin: s37HoverOrigin,
+    pxPerDay: 22,
+    leadingInset: 300,
+    calendar: calendar
+)
+check("37.8g 时间轴空白悬浮坐标换算到完整日期（含年份）",
+      s37HoverDate.map {
+          calendar.component(.year, from: $0) == 2025
+              && calendar.component(.month, from: $0) == 3
+              && calendar.component(.day, from: $0) == 7
+      } ?? false)
+check("37.8h 行头列区域不产生悬浮日期",
+      TimelineViewportMath.date(
+          atContentX: 299,
+          origin: s37HoverOrigin,
+          pxPerDay: 22,
+          leadingInset: 300,
+          calendar: calendar
+      ) == nil)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

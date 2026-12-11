@@ -12,6 +12,9 @@ struct CaseLedgerImportSheet: View {
     @State private var ourEntityKeyword = ""
     @State private var importMode: CaseLedgerImportMode = .mergeByKey
     @State private var createInitialNodeWhenEmpty = true
+    @State private var skipClosedCases = false
+    @State private var skipHiddenRows = false
+    @State private var replaceDemoData = false
     @State private var plan: CaseLedgerImportPlan?
     @State private var previewReferenceDate = Date()
     @State private var didInitialize = false
@@ -28,7 +31,7 @@ struct CaseLedgerImportSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         kpiStrip(plan)
-                        optionsBar
+                        optionsBar(plan)
                         if !plan.warnings.isEmpty {
                             warningsBanner(plan.warnings)
                         }
@@ -55,6 +58,9 @@ struct CaseLedgerImportSheet: View {
         .onChange(of: ourEntityKeyword) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: importMode) { _, _ in recomputePlanAfterInitialization() }
         .onChange(of: createInitialNodeWhenEmpty) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: skipClosedCases) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: skipHiddenRows) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: replaceDemoData) { _, _ in recomputePlanAfterInitialization() }
     }
 
     private var header: some View {
@@ -110,7 +116,7 @@ struct CaseLedgerImportSheet: View {
         }
     }
 
-    private var optionsBar: some View {
+    private func optionsBar(_ plan: CaseLedgerImportPlan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("我方主体")
@@ -137,6 +143,33 @@ struct CaseLedgerImportSheet: View {
 
                 Toggle("无重要节点时生成初始阶段节点", isOn: $createInitialNodeWhenEmpty)
                     .toggleStyle(.checkbox)
+            }
+
+            if plan.totalClosedRowsInWorkbook > 0
+                || plan.totalHiddenRowsInWorkbook > 0
+                || store.hasBuiltInDemoProjects {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    if plan.totalClosedRowsInWorkbook > 0 {
+                        Toggle(
+                            "跳过已结案（\(plan.totalClosedRowsInWorkbook) 件）",
+                            isOn: $skipClosedCases
+                        )
+                        .toggleStyle(.checkbox)
+                    }
+                    if plan.totalHiddenRowsInWorkbook > 0 {
+                        Toggle(
+                            "仅导入 Excel 可见行（跳过 \(plan.totalHiddenRowsInWorkbook) 隐藏行）",
+                            isOn: $skipHiddenRows
+                        )
+                        .toggleStyle(.checkbox)
+                    }
+                    if store.hasBuiltInDemoProjects {
+                        Toggle("导入前清除内置示范案", isOn: $replaceDemoData)
+                            .toggleStyle(.checkbox)
+                    }
+                }
+                .font(.system(size: 11))
             }
         }
         .padding(12)
@@ -320,6 +353,8 @@ struct CaseLedgerImportSheet: View {
             workbook = parsed
             let detected = CaseLedgerCodec.detectDefaultOurEntity(in: parsed) ?? ""
             ourEntityKeyword = detected
+            replaceDemoData = store.hasBuiltInDemoProjects
+                && !store.data.projects.contains(where: \.hasLedgerMetadata)
             recomputePlan()
         } catch {
             if let localized = error as? LocalizedError,
@@ -346,6 +381,9 @@ struct CaseLedgerImportSheet: View {
         options.mode = importMode
         options.ourEntityKeyword = ourEntityKeyword
         options.createInitialNodeWhenEmpty = createInitialNodeWhenEmpty
+        options.skipClosedCases = skipClosedCases
+        options.skipHiddenRows = skipHiddenRows
+        options.replaceDemoData = replaceDemoData
         options.referenceDate = previewReferenceDate
         plan = CaseLedgerCodec.planImport(
             workbook: workbook,

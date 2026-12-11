@@ -12,6 +12,12 @@ struct SidebarView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var showNewProjectSheet = false
     @State private var pendingDeleteProject: Project?
+    @State private var selectedUnitFilter: String? = nil
+    @State private var groupByUnit = true
+    @State private var expandedUnits: Set<String> = []
+    @State private var collapsedUnits: Set<String> = []
+
+    private static let unassignedUnitKey = "其他 / 未填单位"
 
     private var trimmedQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,8 +29,19 @@ struct SidebarView: View {
         let archivedCases = store.data.projects.filter(\.isArchived)
         let statsByProject = projectNodeStatsByID(now: now)
 
+        let availableUnits = unitItems(from: activeCases)
+        let unassignedActiveCount = activeCases.filter {
+            projectUnitKey($0) == Self.unassignedUnitKey
+        }.count
         let visibleActiveCases = filteredProjects(from: activeCases)
+            .filter(projectMatchesSelectedUnit)
         let visibleArchivedCases = filteredProjects(from: archivedCases)
+            .filter(projectMatchesSelectedUnit)
+        let visibleUnitGroups = unitGroups(from: visibleActiveCases)
+        let shouldGroupActive = groupByUnit
+            && selectedUnitFilter == nil
+            && availableUnits.count >= 2
+            && activeCases.count >= 12
         let urgentCount = store.urgentBadgeCount(now: now)
         let hasOverdue = !store.overdueNodes(now: now).isEmpty
 
@@ -96,45 +113,37 @@ struct SidebarView: View {
                         .padding(.vertical, 6)
                         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
                         .listRowSeparator(.hidden)
+                } else if shouldGroupActive {
+                    ForEach(visibleUnitGroups) { group in
+                        DisclosureGroup(
+                            isExpanded: unitExpansionBinding(
+                                for: group.unit,
+                                defaultExpanded: visibleActiveCases.count <= 24
+                            )
+                        ) {
+                            ForEach(group.projects) { project in
+                                activeCaseRow(for: project, statsByProject: statsByProject)
+                            }
+                        } label: {
+                            Text("\(group.unit) (\(group.projects.count))")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                        .listRowSeparator(.hidden)
+                    }
                 } else {
                     ForEach(visibleActiveCases) { project in
-                        let stats = statsByProject[project.id] ?? SidebarProjectStats()
-                        SidebarActiveCaseRow(
-                            project: project,
-                            partyText: nonEmpty(project.caseNumber) ?? nonEmpty(project.court),
-                            nodeCount: stats.total,
-                            doneCount: stats.done,
-                            overdueCount: stats.overdue,
-                            isSelected: store.focusedProjectID == project.id,
-                            projectNoun: store.vocabulary.projectNoun,
-                            onSelect: {
-                                store.focusedProjectID = project.id
-                                if currentView == .inbox || currentView == .persons {
-                                    currentView = lastNonInboxView
-                                }
-                            },
-                            onCreateNode: {
-                                _ = store.addNode(projectID: project.id)
-                            },
-                            onEdit: {
-                                store.editingProjectID = project.id
-                            },
-                            onFocusGraph: {
-                                store.focusInRelationGraph(.project(project.id))
-                            },
-                            onToggleArchive: {
-                                store.toggleArchiveProject(project.id)
-                            },
-                            onDelete: {
-                                pendingDeleteProject = project
-                            }
-                        )
-                        .listRowInsets(EdgeInsets(top: 2.5, leading: 6, bottom: 2.5, trailing: 6))
-                        .listRowSeparator(.hidden)
+                        activeCaseRow(for: project, statsByProject: statsByProject)
                     }
                 }
             } header: {
-                sectionCaption("\(store.vocabulary.activeProjectsTitle) (\(activeCases.count))")
+                activeSectionHeader(
+                    activeCount: activeCases.count,
+                    availableUnits: availableUnits,
+                    unassignedCount: unassignedActiveCount
+                )
             }
 
             if !archivedCases.isEmpty && (trimmedQuery.isEmpty || !visibleArchivedCases.isEmpty) {
@@ -333,6 +342,168 @@ struct SidebarView: View {
             .textCase(nil)
             .padding(.leading, 4)
             .padding(.top, 4)
+    }
+
+    private func activeSectionHeader(
+        activeCount: Int,
+        availableUnits: [SidebarUnitItem],
+        unassignedCount: Int
+    ) -> some View {
+        HStack(alignment: .center, spacing: 5) {
+            sectionCaption("\(store.vocabulary.activeProjectsTitle) (\(activeCount))")
+            Spacer(minLength: 4)
+            if availableUnits.count >= 2 {
+                unitFilterMenu(availableUnits, unassignedCount: unassignedCount)
+                Button {
+                    groupByUnit.toggle()
+                } label: {
+                    Image(systemName: groupByUnit ? "folder" : "list.bullet")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(groupByUnit ? "按登记单位分组显示" : "平铺显示全部案件")
+            }
+        }
+        .padding(.trailing, 8)
+    }
+
+    private func unitFilterMenu(
+        _ units: [SidebarUnitItem],
+        unassignedCount: Int
+    ) -> some View {
+        Menu {
+            Button("全部单位") { selectedUnitFilter = nil }
+            Divider()
+            ForEach(units) { item in
+                Button("\(item.unit) (\(item.count))") {
+                    selectedUnitFilter = item.unit
+                }
+            }
+            if unassignedCount > 0 {
+                Divider()
+                Button("未填单位 (\(unassignedCount))") {
+                    selectedUnitFilter = Self.unassignedUnitKey
+                }
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Text(unitFilterLabel)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .medium))
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var unitFilterLabel: String {
+        guard let selectedUnitFilter else { return "全部分公司" }
+        return selectedUnitFilter == Self.unassignedUnitKey ? "未填单位" : selectedUnitFilter
+    }
+
+    private func unitExpansionBinding(for unit: String, defaultExpanded: Bool) -> Binding<Bool> {
+        Binding(
+            get: {
+                if !trimmedQuery.isEmpty { return true }
+                if expandedUnits.contains(unit) { return true }
+                if collapsedUnits.contains(unit) { return false }
+                return defaultExpanded
+            },
+            set: { isExpanded in
+                if isExpanded {
+                    collapsedUnits.remove(unit)
+                    expandedUnits.insert(unit)
+                } else {
+                    expandedUnits.remove(unit)
+                    collapsedUnits.insert(unit)
+                }
+            }
+        )
+    }
+
+    private func activeCaseRow(
+        for project: Project,
+        statsByProject: [UUID: SidebarProjectStats]
+    ) -> some View {
+        let stats = statsByProject[project.id] ?? SidebarProjectStats()
+        return SidebarActiveCaseRow(
+            project: project,
+            partyText: nonEmpty(project.caseNumber) ?? nonEmpty(project.court),
+            nodeCount: stats.total,
+            doneCount: stats.done,
+            overdueCount: stats.overdue,
+            isSelected: store.focusedProjectID == project.id,
+            projectNoun: store.vocabulary.projectNoun,
+            onSelect: {
+                store.focusedProjectID = project.id
+                if currentView == .inbox || currentView == .persons {
+                    currentView = lastNonInboxView
+                }
+            },
+            onCreateNode: {
+                _ = store.addNode(projectID: project.id)
+            },
+            onEdit: {
+                store.editingProjectID = project.id
+            },
+            onFocusGraph: {
+                store.focusInRelationGraph(.project(project.id))
+            },
+            onToggleArchive: {
+                store.toggleArchiveProject(project.id)
+            },
+            onDelete: {
+                pendingDeleteProject = project
+            }
+        )
+        .listRowInsets(EdgeInsets(top: 2.5, leading: 6, bottom: 2.5, trailing: 6))
+        .listRowSeparator(.hidden)
+    }
+
+    private func projectMatchesSelectedUnit(_ project: Project) -> Bool {
+        guard let selectedUnitFilter else { return true }
+        return projectUnitKey(project) == selectedUnitFilter
+    }
+
+    private func projectUnitKey(_ project: Project) -> String {
+        let unit = project.ledgerRegistrationUnit?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return unit.isEmpty ? Self.unassignedUnitKey : unit
+    }
+
+    private func unitItems(from projects: [Project]) -> [SidebarUnitItem] {
+        let grouped = Dictionary(
+            grouping: projects.filter { projectUnitKey($0) != Self.unassignedUnitKey },
+            by: projectUnitKey
+        )
+        return grouped.map {
+            SidebarUnitItem(unit: $0.key, count: $0.value.count)
+        }.sorted(by: unitItemSort)
+    }
+
+    private func unitItemSort(_ lhs: SidebarUnitItem, _ rhs: SidebarUnitItem) -> Bool {
+        if lhs.unit == Self.unassignedUnitKey { return false }
+        if rhs.unit == Self.unassignedUnitKey { return true }
+        if lhs.count != rhs.count { return lhs.count > rhs.count }
+        return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
+    }
+
+    private func unitGroups(from projects: [Project]) -> [SidebarUnitGroup] {
+        let grouped = Dictionary(grouping: projects, by: projectUnitKey)
+        return grouped.map {
+            SidebarUnitGroup(unit: $0.key, projects: $0.value)
+        }.sorted { lhs, rhs in
+            if lhs.unit == Self.unassignedUnitKey { return false }
+            if rhs.unit == Self.unassignedUnitKey { return true }
+            if lhs.projects.count != rhs.projects.count {
+                return lhs.projects.count > rhs.projects.count
+            }
+            return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
+        }
     }
 
     // MARK: - Workspace Rows
@@ -545,6 +716,8 @@ struct SidebarView: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.red.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                             .help("\(overdueCount) 个节点已逾期")
                     }
 
@@ -764,6 +937,18 @@ private struct SidebarProjectStats {
     var overdue = 0
 }
 
+private struct SidebarUnitItem: Identifiable {
+    let unit: String
+    let count: Int
+    var id: String { unit }
+}
+
+private struct SidebarUnitGroup: Identifiable {
+    let unit: String
+    let projects: [Project]
+    var id: String { unit }
+}
+
 private struct SidebarRowSelectionBackground: View {
     let isSelected: Bool
     let isHovered: Bool
@@ -949,6 +1134,8 @@ private struct SidebarActiveCaseRow: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.red.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
                             .help("\(overdueCount) 个节点已逾期")
                     }
 

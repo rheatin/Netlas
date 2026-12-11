@@ -35,6 +35,12 @@ struct Node: Identifiable, Codable, Hashable {
     var progress: Double?
     /// 未来行业模板可附加的结构化扩展字段，不改变核心 schema。
     var customFields: [String: String]?
+    /// 所属审级 / 程序记录 id（v4 起，指向所属 Project.proceedings 中的一项）。
+    var proceedingID: UUID?
+    /// 节点涉及款项金额（如分期履行金额）；非负有限数。
+    var amount: Double?
+    /// 款项收付方向（应收 / 应付）。
+    var paymentDirection: PaymentDirection?
 
     init(
         id: UUID = UUID(),
@@ -56,7 +62,10 @@ struct Node: Identifiable, Codable, Hashable {
         notes: String? = nil,
         tags: [String]? = nil,
         progress: Double? = nil,
-        customFields: [String: String]? = nil
+        customFields: [String: String]? = nil,
+        proceedingID: UUID? = nil,
+        amount: Double? = nil,
+        paymentDirection: PaymentDirection? = nil
     ) {
         self.id = id
         self.title = title
@@ -78,12 +87,16 @@ struct Node: Identifiable, Codable, Hashable {
         self.tags = tags
         self.progress = progress
         self.customFields = customFields
+        self.proceedingID = proceedingID
+        self.amount = amount
+        self.paymentDirection = paymentDirection
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, projectID, kind, status, start, end
         case includesTime, deadlineKind, parentID, scopeSummary
         case checklist, reminders, attachments, documentLinks, calendarEventIdentifier, notes, tags, progress, customFields
+        case proceedingID, amount, paymentDirection
     }
 
     init(from decoder: Decoder) throws {
@@ -112,6 +125,9 @@ struct Node: Identifiable, Codable, Hashable {
         self.tags = try container.decodeIfPresent([String].self, forKey: .tags)
         self.progress = try container.decodeIfPresent(Double.self, forKey: .progress)
         self.customFields = try container.decodeIfPresent([String: String].self, forKey: .customFields)
+        self.proceedingID = try container.decodeIfPresent(UUID.self, forKey: .proceedingID)
+        self.amount = try container.decodeIfPresent(Double.self, forKey: .amount)
+        self.paymentDirection = container.decodeOptionalEnum(PaymentDirection.self, forKey: .paymentDirection)
     }
 
     /// 是否里程碑（单日节点）

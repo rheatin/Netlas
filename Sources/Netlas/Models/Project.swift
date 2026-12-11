@@ -140,13 +140,54 @@ struct Project: Identifiable, Codable, Hashable {
     /// 旧版单当事人字段，仅作解码输入：AppData 解码时迁移为 Person + 引用并清空。
     var parties: [PartyReference]
     var court: String?
-    var isArchived: Bool
+    var isArchived: Bool {
+        didSet {
+            if isArchived {
+                if caseStatus != .closed { caseStatus = .closed }
+            } else if caseStatus == .closed {
+                caseStatus = .active
+            }
+        }
+    }
     /// 绑定的本地案件卷宗文件夹路径。
     var folderPath: String?
     /// 案件卷宗文件夹的 macOS Bookmark。
     var folderBookmarkData: Data?
     /// 未来行业模板可附加的结构化扩展字段，不改变核心 schema。
     var customFields: [String: String]?
+    /// 档案号（v4 一等字段，全局唯一，如 `202612001`）。
+    var archiveNumber: String?
+    /// 案件生命周期三态（在办 / 履行监控中 / 已结归档）；与 `isArchived` 保持严格同步。
+    var caseStatus: CaseLifecycleStatus {
+        didSet {
+            let archived = caseStatus.isArchivedEquivalent
+            if isArchived != archived { isArchived = archived }
+        }
+    }
+    /// 所属工程 / 业务项目（用于跨案聚合与筛选）。
+    var businessProject: String?
+    /// 案由。
+    var causeOfAction: String?
+    /// 事由 / 案情概要。
+    var caseSummary: String?
+    /// 登记单位 / 归属分公司（已剥离注销标记）。
+    var registrationUnit: String?
+    /// 登记单位是否已注销。
+    var registrationUnitClosed: Bool
+    /// 登记日期。
+    var registrationDate: Date?
+    /// 风险亮点 / 重点提醒标签。
+    var riskHighlights: [String]
+    /// 补充备注。
+    var extraNote: String?
+    /// 多审级 / 程序历程列表（按时间推进顺序）。
+    var proceedings: [CaseProceeding]
+    /// 当前生效审级 id（指向 `proceedings` 中的某一项）。
+    var currentProceedingID: UUID?
+    /// 案件标的与财务概要。
+    var financials: CaseFinancials?
+    /// 经办人员引用（我方代理律师 / 对方代理律师 / 内部项目联系人）。
+    var handlers: [CaseHandlerReference]
 
     init(
         id: UUID = UUID(),
@@ -162,8 +203,23 @@ struct Project: Identifiable, Codable, Hashable {
         isArchived: Bool = false,
         folderPath: String? = nil,
         folderBookmarkData: Data? = nil,
-        customFields: [String: String]? = nil
+        customFields: [String: String]? = nil,
+        archiveNumber: String? = nil,
+        caseStatus: CaseLifecycleStatus? = nil,
+        businessProject: String? = nil,
+        causeOfAction: String? = nil,
+        caseSummary: String? = nil,
+        registrationUnit: String? = nil,
+        registrationUnitClosed: Bool = false,
+        registrationDate: Date? = nil,
+        riskHighlights: [String] = [],
+        extraNote: String? = nil,
+        proceedings: [CaseProceeding] = [],
+        currentProceedingID: UUID? = nil,
+        financials: CaseFinancials? = nil,
+        handlers: [CaseHandlerReference] = []
     ) {
+        let resolvedStatus = caseStatus ?? (isArchived ? .closed : .active)
         self.id = id
         self.name = name
         self.color = color
@@ -174,15 +230,32 @@ struct Project: Identifiable, Codable, Hashable {
         self.partySide = partySide
         self.parties = parties
         self.court = court
-        self.isArchived = isArchived
+        self.isArchived = resolvedStatus.isArchivedEquivalent
         self.folderPath = folderPath
         self.folderBookmarkData = folderBookmarkData
         self.customFields = customFields
+        self.archiveNumber = archiveNumber
+        self.caseStatus = resolvedStatus
+        self.businessProject = businessProject
+        self.causeOfAction = causeOfAction
+        self.caseSummary = caseSummary
+        self.registrationUnit = registrationUnit
+        self.registrationUnitClosed = registrationUnitClosed
+        self.registrationDate = registrationDate
+        self.riskHighlights = riskHighlights
+        self.extraNote = extraNote
+        self.proceedings = proceedings
+        self.currentProceedingID = currentProceedingID ?? proceedings.last?.id
+        self.financials = financials
+        self.handlers = handlers
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, color, customColorHex, caseNumber, clientName, partyRole, partySide, parties, court, isArchived
         case folderPath, folderBookmarkData, customFields
+        case archiveNumber, caseStatus, businessProject, causeOfAction, caseSummary
+        case registrationUnit, registrationUnitClosed, registrationDate
+        case riskHighlights, extraNote, proceedings, currentProceedingID, financials, handlers
     }
 
     init(from decoder: Decoder) throws {
@@ -198,16 +271,113 @@ struct Project: Identifiable, Codable, Hashable {
         self.partySide = container.decodeOptionalEnum(PartySide.self, forKey: .partySide)
         self.parties = try container.decodeIfPresent([PartyReference].self, forKey: .parties) ?? []
         self.court = try container.decodeIfPresent(String.self, forKey: .court)
-        self.isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        let decodedArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        if let decodedStatus = container.decodeOptionalEnum(CaseLifecycleStatus.self, forKey: .caseStatus) {
+            self.caseStatus = decodedStatus
+            self.isArchived = decodedStatus.isArchivedEquivalent
+        } else {
+            self.isArchived = decodedArchived
+            self.caseStatus = decodedArchived ? .closed : .active
+        }
         self.folderPath = try container.decodeIfPresent(String.self, forKey: .folderPath)
         self.folderBookmarkData = try container.decodeIfPresent(Data.self, forKey: .folderBookmarkData)
         self.customFields = try container.decodeIfPresent([String: String].self, forKey: .customFields)
+        self.archiveNumber = try container.decodeIfPresent(String.self, forKey: .archiveNumber)
+        self.businessProject = try container.decodeIfPresent(String.self, forKey: .businessProject)
+        self.causeOfAction = try container.decodeIfPresent(String.self, forKey: .causeOfAction)
+        self.caseSummary = try container.decodeIfPresent(String.self, forKey: .caseSummary)
+        self.registrationUnit = try container.decodeIfPresent(String.self, forKey: .registrationUnit)
+        self.registrationUnitClosed = try container.decodeIfPresent(Bool.self, forKey: .registrationUnitClosed) ?? false
+        self.registrationDate = try container.decodeIfPresent(Date.self, forKey: .registrationDate)
+        self.riskHighlights = try container.decodeIfPresent([String].self, forKey: .riskHighlights) ?? []
+        self.extraNote = try container.decodeIfPresent(String.self, forKey: .extraNote)
+        self.proceedings = try container.decodeIfPresent([CaseProceeding].self, forKey: .proceedings) ?? []
+        self.currentProceedingID = try container.decodeIfPresent(UUID.self, forKey: .currentProceedingID)
+        self.financials = try container.decodeIfPresent(CaseFinancials.self, forKey: .financials)
+        self.handlers = try container.decodeIfPresent([CaseHandlerReference].self, forKey: .handlers) ?? []
     }
 }
 
 extension Project {
     /// 视图层统一入口：预设色或自定义色的最终显示颜色。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
+
+    /// 当前生效审级：优先匹配 `currentProceedingID`，缺失时回退最新一条审级记录。
+    var currentProceeding: CaseProceeding? {
+        if let currentProceedingID,
+           let matched = proceedings.first(where: { $0.id == currentProceedingID }) {
+            return matched
+        }
+        return proceedings.last
+    }
+
+    /// 生效案号：优先当前审级案号，再回退最近非空审级案号，最后回退顶层 `caseNumber`。
+    var effectiveCaseNumber: String? {
+        currentProceeding?.caseNumber.trimmedNonEmpty
+            ?? proceedings.reversed().compactMap(\.caseNumber.trimmedNonEmpty).first
+            ?? caseNumber.trimmedNonEmpty
+    }
+
+    /// 生效管辖法院/机构：优先当前审级法院，再回退最近非空审级法院，最后回退顶层 `court`。
+    var effectiveCourt: String? {
+        currentProceeding?.court.trimmedNonEmpty
+            ?? proceedings.reversed().compactMap(\.court.trimmedNonEmpty).first
+            ?? court.trimmedNonEmpty
+    }
+
+    /// 生效阶段展示标签：优先当前审级阶段，缺失时回退遗留台账阶段文本。
+    var effectiveStageLabel: String? {
+        if let current = currentProceeding {
+            return current.stage.label
+        }
+        return customFields?[Self.ledgerKeyCaseStage].trimmedNonEmpty
+    }
+
+    /// 案件全部去重案号（含全部审级与顶层多行案号，保持出现顺序）。
+    var allCaseNumbers: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for proceeding in proceedings {
+            if let cn = proceeding.caseNumber.trimmedNonEmpty, seen.insert(cn).inserted {
+                result.append(cn)
+            }
+        }
+        if let raw = caseNumber.trimmedNonEmpty {
+            if raw.contains("\n") {
+                for line in raw.components(separatedBy: .newlines) {
+                    if let cn = line.trimmedNonEmpty, seen.insert(cn).inserted {
+                        result.append(cn)
+                    }
+                }
+            } else if seen.insert(raw).inserted {
+                result.append(raw)
+            }
+        }
+        return result
+    }
+
+    /// 案件全部去重法院/机构（含全部审级与顶层多行法院，保持出现顺序）。
+    var allCourts: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        for proceeding in proceedings {
+            if let c = proceeding.court.trimmedNonEmpty, seen.insert(c).inserted {
+                result.append(c)
+            }
+        }
+        if let raw = court.trimmedNonEmpty {
+            if raw.contains("\n") {
+                for line in raw.components(separatedBy: .newlines) {
+                    if let c = line.trimmedNonEmpty, seen.insert(c).inserted {
+                        result.append(c)
+                    }
+                }
+            } else if seen.insert(raw).inserted {
+                result.append(raw)
+            }
+        }
+        return result
+    }
 
     /// 搜索与副标题用的当事人文本：已定诉讼地位时前缀地位标签，如「原告 华盛建工集团」；未定则仅当事人名。
     var clientDisplayText: String? {
@@ -239,7 +409,7 @@ extension Project {
     }
 }
 
-/// 侧栏统一案件筛选：关键词、登记单位、案件阶段与“仅待办”四维条件。
+/// 侧栏统一案件筛选：关键词、登记单位、案件阶段、业务项目与“仅待办”条件。
 /// 右栏所有视图共享同一实例，确保左侧行集与右侧数据范围完全一致。
 struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     static let unassignedUnitKey = "__UNASSIGNED_UNIT__"
@@ -249,6 +419,8 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     var unit: String? = nil
     /// nil = 全部阶段；否则按案件阶段关键词过滤。
     var stage: String? = nil
+    /// nil = 全部业务项目；否则按所属工程/业务项目名过滤。
+    var businessProject: String? = nil
     /// 仅显示含至少一个未完成节点的案件。
     var onlyWithActionableNodes: Bool = false
     /// 显式勾选的案件。空集合表示不额外收窄；非空时与其余筛选条件取交集。
@@ -262,9 +434,9 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         hasFilterCriteria || !selectedProjectIDs.isEmpty
     }
 
-    /// 关键词、单位、阶段与仅待办是否至少有一项启用。多选集合不算筛选条件。
+    /// 关键词、单位、阶段、业务项目与仅待办是否至少有一项启用。多选集合不算筛选条件。
     var hasFilterCriteria: Bool {
-        !trimmedSearch.isEmpty || unit != nil || stage != nil || onlyWithActionableNodes
+        !trimmedSearch.isEmpty || unit != nil || stage != nil || businessProject != nil || onlyWithActionableNodes
     }
 
     var summaryParts: [String] {
@@ -274,6 +446,9 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         }
         if let unit {
             parts.append(unit == Self.unassignedUnitKey ? "未填单位" : unit)
+        }
+        if let businessProject {
+            parts.append(businessProject)
         }
         if let stage {
             parts.append(stage)

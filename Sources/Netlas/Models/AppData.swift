@@ -19,7 +19,7 @@ struct AppData: Codable, Equatable {
     /// 用户保存的聚焦案件组（v3 扩展字段，旧数据为空）。
     var savedCaseGroups: [SavedCaseGroup]
 
-    static let currentSchemaVersion = 3
+    static let currentSchemaVersion = 4
 
     /// 全新空工作区（首次启动不自动灌入示范数据）。
     static func empty(template: WorkspaceTemplate = .general) -> AppData {
@@ -115,7 +115,219 @@ struct AppData: Codable, Equatable {
         }
     }
 
-    // MARK: - 边界解码与版本迁移（v0 / v1 → v2）
+    /// v3 → v4 案件模型升级迁移：将 `customFields["ledger.*"]` 与顶层 `court`/`caseNumber`/`isArchived`
+    /// 提升为 v4 一等字段，合成多审级 `[CaseProceeding]`，解析联系人/律师为 `Person` + `Project.handlers`，
+    /// 并清理已提升的遗留 `ledger.*` 键。幂等可重复调用。
+    mutating func migrateV3ToV4() {
+        func personKey(name: String, kind: PersonKind) -> String {
+            "\(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(kind.rawValue)"
+        }
+
+        func nonEmptyLines(_ raw: String?) -> [String] {
+            guard let raw else { return [] }
+            return raw
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .components(separatedBy: "\n")
+                .compactMap { line -> String? in
+                    guard let trimmed = line.trimmedNonEmpty,
+                          trimmed != "/", trimmed != "-" else { return nil }
+                    return trimmed
+                }
+        }
+
+        var handlerPersonIndex: [String: Int] = [:]
+        handlerPersonIndex.reserveCapacity(persons.count)
+        for (idx, person) in persons.enumerated() {
+            let key = personKey(name: person.name, kind: person.kind)
+            if handlerPersonIndex[key] == nil {
+                handlerPersonIndex[key] = idx
+            }
+        }
+
+        func ensureHandlerPerson(_ parsed: CaseModelParsing.ParsedContact, kind: PersonKind) -> UUID {
+            let key = personKey(name: parsed.name, kind: kind)
+            if let existingIdx = handlerPersonIndex[key] {
+                if persons[existingIdx].phone.trimmedNonEmpty == nil, let phone = parsed.phone {
+                    persons[existingIdx].phone = phone
+                }
+                if persons[existingIdx].lawFirm.trimmedNonEmpty == nil, let firm = parsed.lawFirm {
+                    persons[existingIdx].lawFirm = firm
+                }
+                return persons[existingIdx].id
+            }
+            let newPerson = Person(
+                name: parsed.name,
+                kind: kind,
+                phone: parsed.phone,
+                lawFirm: parsed.lawFirm
+            )
+            handlerPersonIndex[key] = persons.count
+            persons.append(newPerson)
+            return newPerson.id
+        }
+
+        for index in projects.indices {
+            var project = projects[index]
+            let fields = project.customFields
+
+            let rawArchive = fields?[Project.ledgerKeyArchiveNumber].trimmedNonEmpty
+            let rawRegUnit = fields?[Project.ledgerKeyRegistrationUnit].trimmedNonEmpty
+            let rawRegDate = fields?[Project.ledgerKeyRegistrationDate].trimmedNonEmpty
+            let rawClosedDate = fields?[Project.ledgerKeyClosedDate].trimmedNonEmpty
+            let rawStage = fields?[Project.ledgerKeyCaseStage].trimmedNonEmpty
+            let rawCause = fields?[Project.ledgerKeyCauseOfAction].trimmedNonEmpty
+            let rawSummary = fields?[Project.ledgerKeyCaseSummary].trimmedNonEmpty
+            let rawExtraNote = fields?[Project.ledgerKeyExtraNote].trimmedNonEmpty
+            let rawProjectContact = fields?[Project.ledgerKeyProjectContact].trimmedNonEmpty
+            let rawLawyerContact = fields?[Project.ledgerKeyLawyerContact].trimmedNonEmpty
+
+            if project.archiveNumber.trimmedNonEmpty == nil, let rawArchive {
+                project.archiveNumber = rawArchive
+            }
+            if project.causeOfAction.trimmedNonEmpty == nil, let rawCause {
+                project.causeOfAction = rawCause
+            }
+            if project.caseSummary.trimmedNonEmpty == nil, let rawSummary {
+                project.caseSummary = rawSummary
+            }
+            if project.extraNote.trimmedNonEmpty == nil, let rawExtraNote {
+                project.extraNote = rawExtraNote
+            }
+            if project.businessProject.trimmedNonEmpty == nil {
+                project.businessProject = CaseLedgerCodec.extractBusinessProject(
+                    from: project.caseSummary ?? rawSummary
+                )
+            }
+            if project.registrationUnit.trimmedNonEmpty == nil, let rawRegUnit {
+                let parsedUnit = CaseModelParsing.parseRegistrationUnit(rawRegUnit)
+                project.registrationUnit = parsedUnit.unit
+                project.registrationUnitClosed = parsedUnit.isClosed
+            }
+            if project.registrationDate == nil, let rawRegDate {
+                project.registrationDate = CaseModelParsing.parseLeadingDate(from: rawRegDate).date
+            }
+
+            if project.isArchived {
+                project.caseStatus = .closed
+            } else if let stageText = rawStage ?? project.effectiveStageLabel,
+                      stageText.contains("履行中") {
+                project.caseStatus = .monitoring
+            }
+
+            if project.proceedings.isEmpty {
+                let stageLines = nonEmptyLines(rawStage)
+                let caseNumberLines = nonEmptyLines(project.caseNumber)
+                let courtLines = nonEmptyLines(project.court)
+                let count = max(
+                    stageLines.count,
+                    caseNumberLines.count,
+                    courtLines.count,
+                    rawClosedDate != nil ? 1 : 0
+                )
+                if count > 0 {
+                    var synthesized: [CaseProceeding] = []
+                    synthesized.reserveCapacity(count)
+                    for i in 0..<count {
+                        let stage: ProceedingStage
+                        if i < stageLines.count {
+                            stage = ProceedingStage.infer(from: stageLines[i])
+                        } else if i < caseNumberLines.count {
+                            stage = ProceedingStage.infer(from: caseNumberLines[i])
+                        } else if let lastStage = stageLines.last {
+                            stage = ProceedingStage.infer(from: lastStage)
+                        } else {
+                            stage = .firstInstance
+                        }
+
+                        let cn: String?
+                        if caseNumberLines.count == 1 && count > 1 {
+                            cn = (i == count - 1) ? caseNumberLines[0] : nil
+                        } else {
+                            cn = i < caseNumberLines.count ? caseNumberLines[i] : nil
+                        }
+
+                        let ct: String?
+                        if courtLines.count == 1 && count > 1 {
+                            ct = (i == count - 1) ? courtLines[0] : nil
+                        } else {
+                            ct = i < courtLines.count ? courtLines[i] : nil
+                        }
+
+                        var closedDate: Date? = nil
+                        var closureMethod: ClosureMethod? = nil
+                        var note: String? = nil
+                        if i == count - 1, let rawClosedDate {
+                            let parsedClose = CaseModelParsing.parseLeadingDate(from: rawClosedDate)
+                            closedDate = parsedClose.date
+                            closureMethod = ClosureMethod.infer(from: rawClosedDate)
+                            note = parsedClose.isPlainDate ? nil : rawClosedDate
+                        }
+
+                        synthesized.append(CaseProceeding(
+                            stage: stage,
+                            caseNumber: cn,
+                            court: ct,
+                            closedDate: closedDate,
+                            closureMethod: closureMethod,
+                            note: note
+                        ))
+                    }
+                    project.proceedings = synthesized
+                    project.currentProceedingID = synthesized.last?.id
+                }
+            } else if project.currentProceedingID == nil {
+                project.currentProceedingID = project.proceedings.last?.id
+            }
+
+            // 解析项目联系人与代理律师（跳过 "/" 占位符），按 (name, kind) 去重落入全局 Person 与 project.handlers。
+            struct HandlerPair: Hashable {
+                let personId: UUID
+                let role: CaseHandlerRole
+            }
+            var seenHandlers = Set(project.handlers.map { HandlerPair(personId: $0.personId, role: $0.role) })
+
+            for parsed in CaseModelParsing.parseContacts(raw: rawProjectContact, defaultRole: .internalContact) {
+                let personID = ensureHandlerPerson(parsed, kind: .internalContact)
+                let pair = HandlerPair(personId: personID, role: parsed.role)
+                if seenHandlers.insert(pair).inserted {
+                    project.handlers.append(CaseHandlerReference(
+                        personId: personID,
+                        role: parsed.role,
+                        note: parsed.note
+                    ))
+                }
+            }
+            for parsed in CaseModelParsing.parseContacts(raw: rawLawyerContact, defaultRole: .ourLawyer) {
+                let personID = ensureHandlerPerson(parsed, kind: .lawyer)
+                let pair = HandlerPair(personId: personID, role: parsed.role)
+                if seenHandlers.insert(pair).inserted {
+                    project.handlers.append(CaseHandlerReference(
+                        personId: personID,
+                        role: parsed.role,
+                        note: parsed.note
+                    ))
+                }
+            }
+
+            if var remainingFields = project.customFields {
+                for key in Project.promotedLedgerKeys {
+                    remainingFields.removeValue(forKey: key)
+                }
+                if let sheet = remainingFields[Project.ledgerKeySheetName]?.trimmedNonEmpty,
+                   sheet == CaseLedgerCodec.primarySheetName {
+                    remainingFields.removeValue(forKey: Project.ledgerKeySheetName)
+                }
+                project.customFields = remainingFields.isEmpty ? nil : remainingFields
+            }
+
+            projects[index] = project
+        }
+
+        self.schemaVersion = Self.currentSchemaVersion
+    }
+
+    // MARK: - 边界解码与版本迁移（v0 / v1 → v2 → v3 → v4）
 
     private struct VersionProbe: Decodable {
         var schemaVersion: Int?
@@ -326,14 +538,15 @@ struct AppData: Codable, Equatable {
         }
 
         if sourceVersion >= 2 {
-            // v2 → v3 的当事人迁移在 AppData 解码内完成（persons 缺失时触发），标准加载仅解析整份 JSON 一次。
+            // v2 → v3 当事人迁移在 AppData 解码内完成（persons 缺失时触发），
+            // v2/v3 → v4 的台账提升、多审级合成与经办人迁移由 migrateV3ToV4 完成。
             var decoded = try decoder.decode(AppData.self, from: data)
             let actualVersion = decoded.schemaVersion
             if actualVersion >= 2 {
                 if actualVersion > currentSchemaVersion {
                     decoded.schemaVersion = actualVersion
                 } else if actualVersion < currentSchemaVersion {
-                    decoded.schemaVersion = currentSchemaVersion
+                    decoded.migrateV3ToV4()
                 }
                 return (decoded.sanitized(), actualVersion)
             }
@@ -344,7 +557,7 @@ struct AppData: Codable, Equatable {
             return (migrated, actualVersion)
         }
 
-        // v0（无 schemaVersion）与 v1（节点内嵌 dependencyIDs）统一迁移到 v3
+        // v0（无 schemaVersion）与 v1（节点内嵌 dependencyIDs）统一迁移到 v4
         let legacy = try decoder.decode(LegacyAppDataV1.self, from: data)
         var migrated = migrateFromV1(legacy)
         migrated.schemaVersion = currentSchemaVersion
@@ -356,8 +569,8 @@ struct AppData: Codable, Equatable {
         try decodeWithMeta(from: data).data
     }
 
-    /// 边界清洗：去重核心实体与当事人引用、修复非有限日期/倒挂区间/非法 parentID 与环、
-    /// 剔除自连/悬空/重复/混合成环的连线、裁剪悬空案件集成员与孤儿联动告警。
+    /// 边界清洗：去重核心实体与当事人/经办人引用、保障档案号全局唯一、校验审级/财务/金额与三态同步、
+    /// 修复非有限日期/倒挂区间/非法 parentID 与环、剔除自连/悬空/重复/混合成环的连线、裁剪悬空案件集与孤儿告警。
     func sanitized() -> AppData {
         var result = self
 
@@ -375,10 +588,97 @@ struct AppData: Codable, Equatable {
         result.savedCaseGroups = dedupeByID(result.savedCaseGroups)
         result.triggeredAlerts = dedupeByID(result.triggeredAlerts)
 
+        for index in result.persons.indices {
+            result.persons[index].lawFirm = result.persons[index].lawFirm.trimmedNonEmpty
+            if !result.persons[index].aliases.isEmpty {
+                var seenAliases: Set<String> = []
+                result.persons[index].aliases = result.persons[index].aliases.compactMap { raw in
+                    guard let trimmed = raw.trimmedNonEmpty,
+                          seenAliases.insert(trimmed.lowercased()).inserted else { return nil }
+                    return trimmed
+                }
+            }
+        }
+
+        let validPersonIDs = Set(result.persons.map(\.id))
+        let hasPopulatedPersons = !validPersonIDs.isEmpty
+        var usedArchiveNumbers: Set<String> = []
+        usedArchiveNumbers.reserveCapacity(result.projects.count)
+        var proceedingIDsByProjectID: [UUID: Set<UUID>] = [:]
+        proceedingIDsByProjectID.reserveCapacity(result.projects.count)
+
+        struct HandlerKey: Hashable {
+            let personId: UUID
+            let role: CaseHandlerRole
+        }
+
         for index in result.projects.indices {
+            // 1. 保持 isArchived 与 caseStatus 严格一致
+            result.projects[index].isArchived = result.projects[index].caseStatus.isArchivedEquivalent
+
+            // 2. 档案号去重与标准化（碰撞时追加 -2, -3, ... 确保唯一性）
+            if let rawArchive = result.projects[index].archiveNumber.trimmedNonEmpty {
+                if usedArchiveNumbers.insert(rawArchive).inserted {
+                    result.projects[index].archiveNumber = rawArchive
+                } else {
+                    var suffix = 2
+                    var candidate = "\(rawArchive)-\(suffix)"
+                    while !usedArchiveNumbers.insert(candidate).inserted {
+                        suffix += 1
+                        candidate = "\(rawArchive)-\(suffix)"
+                    }
+                    result.projects[index].archiveNumber = candidate
+                }
+            } else {
+                result.projects[index].archiveNumber = nil
+            }
+
+            // 3. 去重当事人引用
             var seenPersonIDs: Set<UUID> = []
             result.projects[index].parties = result.projects[index].parties.filter {
                 seenPersonIDs.insert($0.personId).inserted
+            }
+
+            // 4. 去重审级记录、清洗非有限审级日期、校验 currentProceedingID
+            result.projects[index].proceedings = dedupeByID(result.projects[index].proceedings)
+            for pIdx in result.projects[index].proceedings.indices {
+                if let filing = result.projects[index].proceedings[pIdx].filingDate,
+                   !filing.timeIntervalSinceReferenceDate.isFinite {
+                    result.projects[index].proceedings[pIdx].filingDate = nil
+                }
+                if let closed = result.projects[index].proceedings[pIdx].closedDate,
+                   !closed.timeIntervalSinceReferenceDate.isFinite {
+                    result.projects[index].proceedings[pIdx].closedDate = nil
+                }
+            }
+            let procIDs = Set(result.projects[index].proceedings.map(\.id))
+            proceedingIDsByProjectID[result.projects[index].id] = procIDs
+            if let currentID = result.projects[index].currentProceedingID {
+                if !procIDs.contains(currentID) {
+                    result.projects[index].currentProceedingID = result.projects[index].proceedings.last?.id
+                }
+            } else if let lastID = result.projects[index].proceedings.last?.id {
+                result.projects[index].currentProceedingID = lastID
+            }
+
+            // 5. 清洗财务概要、登记日期与风险亮点
+            result.projects[index].financials = result.projects[index].financials?.sanitized()
+            if let regDate = result.projects[index].registrationDate,
+               !regDate.timeIntervalSinceReferenceDate.isFinite {
+                result.projects[index].registrationDate = nil
+            }
+            if !result.projects[index].riskHighlights.isEmpty {
+                result.projects[index].riskHighlights = result.projects[index].riskHighlights
+                    .compactMap(\.trimmedNonEmpty)
+            }
+
+            // 6. 按 (personId, role) 去重经办人引用，人员库非空时裁剪悬空 personId
+            var seenHandlers: Set<HandlerKey> = []
+            result.projects[index].handlers = result.projects[index].handlers.filter { handler in
+                if hasPopulatedPersons && !validPersonIDs.contains(handler.personId) {
+                    return false
+                }
+                return seenHandlers.insert(HandlerKey(personId: handler.personId, role: handler.role)).inserted
             }
         }
 
@@ -399,6 +699,15 @@ struct AppData: Codable, Equatable {
             }
             if let progress = result.nodes[index].progress, !progress.isFinite {
                 result.nodes[index].progress = nil
+            }
+            if let amount = result.nodes[index].amount, (!amount.isFinite || amount < 0) {
+                result.nodes[index].amount = nil
+            }
+            if let proceedingID = result.nodes[index].proceedingID {
+                let validIDs = proceedingIDsByProjectID[result.nodes[index].projectID]
+                if validIDs?.contains(proceedingID) != true {
+                    result.nodes[index].proceedingID = nil
+                }
             }
         }
 
@@ -573,6 +882,7 @@ struct AppData: Codable, Equatable {
             triggeredAlerts: []
         )
         migrated.migrateLegacyParties()
+        migrated.migrateV3ToV4()
         return migrated.sanitized()
     }
 
@@ -824,6 +1134,12 @@ struct AppData: Codable, Equatable {
                 .makeRules() ?? []
         }
 
+        let huashengPreservProcID = UUID(uuidString: "E1000000-0000-0000-0000-000000000001")!
+        let huashengFirstProcID = UUID(uuidString: "E1000000-0000-0000-0000-000000000002")!
+        let dingtaiFirstProcID = UUID(uuidString: "E2000000-0000-0000-0000-000000000001")!
+        let xingheArbProcID = UUID(uuidString: "E3000000-0000-0000-0000-000000000001")!
+        let archivePreservProcID = UUID(uuidString: "E4000000-0000-0000-0000-000000000001")!
+
         let projects: [Project] = [
             Project(
                 id: huashengProjectID,
@@ -832,7 +1148,35 @@ struct AppData: Codable, Equatable {
                 caseNumber: "(2026)京0105民初12890号",
                 parties: [PartyReference(personId: huashengPersonID, role: .plaintiff, side: .ours)],
                 court: "北京市朝阳区人民法院",
-                isArchived: false
+                isArchived: false,
+                archiveNumber: "202611001",
+                caseStatus: .active,
+                businessProject: "华盛朝阳商业综合体工程",
+                causeOfAction: "建设工程施工合同纠纷",
+                registrationDate: date(2026, 11, 24),
+                proceedings: [
+                    CaseProceeding(
+                        id: huashengPreservProcID,
+                        stage: .preLitigationPreservation,
+                        court: "北京市朝阳区人民法院",
+                        filingDate: date(2026, 11, 24),
+                        closedDate: date(2026, 11, 30),
+                        closureMethod: .other
+                    ),
+                    CaseProceeding(
+                        id: huashengFirstProcID,
+                        stage: .firstInstance,
+                        caseNumber: "(2026)京0105民初12890号",
+                        court: "北京市朝阳区人民法院",
+                        filingDate: date(2026, 12, 1)
+                    ),
+                ],
+                currentProceedingID: huashengFirstProcID,
+                financials: CaseFinancials(
+                    claimAmount: 12_800_000,
+                    frozenAmount: 4_200_000,
+                    direction: .receivable
+                )
             ),
             Project(
                 id: dingtaiProjectID,
@@ -841,7 +1185,22 @@ struct AppData: Codable, Equatable {
                 caseNumber: "(2026)京0108民初8841号",
                 parties: [PartyReference(personId: huashengPersonID, role: .plaintiff, side: .ours)],
                 court: "北京市海淀区人民法院",
-                isArchived: false
+                isArchived: false,
+                archiveNumber: "202611002",
+                caseStatus: .active,
+                businessProject: "华盛朝阳商业综合体工程",
+                causeOfAction: "追偿权纠纷",
+                registrationDate: date(2026, 11, 28),
+                proceedings: [
+                    CaseProceeding(
+                        id: dingtaiFirstProcID,
+                        stage: .firstInstance,
+                        caseNumber: "(2026)京0108民初8841号",
+                        court: "北京市海淀区人民法院",
+                        filingDate: date(2026, 11, 28)
+                    ),
+                ],
+                currentProceedingID: dingtaiFirstProcID
             ),
             Project(
                 id: xingheProjectID,
@@ -850,7 +1209,22 @@ struct AppData: Codable, Equatable {
                 caseNumber: "(2026)京仲案字第0419号",
                 parties: [PartyReference(personId: xinghePersonID, role: .respondent, side: .ours)],
                 court: "北京仲裁委员会",
-                isArchived: false
+                isArchived: false,
+                archiveNumber: "202612001",
+                caseStatus: .active,
+                businessProject: "星河科技股权回购项目",
+                causeOfAction: "股权转让纠纷",
+                registrationDate: date(2026, 12, 2),
+                proceedings: [
+                    CaseProceeding(
+                        id: xingheArbProcID,
+                        stage: .arbitration,
+                        caseNumber: "(2026)京仲案字第0419号",
+                        court: "北京仲裁委员会",
+                        filingDate: date(2026, 12, 2)
+                    ),
+                ],
+                currentProceedingID: xingheArbProcID
             ),
             Project(
                 id: huashengArchive2024ProjectID,
@@ -859,7 +1233,24 @@ struct AppData: Codable, Equatable {
                 caseNumber: "(2024)京0105财保1128号",
                 parties: [PartyReference(personId: huashengPersonID, role: .applicant, side: .ours)],
                 court: "北京市朝阳区人民法院",
-                isArchived: true
+                isArchived: true,
+                archiveNumber: "202408001",
+                caseStatus: .closed,
+                businessProject: "华盛朝阳商业综合体工程",
+                causeOfAction: "诉前财产保全",
+                registrationDate: date(2024, 8, 12),
+                proceedings: [
+                    CaseProceeding(
+                        id: archivePreservProcID,
+                        stage: .preLitigationPreservation,
+                        caseNumber: "(2024)京0105财保1128号",
+                        court: "北京市朝阳区人民法院",
+                        filingDate: date(2024, 8, 12),
+                        closedDate: date(2024, 8, 20),
+                        closureMethod: .other
+                    ),
+                ],
+                currentProceedingID: archivePreservProcID
             ),
         ]
 
@@ -1248,7 +1639,9 @@ extension AppData {
         let demoNodeIDs = Set(
             data.nodes.filter { demoProjectIDs.contains($0.projectID) }.map(\.id)
         )
-        var demoPersonIDs = Set(demoProjects.flatMap { $0.parties.map(\.personId) })
+        var demoPersonIDs = Set(
+            demoProjects.flatMap { $0.parties.map(\.personId) + $0.handlers.map(\.personId) }
+        )
         demoPersonIDs.insert(AppData.wangJianguoPersonID)
 
         var cleaned = data
@@ -1273,7 +1666,7 @@ extension AppData {
         }
 
         let remainingPersonIDs = Set(
-            cleaned.projects.flatMap { $0.parties.map(\.personId) }
+            cleaned.projects.flatMap { $0.parties.map(\.personId) + $0.handlers.map(\.personId) }
         )
         let orphanDirectDemoPersonIDs = demoPersonIDs.subtracting(remainingPersonIDs)
         var demoRelatedPersonIDs: Set<UUID> = []

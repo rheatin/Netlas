@@ -203,6 +203,21 @@ struct XlsxCell: Equatable, Sendable {
     let value: String
     let type: String?
     let styleIndex: Int?
+    var redHighlights: [String]
+
+    init(
+        column: String,
+        value: String,
+        type: String? = nil,
+        styleIndex: Int? = nil,
+        redHighlights: [String] = []
+    ) {
+        self.column = column
+        self.value = value
+        self.type = type
+        self.styleIndex = styleIndex
+        self.redHighlights = redHighlights
+    }
 }
 
 struct XlsxRow: Equatable, Sendable {
@@ -218,6 +233,10 @@ struct XlsxRow: Equatable, Sendable {
 
     func text(_ column: String) -> String {
         cells[column]?.value ?? ""
+    }
+
+    func redHighlights(_ column: String) -> [String] {
+        cells[column]?.redHighlights ?? []
     }
 }
 
@@ -244,7 +263,7 @@ enum XlsxReader {
         } else {
             relationships = [:]
         }
-        let sharedStrings: [String]
+        let sharedStrings: [SharedStringEntry]
         if let sharedStringsData = entries["xl/sharedStrings.xml"] {
             sharedStrings = try parseSharedStrings(sharedStringsData)
         } else {
@@ -262,6 +281,19 @@ enum XlsxReader {
         }
         guard !sheets.isEmpty else { throw XlsxReadError.missingWorkbook }
         return XlsxWorkbook(sheets: sheets)
+    }
+
+    /// 判断 6 位 RGB 或 8 位 ARGB 十六进制色值是否为高红低绿蓝（红字标红高亮，忽略单元格填充色）。
+    static func isRedColorHex(_ raw: String) -> Bool {
+        var hex = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        guard hex.count == 6 || hex.count == 8 else { return false }
+        let rgbPart = hex.count == 8 ? String(hex.dropFirst(2)) : hex
+        guard let value = UInt32(rgbPart, radix: 16) else { return false }
+        let r = (value >> 16) & 0xFF
+        let g = (value >> 8) & 0xFF
+        let b = value & 0xFF
+        return r >= 0xB0 && g <= 0x40 && b <= 0x40
     }
 
     // MARK: - Workbook / relationships
@@ -294,7 +326,7 @@ enum XlsxReader {
         return delegate.targets
     }
 
-    private static func parseSharedStrings(_ data: Data) throws -> [String] {
+    private static func parseSharedStrings(_ data: Data) throws -> [SharedStringEntry] {
         let delegate = SharedStringsXMLDelegate()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
@@ -305,7 +337,7 @@ enum XlsxReader {
         guard ok else {
             throw XlsxReadError.xmlParseFailed("sharedStrings.xml")
         }
-        return delegate.strings
+        return delegate.entries
     }
 
     private static func normalizedWorkbookTarget(_ target: String) -> String {
@@ -323,7 +355,7 @@ enum XlsxReader {
     private static func parseWorksheet(
         _ data: Data,
         name: String,
-        sharedStrings: [String]
+        sharedStrings: [SharedStringEntry]
     ) throws -> XlsxSheet {
         let delegate = WorksheetXMLDelegate(sharedStrings: sharedStrings)
         let parser = XMLParser(data: data)
@@ -492,14 +524,32 @@ private final class RelationshipsXMLDelegate: NSObject, XMLParserDelegate {
     }
 }
 
+private struct SharedStringEntry {
+    let text: String
+    let redHighlights: [String]
+}
+
 private final class SharedStringsXMLDelegate: NSObject, XMLParserDelegate {
-    var strings: [String] = []
+    var entries: [SharedStringEntry] = []
     var failureMessage: String?
 
     private var current = ""
+    private var currentRedHighlights: [String] = []
+    private var currentRedBuffer = ""
     private var insideSharedString = false
     private var insidePhoneticRun = false
+    private var insideRun = false
+    private var insideRunProps = false
+    private var currentRunIsRed = false
     private var insideText = false
+
+    private func flushRedBuffer() {
+        let trimmed = currentRedBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            currentRedHighlights.append(trimmed)
+        }
+        currentRedBuffer = ""
+    }
 
     func parser(
         _ parser: XMLParser,
@@ -511,11 +561,37 @@ private final class SharedStringsXMLDelegate: NSObject, XMLParserDelegate {
         switch elementName {
         case "si":
             current = ""
+            currentRedHighlights = []
+            currentRedBuffer = ""
             insideSharedString = true
+            insideRun = false
+            insideRunProps = false
+            currentRunIsRed = false
         case "rPh":
             insidePhoneticRun = true
+        case "r":
+            if insideSharedString, !insidePhoneticRun {
+                insideRun = true
+                insideRunProps = false
+                currentRunIsRed = false
+            }
+        case "rPr":
+            if insideRun, !insidePhoneticRun {
+                insideRunProps = true
+            }
+        case "color":
+            if insideRunProps, !insidePhoneticRun, let rgb = attributeDict["rgb"] {
+                if XlsxReader.isRedColorHex(rgb) {
+                    currentRunIsRed = true
+                }
+            }
         case "t":
-            insideText = true
+            if insideSharedString, !insidePhoneticRun {
+                if insideRun, !currentRunIsRed, !currentRedBuffer.isEmpty {
+                    flushRedBuffer()
+                }
+                insideText = true
+            }
         default:
             break
         }
@@ -524,6 +600,9 @@ private final class SharedStringsXMLDelegate: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if insideSharedString, insideText, !insidePhoneticRun {
             current += string
+            if insideRun, currentRunIsRed {
+                currentRedBuffer += string
+            }
         }
     }
 
@@ -536,11 +615,24 @@ private final class SharedStringsXMLDelegate: NSObject, XMLParserDelegate {
         switch elementName {
         case "t":
             insideText = false
+        case "rPr":
+            insideRunProps = false
+        case "r":
+            if insideRun {
+                if !currentRunIsRed {
+                    flushRedBuffer()
+                }
+                insideRun = false
+                insideRunProps = false
+                currentRunIsRed = false
+            }
         case "rPh":
             insidePhoneticRun = false
         case "si":
-            strings.append(current)
+            flushRedBuffer()
+            entries.append(SharedStringEntry(text: current, redHighlights: currentRedHighlights))
             current = ""
+            currentRedHighlights = []
             insideSharedString = false
         default:
             break
@@ -553,7 +645,7 @@ private final class SharedStringsXMLDelegate: NSObject, XMLParserDelegate {
 }
 
 private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
-    let sharedStrings: [String]
+    let sharedStrings: [SharedStringEntry]
     var rows: [XlsxRow] = []
     var failureMessage: String?
 
@@ -563,14 +655,28 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
     private var currentCellType: String?
     private var currentCellStyle: Int?
     private var currentCellValue = ""
+    private var currentInlineRedHighlights: [String] = []
+    private var currentInlineRedBuffer = ""
     private var currentCellIndex = 0
     private var insideValue = false
     private var insideInlineString = false
+    private var insideInlinePhoneticRun = false
+    private var insideInlineRun = false
+    private var insideInlineRunProps = false
+    private var currentInlineRunIsRed = false
     private var insideInlineText = false
     private var currentRowHidden = false
 
-    init(sharedStrings: [String]) {
+    init(sharedStrings: [SharedStringEntry]) {
         self.sharedStrings = sharedStrings
+    }
+
+    private func flushInlineRedBuffer() {
+        let trimmed = currentInlineRedBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            currentInlineRedHighlights.append(trimmed)
+        }
+        currentInlineRedBuffer = ""
     }
 
     func parser(
@@ -597,20 +703,56 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
             currentCellType = attributeDict["t"]
             currentCellStyle = attributeDict["s"].flatMap(Int.init)
             currentCellValue = ""
+            currentInlineRedHighlights = []
+            currentInlineRedBuffer = ""
         case "v":
             insideValue = true
         case "is":
             insideInlineString = true
+            insideInlinePhoneticRun = false
+            insideInlineRun = false
+            insideInlineRunProps = false
+            currentInlineRunIsRed = false
+            currentInlineRedHighlights = []
+            currentInlineRedBuffer = ""
+        case "rPh":
+            if insideInlineString { insideInlinePhoneticRun = true }
+        case "r":
+            if insideInlineString, !insideInlinePhoneticRun {
+                insideInlineRun = true
+                insideInlineRunProps = false
+                currentInlineRunIsRed = false
+            }
+        case "rPr":
+            if insideInlineRun, !insideInlinePhoneticRun {
+                insideInlineRunProps = true
+            }
+        case "color":
+            if insideInlineRunProps, !insideInlinePhoneticRun, let rgb = attributeDict["rgb"] {
+                if XlsxReader.isRedColorHex(rgb) {
+                    currentInlineRunIsRed = true
+                }
+            }
         case "t":
-            if insideInlineString { insideInlineText = true }
+            if insideInlineString, !insideInlinePhoneticRun {
+                if insideInlineRun, !currentInlineRunIsRed, !currentInlineRedBuffer.isEmpty {
+                    flushInlineRedBuffer()
+                }
+                insideInlineText = true
+            }
         default:
             break
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if insideValue || insideInlineText {
+        if insideValue {
             currentCellValue += string
+        } else if insideInlineText, !insideInlinePhoneticRun {
+            currentCellValue += string
+            if insideInlineRun, currentInlineRunIsRed {
+                currentInlineRedBuffer += string
+            }
         }
     }
 
@@ -625,16 +767,33 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
             insideValue = false
         case "t":
             insideInlineText = false
+        case "rPr":
+            insideInlineRunProps = false
+        case "r":
+            if insideInlineRun {
+                if !currentInlineRunIsRed {
+                    flushInlineRedBuffer()
+                }
+                insideInlineRun = false
+                insideInlineRunProps = false
+                currentInlineRunIsRed = false
+            }
+        case "rPh":
+            insideInlinePhoneticRun = false
         case "is":
+            flushInlineRedBuffer()
             insideInlineString = false
+            insideInlinePhoneticRun = false
         case "c":
             if let column = currentCellColumn {
                 var value = currentCellValue
+                var redHighlights = currentInlineRedHighlights
                 if currentCellType == "s" {
                     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
                         if let index = Int(trimmed), sharedStrings.indices.contains(index) {
-                            value = sharedStrings[index]
+                            value = sharedStrings[index].text
+                            redHighlights = sharedStrings[index].redHighlights
                         } else {
                             failureMessage = "sharedString 索引越界：\(trimmed)"
                             parser.abortParsing()
@@ -646,13 +805,16 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
                     column: column,
                     value: value,
                     type: currentCellType,
-                    styleIndex: currentCellStyle
+                    styleIndex: currentCellStyle,
+                    redHighlights: redHighlights
                 )
             }
             currentCellColumn = nil
             currentCellType = nil
             currentCellStyle = nil
             currentCellValue = ""
+            currentInlineRedHighlights = []
+            currentInlineRedBuffer = ""
         case "row":
             if currentRowNumber > 0 {
                 rows.append(XlsxRow(

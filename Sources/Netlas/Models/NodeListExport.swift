@@ -62,7 +62,7 @@ enum NodeListExport {
         }
         return [
             project.name,
-            project.caseNumber ?? "",
+            project.effectiveCaseNumber ?? "",
             node.title,
             node.kind.label,
             node.status.label,
@@ -285,6 +285,7 @@ enum CRC32 {
 enum XlsxCellValue: Equatable {
     case text(String)
     case integer(Int)
+    case number(Double)
     case dateSerial(Int)
 }
 
@@ -302,7 +303,7 @@ struct XlsxSheetSpec {
 extension XlsxWriter {
     private static let multiSheetStyles = """
     <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-    <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><bottom style="thin"><color auto="1"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
+    <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F7"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><bottom style="thin"><color auto="1"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
     """
 
     static func makeMultiSheetXLSX(sheets: [XlsxSheetSpec]) -> Data {
@@ -456,6 +457,20 @@ extension XlsxWriter {
                 xml += "\" s=\"3\"><v>"
                 xml += String(number)
                 xml += "</v></c>"
+            case .number(let number):
+                if number.isFinite {
+                    xml += "<c r=\""
+                    xml += col
+                    xml += rowStr
+                    xml += "\" s=\"4\"><v>"
+                    xml += formatNumericCell(number)
+                    xml += "</v></c>"
+                } else {
+                    xml += "<c r=\""
+                    xml += col
+                    xml += rowStr
+                    xml += "\" s=\"4\"/>"
+                }
             case .dateSerial(let serial):
                 xml += "<c r=\""
                 xml += col
@@ -466,5 +481,23 @@ extension XlsxWriter {
             }
         }
         xml += "</row>"
+    }
+
+    private static func formatNumericCell(_ raw: Double) -> String {
+        let normalized = raw == 0 ? 0.0 : raw
+        let absVal = abs(normalized)
+        if absVal < 1e15 {
+            let scaled = (normalized * 100).rounded()
+            if abs(scaled - normalized * 100) < 1e-6 {
+                var formatted = String(format: "%.2f", normalized)
+                if formatted.hasSuffix(".00") {
+                    formatted.removeLast(3)
+                } else if formatted.hasSuffix("0") {
+                    formatted.removeLast()
+                }
+                return formatted == "-0" ? "0" : formatted
+            }
+        }
+        return String(normalized)
     }
 }

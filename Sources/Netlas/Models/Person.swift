@@ -9,23 +9,31 @@ struct Person: Identifiable, Codable, Equatable, Hashable {
     var kind: PersonKind
     var phone: String?
     var note: String?
+    /// 所属律所（主要供律师类型使用）；v3 及更旧数据无此字段，解码为 nil。
+    var lawFirm: String?
+    /// 曾用名 / 简称 / 别名列表（用于检索与快速定位）；v3 及更旧数据无此字段，解码为空数组。
+    var aliases: [String]
 
     init(
         id: UUID = UUID(),
         name: String,
         kind: PersonKind = .natural,
         phone: String? = nil,
-        note: String? = nil
+        note: String? = nil,
+        lawFirm: String? = nil,
+        aliases: [String] = []
     ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.phone = phone
         self.note = note
+        self.lawFirm = lawFirm
+        self.aliases = aliases
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, phone, note
+        case id, name, kind, phone, note, lawFirm, aliases
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +44,20 @@ struct Person: Identifiable, Codable, Equatable, Hashable {
         self.kind = container.decodeEnumOrDefault(PersonKind.self, forKey: .kind, default: .natural)
         self.phone = try container.decodeIfPresent(String.self, forKey: .phone)
         self.note = try container.decodeIfPresent(String.self, forKey: .note)
+        self.lawFirm = try container.decodeIfPresent(String.self, forKey: .lawFirm)
+        self.aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
+    }
+
+    /// 跨姓名、律所、电话、备注与别名的不区分大小写检索匹配。
+    func matches(query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if name.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let lawFirm, lawFirm.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let phone, phone.localizedCaseInsensitiveContains(trimmed) { return true }
+        if let note, note.localizedCaseInsensitiveContains(trimmed) { return true }
+        if aliases.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) { return true }
+        return false
     }
 
     /// 迁移推断：名称带机构后缀（公司/集团/银行等）按法人处理，其余按自然人。
@@ -51,6 +73,8 @@ enum PersonKind: String, Codable, CaseIterable, Identifiable {
     case natural
     case legalEntity
     case otherOrganization
+    case lawyer
+    case internalContact
 
     var id: String { rawValue }
 
@@ -59,6 +83,16 @@ enum PersonKind: String, Codable, CaseIterable, Identifiable {
         case .natural: return "自然人"
         case .legalEntity: return "法人"
         case .otherOrganization: return "其他组织"
+        case .lawyer: return "律师"
+        case .internalContact: return "内部联系人"
+        }
+    }
+
+    /// 自然人 / 律师 / 内部联系人属于个人实体，法人 / 其他组织属于机构实体。
+    var isIndividual: Bool {
+        switch self {
+        case .natural, .lawyer, .internalContact: return true
+        case .legalEntity, .otherOrganization: return false
         }
     }
 }

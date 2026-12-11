@@ -1,9 +1,11 @@
 import Foundation
 
-/// 利害冲突等级：直接冲突（同一人在两案分居我方与对方）vs 关联方冲突（1 跳人员关系串联我方与对方）。
+/// 利害冲突等级：直接冲突（同一人在两案分居我方与对方）、关联方冲突（1 跳人员关系串联我方与对方），
+/// 以及软提示（对方代理律师曾代理我方）。
 enum InterestConflictKind: Int, Comparable, Hashable, Sendable {
     case direct = 0
     case relatedParty = 1
+    case opposingLawyerPriorOurs = 2
 
     static func < (lhs: InterestConflictKind, rhs: InterestConflictKind) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -13,8 +15,11 @@ enum InterestConflictKind: Int, Comparable, Hashable, Sendable {
         switch self {
         case .direct: return "直接利益冲突"
         case .relatedParty: return "关联方冲突"
+        case .opposingLawyerPriorOurs: return "对方律师曾代理我方"
         }
     }
+
+    var isSoftHint: Bool { self == .opposingLawyerPriorOurs }
 }
 
 /// 单条利害冲突记录（纯派生，不落盘）。
@@ -33,17 +38,21 @@ struct InterestConflict: Identifiable, Hashable, Sendable {
     let summary: String
     /// 是否涉及已归档案件（历史利害冲突审查仍需标记，便于界面提示）。
     let involvesArchivedProject: Bool
+
+    /// 是否为经办律师侧软提示（不计入核心当事人利益冲突）。
+    var isSoftHint: Bool { kind == .opposingLawyerPriorOurs }
 }
 
-/// 纯计算利害冲突引擎：只依赖项目当事人引用与人员关系，不落盘、不依赖 UI 状态。
+/// 纯计算利害冲突引擎：核心冲突只依赖当事人引用与人员关系，软提示只依赖代理律师引用；不落盘、不依赖 UI 状态。
 enum InterestConflictEngine {
     private typealias PartyEntry = (project: Project, reference: PartyReference)
     private typealias SideEndpoint = (
         projectID: UUID, projectName: String, isArchived: Bool,
         personName: String, ref: PartyReference
     )
+    private typealias ProjectSummary = (id: UUID, name: String, isArchived: Bool)
 
-    /// 扫描全部在办/归档案件，检出直接与 1 跳关联方冲突。
+    /// 扫描全部在办/归档案件，检出直接冲突、1 跳关联方冲突及代理律师软提示。
     static func detect(in data: AppData, includeArchived: Bool = true) -> [InterestConflict] {
         let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let projects = (includeArchived ? data.projects : data.projects.filter { !$0.isArchived })
@@ -51,6 +60,9 @@ enum InterestConflictEngine {
 
         var ourEntries: [PartyEntry] = []
         var opposingByPerson: [UUID: [PartyEntry]] = [:]
+        var ourLawyerEntries: [(project: ProjectSummary, personID: UUID)] = []
+        var opposingLawyerByPerson: [UUID: [ProjectSummary]] = [:]
+
         for project in projects {
             for reference in project.parties.sorted(by: { uuidLessThan($0.personId, $1.personId) })
             where personByID[reference.personId] != nil {
@@ -58,6 +70,20 @@ enum InterestConflictEngine {
                 case .ours: ourEntries.append((project, reference))
                 case .opposing: opposingByPerson[reference.personId, default: []].append((project, reference))
                 case .other, .none: continue
+                }
+            }
+            if !project.handlers.isEmpty {
+                let summary: ProjectSummary = (project.id, project.name, project.isArchived)
+                for handler in project.handlers.sorted(by: { uuidLessThan($0.personId, $1.personId) })
+                where personByID[handler.personId] != nil {
+                    switch handler.role {
+                    case .ourLawyer:
+                        ourLawyerEntries.append((summary, handler.personId))
+                    case .opposingLawyer:
+                        opposingLawyerByPerson[handler.personId, default: []].append(summary)
+                    case .internalContact:
+                        continue
+                    }
                 }
             }
         }
@@ -90,14 +116,31 @@ enum InterestConflictEngine {
                 }
             }
         }
+
+        for ourLawyer in ourLawyerEntries {
+            guard let lawyerPerson = personByID[ourLawyer.personID] else { continue }
+            for opposingProject in opposingLawyerByPerson[ourLawyer.personID] ?? []
+            where ourLawyer.project.id != opposingProject.id {
+                appendLawyerSoftHint(
+                    personID: ourLawyer.personID,
+                    personName: lawyerPerson.name,
+                    ourProject: ourLawyer.project,
+                    opposingProject: opposingProject,
+                    seenIDs: &seenIDs,
+                    into: &conflicts
+                )
+            }
+        }
+
         return conflicts.sorted(by: conflictComesBefore)
     }
 
-    /// 保存前实时预检：仅计算涉及草稿项目的冲突，不克隆 AppData 也不扫描无关项目对，
+    /// 保存前实时预检：仅计算涉及草稿项目的冲突（含代理律师软提示），不克隆 AppData 也不扫描无关项目对，
     /// 与全库 `detect` 按 `draftProjectID` 过滤的结果严格逐项等价。
     static func detectForDraft(
         projectID: UUID?,
         draftParties: [PartyReference],
+        draftHandlers: [CaseHandlerReference] = [],
         draftName: String? = nil,
         in data: AppData
     ) -> [InterestConflict] {
@@ -118,7 +161,22 @@ enum InterestConflictEngine {
                 continue
             }
         }
-        guard !draftPersonIDs.isEmpty else { return [] }
+
+        var draftOurLawyerIDSet: Set<UUID> = []
+        var draftOpposingLawyerIDSet: Set<UUID> = []
+        for handler in draftHandlers {
+            switch handler.role {
+            case .ourLawyer:
+                draftOurLawyerIDSet.insert(handler.personId)
+            case .opposingLawyer:
+                draftOpposingLawyerIDSet.insert(handler.personId)
+            case .internalContact:
+                continue
+            }
+        }
+        guard !draftPersonIDs.isEmpty || !draftOurLawyerIDSet.isEmpty || !draftOpposingLawyerIDSet.isEmpty else {
+            return []
+        }
 
         let resolvedName = draftName.trimmedNonEmpty
         let draftProjectID: UUID
@@ -135,14 +193,18 @@ enum InterestConflictEngine {
             draftProjectIsArchived = false
         }
 
-        // 只收集与草稿当事人直接相连的人员关系，避免对全库关系排序建表
-        var relevantRelations = data.personRelations.filter {
-            $0.fromId != $0.toId && (draftPersonIDs.contains($0.fromId) || draftPersonIDs.contains($0.toId))
+        var relevantRelations: [PersonRelation] = []
+        if !draftPersonIDs.isEmpty {
+            relevantRelations = data.personRelations.filter {
+                $0.fromId != $0.toId && (draftPersonIDs.contains($0.fromId) || draftPersonIDs.contains($0.toId))
+            }
+            if relevantRelations.count > 1 { relevantRelations.sort(by: relationComesBefore) }
         }
-        if relevantRelations.count > 1 { relevantRelations.sort(by: relationComesBefore) }
 
         var relationsByDraftPerson: [UUID: [PersonRelation]] = [:]
         var neededPersonIDs = draftPersonIDs
+        neededPersonIDs.formUnion(draftOurLawyerIDSet)
+        neededPersonIDs.formUnion(draftOpposingLawyerIDSet)
         for relation in relevantRelations {
             if draftPersonIDs.contains(relation.fromId) {
                 relationsByDraftPerson[relation.fromId, default: []].append(relation)
@@ -162,13 +224,22 @@ enum InterestConflictEngine {
 
         let draftOurs = rawDraftOurs.filter { personByID[$0.personId] != nil }.sorted { uuidLessThan($0.personId, $1.personId) }
         let draftOpposing = rawDraftOpposing.filter { personByID[$0.personId] != nil }.sorted { uuidLessThan($0.personId, $1.personId) }
-        guard !draftOurs.isEmpty || !draftOpposing.isEmpty else { return [] }
+        let draftOurLawyers = draftOurLawyerIDSet.filter { personByID[$0] != nil }.sorted(by: uuidLessThan)
+        let draftOpposingLawyers = draftOpposingLawyerIDSet.filter { personByID[$0] != nil }.sorted(by: uuidLessThan)
+        guard !draftOurs.isEmpty || !draftOpposing.isEmpty || !draftOurLawyers.isEmpty || !draftOpposingLawyers.isEmpty else {
+            return []
+        }
 
         let wantOtherOpposingIDs = expandOneHopIDs(from: draftOurs, relationsByPerson: relationsByDraftPerson, personByID: personByID)
         let wantOtherOurIDs = expandOneHopIDs(from: draftOpposing, relationsByPerson: relationsByDraftPerson, personByID: personByID)
+        let wantOtherOpposingLawyers = Set(draftOurLawyers)
+        let wantOtherOurLawyers = Set(draftOpposingLawyers)
 
         var otherOpposingByPerson: [UUID: [PartyEntry]] = [:]
         var otherOurByPerson: [UUID: [PartyEntry]] = [:]
+        var otherOpposingLawyerProjects: [UUID: [ProjectSummary]] = [:]
+        var otherOurLawyerProjects: [UUID: [ProjectSummary]] = [:]
+
         for project in data.projects where project.id != draftProjectID {
             for ref in project.parties {
                 if ref.side == .opposing, wantOtherOpposingIDs.contains(ref.personId) {
@@ -177,9 +248,21 @@ enum InterestConflictEngine {
                     otherOurByPerson[ref.personId, default: []].append((project, ref))
                 }
             }
+            if !project.handlers.isEmpty && (!wantOtherOpposingLawyers.isEmpty || !wantOtherOurLawyers.isEmpty) {
+                let summary: ProjectSummary = (project.id, project.name, project.isArchived)
+                for handler in project.handlers {
+                    if handler.role == .opposingLawyer, wantOtherOpposingLawyers.contains(handler.personId) {
+                        otherOpposingLawyerProjects[handler.personId, default: []].append(summary)
+                    } else if handler.role == .ourLawyer, wantOtherOurLawyers.contains(handler.personId) {
+                        otherOurLawyerProjects[handler.personId, default: []].append(summary)
+                    }
+                }
+            }
         }
         sortEntriesByProjectID(&otherOpposingByPerson)
         sortEntriesByProjectID(&otherOurByPerson)
+        sortSummariesByProjectID(&otherOpposingLawyerProjects)
+        sortSummariesByProjectID(&otherOurLawyerProjects)
 
         var conflicts: [InterestConflict] = []
         var seenIDs: Set<String> = []
@@ -224,6 +307,36 @@ enum InterestConflictEngine {
                 }
             }
         }
+
+        // 代理律师软提示：双向对称
+        let draftSummary: ProjectSummary = (draftProjectID, draftProjectName, draftProjectIsArchived)
+        for lawyerID in draftOurLawyers {
+            guard let lawyerPerson = personByID[lawyerID] else { continue }
+            for opposingProject in otherOpposingLawyerProjects[lawyerID] ?? [] {
+                appendLawyerSoftHint(
+                    personID: lawyerID,
+                    personName: lawyerPerson.name,
+                    ourProject: draftSummary,
+                    opposingProject: opposingProject,
+                    seenIDs: &seenIDs,
+                    into: &conflicts
+                )
+            }
+        }
+        for lawyerID in draftOpposingLawyers {
+            guard let lawyerPerson = personByID[lawyerID] else { continue }
+            for ourProject in otherOurLawyerProjects[lawyerID] ?? [] {
+                appendLawyerSoftHint(
+                    personID: lawyerID,
+                    personName: lawyerPerson.name,
+                    ourProject: ourProject,
+                    opposingProject: draftSummary,
+                    seenIDs: &seenIDs,
+                    into: &conflicts
+                )
+            }
+        }
+
         return conflicts.sorted(by: conflictComesBefore)
     }
 
@@ -263,6 +376,12 @@ enum InterestConflictEngine {
     private static func sortEntriesByProjectID(_ map: inout [UUID: [PartyEntry]]) {
         for key in map.keys where map[key]!.count > 1 {
             map[key]!.sort { uuidLessThan($0.project.id, $1.project.id) }
+        }
+    }
+
+    private static func sortSummariesByProjectID(_ map: inout [UUID: [ProjectSummary]]) {
+        for key in map.keys where map[key]!.count > 1 {
+            map[key]!.sort { uuidLessThan($0.id, $1.id) }
         }
     }
 
@@ -314,6 +433,33 @@ enum InterestConflictEngine {
             relationNote: relation.note,
             summary: "我方「\(our.personName)」与「\(opposing.projectName)」对方「\(opposing.personName)」存在「\(relation.type.label)」关系",
             involvesArchivedProject: our.isArchived || opposing.isArchived
+        ))
+    }
+
+    @inline(__always)
+    private static func appendLawyerSoftHint(
+        personID: UUID,
+        personName: String,
+        ourProject: ProjectSummary,
+        opposingProject: ProjectSummary,
+        seenIDs: inout Set<String>,
+        into conflicts: inout [InterestConflict]
+    ) {
+        let conflictID = "lawyer-hint-\(personID.uuidString)-\(ourProject.id.uuidString)-\(opposingProject.id.uuidString)"
+        guard seenIDs.insert(conflictID).inserted else { return }
+        conflicts.append(InterestConflict(
+            id: conflictID,
+            kind: .opposingLawyerPriorOurs,
+            ourProjectID: ourProject.id,
+            ourPersonID: personID,
+            ourRole: nil,
+            opposingProjectID: opposingProject.id,
+            opposingPersonID: personID,
+            opposingRole: nil,
+            relationType: nil,
+            relationNote: nil,
+            summary: "律师「\(personName)」在「\(opposingProject.name)」为对方代理律师，但在「\(ourProject.name)」曾为我方代理律师",
+            involvesArchivedProject: ourProject.isArchived || opposingProject.isArchived
         ))
     }
 }

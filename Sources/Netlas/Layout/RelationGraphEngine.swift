@@ -206,6 +206,61 @@ enum RelationGraphEngine {
         let isCrossProject: Bool
         var label: String = ""
         var isConflictHighlight: Bool = false
+
+        var relationEdge: RelationEdge {
+            RelationEdge(
+                id: id,
+                sourceID: sourceID,
+                targetID: targetID,
+                kind: kind,
+                note: note,
+                linkCount: linkCount,
+                isCrossProject: isCrossProject,
+                label: label,
+                isConflictHighlight: isConflictHighlight
+            )
+        }
+    }
+
+    private static func rawEdgeDeterministicOrder(_ lhs: RawEdge, _ rhs: RawEdge) -> Bool {
+        let lPrio = linkKindSortPriority(lhs.kind)
+        let rPrio = linkKindSortPriority(rhs.kind)
+        if lPrio != rPrio { return lPrio < rPrio }
+        if lhs.sourceID.uuidString != rhs.sourceID.uuidString {
+            return lhs.sourceID.uuidString < rhs.sourceID.uuidString
+        }
+        if lhs.targetID.uuidString != rhs.targetID.uuidString {
+            return lhs.targetID.uuidString < rhs.targetID.uuidString
+        }
+        return lhs.id < rhs.id
+    }
+
+    private static func projectRelationItem(
+        project: Project,
+        hop: Int,
+        side: RelationSide,
+        parentHopItemID: UUID?,
+        nodes: [Node],
+        now: Date
+    ) -> RelationItem {
+        RelationItem(
+            id: project.id,
+            hop: hop,
+            side: side,
+            title: project.name,
+            caseName: project.name,
+            caseNumber: project.caseNumber,
+            color: project.color,
+            customColorHex: project.customColorHex,
+            isArchived: project.isArchived,
+            yearLabel: projectYearLabel(project: project, nodes: nodes, fallback: now),
+            status: nil,
+            deadlineKind: nil,
+            isOverdue: nodes.contains { $0.isOverdue(relativeTo: now, calendar: gregorianCalendar) },
+            parentHopItemID: parentHopItemID,
+            nodeCount: nodes.count,
+            attachmentCount: nodes.reduce(0) { $0 + $1.attachments.count + $1.documentLinks.count }
+        )
     }
 
     private static func extractNodeSubgraph(
@@ -216,8 +271,8 @@ enum RelationGraphEngine {
         data: AppData,
         now: Date
     ) -> RelationSubgraph {
-        let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
-        let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
+        let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let nodeByID = Dictionary(data.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         guard let centerNode = nodeByID[centerID] else {
             return RelationSubgraph(
@@ -290,18 +345,7 @@ enum RelationGraphEngine {
         }
 
         // 按确定性顺序排列边（先决依赖优先，便于 hop-2 归属到因果父节点）
-        rawEdges.sort { lhs, rhs in
-            let lPrio = linkKindSortPriority(lhs.kind)
-            let rPrio = linkKindSortPriority(rhs.kind)
-            if lPrio != rPrio { return lPrio < rPrio }
-            if lhs.sourceID.uuidString != rhs.sourceID.uuidString {
-                return lhs.sourceID.uuidString < rhs.sourceID.uuidString
-            }
-            if lhs.targetID.uuidString != rhs.targetID.uuidString {
-                return lhs.targetID.uuidString < rhs.targetID.uuidString
-            }
-            return lhs.id < rhs.id
-        }
+        rawEdges.sort(by: rawEdgeDeterministicOrder)
 
         // 建立邻接表
         var adjacency: [UUID: [RawEdge]] = [:]
@@ -381,17 +425,7 @@ enum RelationGraphEngine {
         let includedIDs = Set(items.map(\.id))
         let edges: [RelationEdge] = rawEdges
             .filter { includedIDs.contains($0.sourceID) && includedIDs.contains($0.targetID) }
-            .map {
-                RelationEdge(
-                    id: $0.id,
-                    sourceID: $0.sourceID,
-                    targetID: $0.targetID,
-                    kind: $0.kind,
-                    note: $0.note,
-                    linkCount: $0.linkCount,
-                    isCrossProject: $0.isCrossProject
-                )
-            }
+            .map(\.relationEdge)
 
         return RelationSubgraph(
             focus: .node(centerID),
@@ -414,7 +448,7 @@ enum RelationGraphEngine {
         data: AppData,
         now: Date
     ) -> RelationSubgraph {
-        let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
+        let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard projectByID[centerID] != nil else {
             return RelationSubgraph(
                 focus: .project(centerID),
@@ -425,7 +459,7 @@ enum RelationGraphEngine {
             )
         }
 
-        let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
+        let nodeByID = Dictionary(data.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
 
         // 1. 将所有跨案 NodeLink 聚合为案件级 RelationEdge
@@ -530,7 +564,7 @@ enum RelationGraphEngine {
         }
 
         if includePartyLinks {
-            let personByID = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0) })
+            let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
             let conflictProjectPairs = Set(conflicts.map {
                 canonicalProjectPair($0.ourProjectID, $0.opposingProjectID)
@@ -668,18 +702,7 @@ enum RelationGraphEngine {
             }
         }
 
-        rawEdges.sort { lhs, rhs in
-            let lPrio = linkKindSortPriority(lhs.kind)
-            let rPrio = linkKindSortPriority(rhs.kind)
-            if lPrio != rPrio { return lPrio < rPrio }
-            if lhs.sourceID.uuidString != rhs.sourceID.uuidString {
-                return lhs.sourceID.uuidString < rhs.sourceID.uuidString
-            }
-            if lhs.targetID.uuidString != rhs.targetID.uuidString {
-                return lhs.targetID.uuidString < rhs.targetID.uuidString
-            }
-            return lhs.id < rhs.id
-        }
+        rawEdges.sort(by: rawEdgeDeterministicOrder)
 
         var adjacency: [UUID: [RawEdge]] = [:]
         for edge in rawEdges {
@@ -745,27 +768,13 @@ enum RelationGraphEngine {
         items.reserveCapacity(finalHopOf.count)
         for (id, hop) in finalHopOf {
             guard let project = projectByID[id] else { continue }
-            let projectNodes = nodesByProject[id] ?? []
-            let overdue = projectNodes.contains { $0.isOverdue(relativeTo: now, calendar: gregorianCalendar) }
-            items.append(RelationItem(
-                id: id,
+            items.append(projectRelationItem(
+                project: project,
                 hop: hop,
                 side: finalSideOf[id] ?? .lateral,
-                title: project.name,
-                caseName: project.name,
-                caseNumber: project.caseNumber,
-                color: project.color,
-                customColorHex: project.customColorHex,
-                isArchived: project.isArchived,
-                yearLabel: projectYearLabel(project: project, nodes: projectNodes, fallback: now),
-                status: nil,
-                deadlineKind: nil,
-                isOverdue: overdue,
                 parentHopItemID: finalParentOf[id],
-                nodeCount: projectNodes.count,
-                attachmentCount: projectNodes.reduce(0) {
-                    $0 + $1.attachments.count + $1.documentLinks.count
-                }
+                nodes: nodesByProject[id] ?? [],
+                now: now
             ))
         }
         items.sort(by: itemDeterministicOrder)
@@ -773,19 +782,7 @@ enum RelationGraphEngine {
         let includedIDs = Set(items.map(\.id))
         let edges: [RelationEdge] = rawEdges
             .filter { includedIDs.contains($0.sourceID) && includedIDs.contains($0.targetID) }
-            .map {
-                RelationEdge(
-                    id: $0.id,
-                    sourceID: $0.sourceID,
-                    targetID: $0.targetID,
-                    kind: $0.kind,
-                    note: $0.note,
-                    linkCount: $0.linkCount,
-                    isCrossProject: $0.isCrossProject,
-                    label: $0.label,
-                    isConflictHighlight: $0.isConflictHighlight
-                )
-            }
+            .map(\.relationEdge)
 
         let budgeted = pruneToBudget(
             items: items,
@@ -804,6 +801,24 @@ enum RelationGraphEngine {
 
     // MARK: - Person (Unified People) Mode Extraction
 
+    /// 人员模式图顶点键：隔离 Person.id 与 Project.id，避免跨实体 UUID 碰撞。
+    private enum EntityKey: Hashable {
+        case person(UUID)
+        case project(UUID)
+
+        var rawID: UUID {
+            switch self {
+            case .person(let id), .project(let id): return id
+            }
+        }
+    }
+
+    private struct KeyedRawEdge {
+        let sourceKey: EntityKey
+        let targetKey: EntityKey
+        let raw: RawEdge
+    }
+
     private static func extractPersonSubgraph(
         centerID: UUID,
         maxHops: Int?,
@@ -811,7 +826,7 @@ enum RelationGraphEngine {
         data: AppData,
         now: Date
     ) -> RelationSubgraph {
-        let personByID = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0) })
+        let personByID = Dictionary(data.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard personByID[centerID] != nil else {
             return RelationSubgraph(
                 focus: .person(centerID),
@@ -822,7 +837,7 @@ enum RelationGraphEngine {
             )
         }
 
-        let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
+        let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
         let conflicts = InterestConflictEngine.detect(in: data, includeArchived: includeArchived)
 
@@ -852,7 +867,7 @@ enum RelationGraphEngine {
         }
 
         var projectsByPerson: [UUID: Set<UUID>] = [:]
-        var rawEdges: [RawEdge] = []
+        var keyedEdges: [KeyedRawEdge] = []
         var seenEdgeIDs: Set<String> = []
 
         for project in data.projects {
@@ -863,17 +878,21 @@ enum RelationGraphEngine {
                 let roleText = reference.role?.label ?? "当事人"
                 let sideText = reference.side?.label ?? "未定"
                 let label = "\(roleText)·\(sideText)"
-                rawEdges.append(RawEdge(
-                    id: edgeID,
-                    sourceID: reference.personId,
-                    targetID: project.id,
-                    kind: .reference,
-                    note: label,
-                    linkCount: 1,
-                    isCrossProject: false,
-                    label: label,
-                    isConflictHighlight: conflictPersonProjectPairs.contains(
-                        personProjectKey(reference.personId, project.id)
+                keyedEdges.append(KeyedRawEdge(
+                    sourceKey: .person(reference.personId),
+                    targetKey: .project(project.id),
+                    raw: RawEdge(
+                        id: edgeID,
+                        sourceID: reference.personId,
+                        targetID: project.id,
+                        kind: .reference,
+                        note: label,
+                        linkCount: 1,
+                        isCrossProject: false,
+                        label: label,
+                        isConflictHighlight: conflictPersonProjectPairs.contains(
+                            personProjectKey(reference.personId, project.id)
+                        )
                     )
                 ))
             }
@@ -887,56 +906,55 @@ enum RelationGraphEngine {
             guard seenEdgeIDs.insert(edgeID).inserted else { continue }
             let label = relation.type.outgoingLabel
             let trimmedNote = relation.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            rawEdges.append(RawEdge(
-                id: edgeID,
-                sourceID: relation.fromId,
-                targetID: relation.toId,
-                kind: .reference,
-                note: trimmedNote.isEmpty ? label : trimmedNote,
-                linkCount: 1,
-                isCrossProject: false,
-                label: label,
-                isConflictHighlight: conflictRelationPairs.contains(
-                    personPairKey(relation.fromId, relation.toId, relation.type)
+            keyedEdges.append(KeyedRawEdge(
+                sourceKey: .person(relation.fromId),
+                targetKey: .person(relation.toId),
+                raw: RawEdge(
+                    id: edgeID,
+                    sourceID: relation.fromId,
+                    targetID: relation.toId,
+                    kind: .reference,
+                    note: trimmedNote.isEmpty ? label : trimmedNote,
+                    linkCount: 1,
+                    isCrossProject: false,
+                    label: label,
+                    isConflictHighlight: conflictRelationPairs.contains(
+                        personPairKey(relation.fromId, relation.toId, relation.type)
+                    )
                 )
             ))
         }
 
-        rawEdges.sort { lhs, rhs in
-            let lPrio = linkKindSortPriority(lhs.kind)
-            let rPrio = linkKindSortPriority(rhs.kind)
-            if lPrio != rPrio { return lPrio < rPrio }
-            if lhs.sourceID.uuidString != rhs.sourceID.uuidString {
-                return lhs.sourceID.uuidString < rhs.sourceID.uuidString
+        keyedEdges.sort { rawEdgeDeterministicOrder($0.raw, $1.raw) }
+
+        var adjacency: [EntityKey: [KeyedRawEdge]] = [:]
+        for edge in keyedEdges {
+            adjacency[edge.sourceKey, default: []].append(edge)
+            adjacency[edge.targetKey, default: []].append(edge)
+        }
+
+        func isArchivedKey(_ key: EntityKey) -> Bool {
+            switch key {
+            case .person: return false
+            case .project(let id): return projectByID[id]?.isArchived ?? false
             }
-            if lhs.targetID.uuidString != rhs.targetID.uuidString {
-                return lhs.targetID.uuidString < rhs.targetID.uuidString
-            }
-            return lhs.id < rhs.id
         }
 
-        var adjacency: [UUID: [RawEdge]] = [:]
-        for edge in rawEdges {
-            adjacency[edge.sourceID, default: []].append(edge)
-            adjacency[edge.targetID, default: []].append(edge)
-        }
-
-        func isArchivedID(_ id: UUID) -> Bool {
-            if personByID[id] != nil { return false }
-            return projectByID[id]?.isArchived ?? false
-        }
-
+        let centerKey = EntityKey.person(centerID)
         let (hopOf, sideOf, parentOf) = runBFS(
-            centerID: centerID,
+            centerID: centerKey,
             maxHops: maxHops,
             adjacency: adjacency,
+            endpoints: { ($0.sourceKey, $0.targetKey, $0.raw.kind) },
             includeArchived: includeArchived,
-            isArchived: isArchivedID,
-            sortKey: { id in
-                if let person = personByID[id] {
+            isArchived: isArchivedKey,
+            sortKey: { key in
+                switch key {
+                case .person(let id):
+                    guard let person = personByID[id] else { return ("", "", id.uuidString) }
                     return ("人员", person.name, id.uuidString)
-                }
-                if let project = projectByID[id] {
+                case .project(let id):
+                    guard let project = projectByID[id] else { return ("", "", id.uuidString) }
                     let year = projectYearLabel(
                         project: project,
                         nodes: nodesByProject[id] ?? [],
@@ -944,13 +962,12 @@ enum RelationGraphEngine {
                     )
                     return (year, project.name, id.uuidString)
                 }
-                return ("", "", id.uuidString)
             },
-            shouldExpand: { id, _ in
-                guard personByID[id] != nil else { return true }
-                let projectEdgeCount = (adjacency[id] ?? []).reduce(into: 0) { count, edge in
-                    let other = edge.sourceID == id ? edge.targetID : edge.sourceID
-                    if projectByID[other] != nil { count += 1 }
+            shouldExpand: { key, _ in
+                guard case .person = key else { return true }
+                let projectEdgeCount = (adjacency[key] ?? []).reduce(into: 0) { count, edge in
+                    let other = edge.sourceKey == key ? edge.targetKey : edge.sourceKey
+                    if case .project = other { count += 1 }
                 }
                 return projectEdgeCount <= 20
             }
@@ -961,15 +978,16 @@ enum RelationGraphEngine {
             hiddenArchivedCount = 0
         } else {
             let (fullHopOf, _, _) = runBFS(
-                centerID: centerID,
+                centerID: centerKey,
                 maxHops: maxHops,
                 adjacency: adjacency,
+                endpoints: { ($0.sourceKey, $0.targetKey, $0.raw.kind) },
                 includeArchived: true,
-                isArchived: isArchivedID,
-                sortKey: { id in ("", "", id.uuidString) }
+                isArchived: isArchivedKey,
+                sortKey: { key in ("", "", key.rawID.uuidString) }
             )
-            hiddenArchivedCount = fullHopOf.keys.reduce(into: 0) { count, id in
-                if id != centerID && isArchivedID(id) {
+            hiddenArchivedCount = fullHopOf.keys.reduce(into: 0) { count, key in
+                if key != centerKey && isArchivedKey(key) {
                     count += 1
                 }
             }
@@ -977,15 +995,17 @@ enum RelationGraphEngine {
 
         var items: [RelationItem] = []
         items.reserveCapacity(hopOf.count)
-        for (id, hop) in hopOf {
-            if let person = personByID[id] {
+        for (key, hop) in hopOf {
+            switch key {
+            case .person(let id):
+                guard let person = personByID[id] else { continue }
                 let caseCount = (projectsByPerson[id] ?? []).filter {
                     includeArchived || !(projectByID[$0]?.isArchived ?? false)
                 }.count
                 items.append(RelationItem(
                     id: id,
                     hop: hop,
-                    side: sideOf[id] ?? .lateral,
+                    side: sideOf[key] ?? .lateral,
                     title: person.name,
                     caseName: person.kind.label,
                     caseNumber: nil,
@@ -996,62 +1016,33 @@ enum RelationGraphEngine {
                     status: nil,
                     deadlineKind: nil,
                     isOverdue: false,
-                    parentHopItemID: parentOf[id],
+                    parentHopItemID: parentOf[key]?.rawID,
                     nodeCount: caseCount,
                     attachmentCount: 0,
                     isPerson: true,
                     personKind: person.kind,
                     conflictCount: conflictCountByPerson[id] ?? 0
                 ))
-            } else if let project = projectByID[id] {
-                let projectNodes = nodesByProject[id] ?? []
-                let overdue = projectNodes.contains {
-                    $0.isOverdue(relativeTo: now, calendar: gregorianCalendar)
-                }
-                items.append(RelationItem(
-                    id: id,
+            case .project(let id):
+                guard let project = projectByID[id] else { continue }
+                items.append(projectRelationItem(
+                    project: project,
                     hop: hop,
-                    side: sideOf[id] ?? .lateral,
-                    title: project.name,
-                    caseName: project.name,
-                    caseNumber: project.caseNumber,
-                    color: project.color,
-                    customColorHex: project.customColorHex,
-                    isArchived: project.isArchived,
-                    yearLabel: projectYearLabel(
-                        project: project,
-                        nodes: projectNodes,
-                        fallback: now
-                    ),
-                    status: nil,
-                    deadlineKind: nil,
-                    isOverdue: overdue,
-                    parentHopItemID: parentOf[id],
-                    nodeCount: projectNodes.count,
-                    attachmentCount: projectNodes.reduce(0) {
-                        $0 + $1.attachments.count + $1.documentLinks.count
-                    }
+                    side: sideOf[key] ?? .lateral,
+                    parentHopItemID: parentOf[key]?.rawID,
+                    nodes: nodesByProject[id] ?? [],
+                    now: now
                 ))
             }
         }
         items.sort(by: itemDeterministicOrder)
 
-        let includedIDs = Set(items.map(\.id))
-        let edges: [RelationEdge] = rawEdges
-            .filter { includedIDs.contains($0.sourceID) && includedIDs.contains($0.targetID) }
-            .map {
-                RelationEdge(
-                    id: $0.id,
-                    sourceID: $0.sourceID,
-                    targetID: $0.targetID,
-                    kind: $0.kind,
-                    note: $0.note,
-                    linkCount: $0.linkCount,
-                    isCrossProject: $0.isCrossProject,
-                    label: $0.label,
-                    isConflictHighlight: $0.isConflictHighlight
-                )
-            }
+        let includedKeys = Set(items.map {
+            $0.isPerson ? EntityKey.person($0.id) : EntityKey.project($0.id)
+        })
+        let edges: [RelationEdge] = keyedEdges
+            .filter { includedKeys.contains($0.sourceKey) && includedKeys.contains($0.targetKey) }
+            .map(\.raw.relationEdge)
 
         let directRelationIDs = Set(data.personRelations.compactMap { relation -> UUID? in
             if relation.fromId == centerID { return relation.toId }
@@ -1098,11 +1089,11 @@ enum RelationGraphEngine {
         }
 
         let ranked = items.sorted { lhs, rhs in
-            let lhsCenter = lhs.id == centerID ? 0 : 1
-            let rhsCenter = rhs.id == centerID ? 0 : 1
+            let lhsCenter = (lhs.id == centerID && lhs.hop == 0) ? 0 : 1
+            let rhsCenter = (rhs.id == centerID && rhs.hop == 0) ? 0 : 1
             if lhsCenter != rhsCenter { return lhsCenter < rhsCenter }
-            let lhsDirect = directRelationIDs.contains(lhs.id) ? 0 : 1
-            let rhsDirect = directRelationIDs.contains(rhs.id) ? 0 : 1
+            let lhsDirect = (lhs.isPerson && directRelationIDs.contains(lhs.id)) ? 0 : 1
+            let rhsDirect = (rhs.isPerson && directRelationIDs.contains(rhs.id)) ? 0 : 1
             let lhsConflict = conflictIDs.contains(lhs.id) || lhs.conflictCount > 0 ? 0 : 1
             let rhsConflict = conflictIDs.contains(rhs.id) || rhs.conflictCount > 0 ? 0 : 1
             if prioritizeDirectAndConflictBeforeHop {
@@ -1139,7 +1130,7 @@ enum RelationGraphEngine {
         items: [RelationItem]
     ) -> [RelationEdge] {
         guard edges.count > maxSubgraphEdges else { return edges }
-        let hopByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.hop) })
+        let hopByID = Dictionary(items.map { ($0.id, $0.hop) }, uniquingKeysWith: { min($0, $1) })
         let sorted = edges.sorted { lhs, rhs in
             let lhsConflict = lhs.isConflictHighlight || lhs.kind == .conflict
             let rhsConflict = rhs.isConflictHighlight || rhs.kind == .conflict
@@ -1170,26 +1161,49 @@ enum RelationGraphEngine {
         sortKey: (UUID) -> (String, String, String),
         shouldExpand: (UUID, Int) -> Bool = { _, _ in true }
     ) -> (hopOf: [UUID: Int], sideOf: [UUID: RelationSide], parentOf: [UUID: UUID]) {
-        var hopOf: [UUID: Int] = [centerID: 0]
-        var sideOf: [UUID: RelationSide] = [centerID: .center]
-        var parentOf: [UUID: UUID] = [:]
+        runBFS(
+            centerID: centerID,
+            maxHops: maxHops,
+            adjacency: adjacency,
+            endpoints: { ($0.sourceID, $0.targetID, $0.kind) },
+            includeArchived: includeArchived,
+            isArchived: isArchived,
+            sortKey: sortKey,
+            shouldExpand: shouldExpand
+        )
+    }
+
+    private static func runBFS<Vertex: Hashable, Edge>(
+        centerID: Vertex,
+        maxHops: Int?,
+        adjacency: [Vertex: [Edge]],
+        endpoints: (Edge) -> (source: Vertex, target: Vertex, kind: LinkKind),
+        includeArchived: Bool,
+        isArchived: (Vertex) -> Bool,
+        sortKey: (Vertex) -> (String, String, String),
+        shouldExpand: (Vertex, Int) -> Bool = { _, _ in true }
+    ) -> (hopOf: [Vertex: Int], sideOf: [Vertex: RelationSide], parentOf: [Vertex: Vertex]) {
+        var hopOf: [Vertex: Int] = [centerID: 0]
+        var sideOf: [Vertex: RelationSide] = [centerID: .center]
+        var parentOf: [Vertex: Vertex] = [:]
 
         // Hop 1 发现与方位判定
         let centerEdges = adjacency[centerID] ?? []
-        var hop1EdgeMap: [UUID: [RawEdge]] = [:]
+        var hop1EdgeMap: [Vertex: [(source: Vertex, target: Vertex, kind: LinkKind)]] = [:]
         for edge in centerEdges {
-            let other = edge.sourceID == centerID ? edge.targetID : edge.sourceID
+            let ep = endpoints(edge)
+            let other = ep.source == centerID ? ep.target : ep.source
             guard other != centerID else { continue }
             if !includeArchived && isArchived(other) { continue }
-            hop1EdgeMap[other, default: []].append(edge)
+            hop1EdgeMap[other, default: []].append(ep)
         }
 
-        var hop1IDs: [UUID] = []
+        var hop1IDs: [Vertex] = []
         hop1IDs.reserveCapacity(hop1EdgeMap.count)
         for (neighbor, edges) in hop1EdgeMap {
             hopOf[neighbor] = 1
-            let hasUpstreamDep = edges.contains { $0.kind == .dependency && $0.sourceID == neighbor && $0.targetID == centerID }
-            let hasDownstreamDep = edges.contains { $0.kind == .dependency && $0.sourceID == centerID && $0.targetID == neighbor }
+            let hasUpstreamDep = edges.contains { $0.kind == .dependency && $0.source == neighbor && $0.target == centerID }
+            let hasDownstreamDep = edges.contains { $0.kind == .dependency && $0.source == centerID && $0.target == neighbor }
             if hasUpstreamDep && !hasDownstreamDep {
                 sideOf[neighbor] = .upstream
             } else if hasDownstreamDep && !hasUpstreamDep {
@@ -1211,16 +1225,17 @@ enum RelationGraphEngine {
         while !frontier.isEmpty {
             if let maxHops, currentHop >= maxHops { break }
             let nextHop = currentHop + 1
-            var discovered: [UUID] = []
+            var discovered: [Vertex] = []
 
             for dependencyOnly in [true, false] {
                 for parentID in frontier {
                     guard shouldExpand(parentID, currentHop) else { continue }
                     let parentSide = sideOf[parentID] ?? .lateral
                     for edge in adjacency[parentID] ?? [] {
-                        if dependencyOnly && edge.kind != .dependency { continue }
-                        if !dependencyOnly && edge.kind == .dependency { continue }
-                        let candidate = edge.sourceID == parentID ? edge.targetID : edge.sourceID
+                        let ep = endpoints(edge)
+                        if dependencyOnly && ep.kind != .dependency { continue }
+                        if !dependencyOnly && ep.kind == .dependency { continue }
+                        let candidate = ep.source == parentID ? ep.target : ep.source
                         guard hopOf[candidate] == nil else { continue }
                         if !includeArchived && isArchived(candidate) { continue }
                         hopOf[candidate] = nextHop
@@ -1239,10 +1254,10 @@ enum RelationGraphEngine {
         return (hopOf, sideOf, parentOf)
     }
 
-    private static func sortFrontier(
-        _ ids: inout [UUID],
-        sideOf: [UUID: RelationSide],
-        sortKey: (UUID) -> (String, String, String)
+    private static func sortFrontier<Vertex: Hashable>(
+        _ ids: inout [Vertex],
+        sideOf: [Vertex: RelationSide],
+        sortKey: (Vertex) -> (String, String, String)
     ) {
         ids.sort { lhs, rhs in
             let lSide = sideSortPriority(sideOf[lhs] ?? .lateral)
@@ -1263,9 +1278,9 @@ enum RelationGraphEngine {
         guard !trimmed.isEmpty else { return [] }
         let needle = trimmed.lowercased()
 
-        let projectByID = Dictionary(uniqueKeysWithValues: data.projects.map { ($0.id, $0) })
-        let personNameMap = Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
-        let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
+        let projectByID = Dictionary(data.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let personNameMap = Dictionary(data.persons.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let nodeByID = Dictionary(data.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let nodesByProject = Dictionary(grouping: data.nodes, by: \.projectID)
         let now = Date()
 
@@ -1300,11 +1315,17 @@ enum RelationGraphEngine {
             var bestScore = 0
             var bestReason = ""
 
-            if let cn = project.caseNumber, let s = matchScore(text: cn, needle: needle, exact: 1000, prefix: 950, contains: 900) {
-                if s > bestScore { bestScore = s; bestReason = "匹配案号" }
-            }
-            if let s = matchScore(text: project.name, needle: needle, exact: 980, prefix: 920, contains: 820) {
-                if s > bestScore { bestScore = s; bestReason = "匹配案件" }
+            let projectFields: [(String?, Int, Int, Int, String)] = [
+                (project.caseNumber, 1000, 950, 900, "匹配案号"),
+                (project.name, 980, 920, 820, "匹配案件"),
+                (project.court, 740, 660, 600, "匹配法院"),
+                (project.ledgerArchiveNumber, 990, 940, 890, "匹配档案号"),
+                (project.ledgerRegistrationUnit, 760, 690, 630, "匹配登记单位"),
+                (project.ledgerCauseOfAction, 750, 680, 620, "匹配案由"),
+                (project.ledgerCaseStage, 720, 650, 590, "匹配阶段"),
+            ]
+            for (text, e, p, c, reason) in projectFields {
+                considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
             }
             // 当事人：遍历引用（人员姓名/地位/归属都可命中）；无引用时回退旧字段。
             var partyTexts: [String] = []
@@ -1314,53 +1335,10 @@ enum RelationGraphEngine {
                 if let side = reference.side { partyTexts.append(side.label) }
             }
             if partyTexts.isEmpty {
-                if let client = project.clientName { partyTexts.append(client) }
-                if let role = project.partyRole { partyTexts.append(role.label) }
-                if let side = project.partySide { partyTexts.append(side.label) }
+                partyTexts = [project.clientName, project.partyRole?.label, project.partySide?.label].compactMap { $0 }
             }
             for text in partyTexts {
-                if let s = matchScore(text: text, needle: needle, exact: 840, prefix: 760, contains: 700) {
-                    if s > bestScore { bestScore = s; bestReason = "匹配当事人" }
-                }
-            }
-            if let court = project.court, let s = matchScore(text: court, needle: needle, exact: 740, prefix: 660, contains: 600) {
-                if s > bestScore { bestScore = s; bestReason = "匹配法院" }
-            }
-            if let archive = project.ledgerArchiveNumber, let s = matchScore(
-                text: archive,
-                needle: needle,
-                exact: 990,
-                prefix: 940,
-                contains: 890
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配档案号" }
-            }
-            if let unit = project.ledgerRegistrationUnit, let s = matchScore(
-                text: unit,
-                needle: needle,
-                exact: 760,
-                prefix: 690,
-                contains: 630
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配登记单位" }
-            }
-            if let cause = project.ledgerCauseOfAction, let s = matchScore(
-                text: cause,
-                needle: needle,
-                exact: 750,
-                prefix: 680,
-                contains: 620
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配案由" }
-            }
-            if let stage = project.ledgerCaseStage, let s = matchScore(
-                text: stage,
-                needle: needle,
-                exact: 720,
-                prefix: 650,
-                contains: 590
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配阶段" }
+                considerMatch(text, needle: needle, exact: 840, prefix: 760, contains: 700, reason: "匹配当事人", bestScore: &bestScore, bestReason: &bestReason)
             }
 
             if bestScore > 0 {
@@ -1388,71 +1366,31 @@ enum RelationGraphEngine {
             var bestScore = 0
             var bestReason = ""
 
-            if let s = matchScore(text: node.title, needle: needle, exact: 960, prefix: 900, contains: 800) {
-                if s > bestScore { bestScore = s; bestReason = "匹配节点" }
-            }
-            if let summary = node.scopeSummary, let s = matchScore(text: summary, needle: needle, exact: 620, prefix: 590, contains: 560) {
-                if s > bestScore { bestScore = s; bestReason = "匹配节点摘要" }
-            }
-            if let notes = node.notes, let s = matchScore(text: notes, needle: needle, exact: 580, prefix: 550, contains: 520) {
-                if s > bestScore { bestScore = s; bestReason = "匹配节点备注" }
+            for (text, e, p, c, reason) in [
+                (node.title as String?, 960, 900, 800, "匹配节点"),
+                (node.scopeSummary, 620, 590, 560, "匹配节点摘要"),
+                (node.notes, 580, 550, 520, "匹配节点备注"),
+            ] {
+                considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
             }
             for attachment in node.attachments {
-                var attachmentScore = 0
-                if let s = matchScore(
-                    text: attachment.displayName,
-                    needle: needle,
-                    exact: 995,
-                    prefix: 965,
-                    contains: 940
-                ) {
-                    attachmentScore = max(attachmentScore, s)
-                }
-                if let s = matchScore(
-                    text: attachment.originalFileName,
-                    needle: needle,
-                    exact: 990,
-                    prefix: 960,
-                    contains: 935
-                ) {
-                    attachmentScore = max(attachmentScore, s)
-                }
-                if let note = attachment.note,
-                   let s = matchScore(text: note, needle: needle, exact: 625, prefix: 595, contains: 565) {
-                    attachmentScore = max(attachmentScore, s)
-                }
-                if attachmentScore > bestScore {
-                    bestScore = attachmentScore
-                    bestReason = "匹配文档：\(attachment.displayName)"
+                let reason = "匹配文档：\(attachment.displayName)"
+                for (text, e, p, c) in [
+                    (attachment.displayName as String?, 995, 965, 940),
+                    (attachment.originalFileName as String?, 990, 960, 935),
+                    (attachment.note, 625, 595, 565),
+                ] {
+                    considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
                 }
             }
             for link in node.documentLinks {
-                var linkScore = 0
-                if let s = matchScore(
-                    text: link.displayName,
-                    needle: needle,
-                    exact: 930,
-                    prefix: 900,
-                    contains: 870
-                ) {
-                    linkScore = max(linkScore, s)
-                }
-                if let note = link.note, !note.isEmpty,
-                   let s = matchScore(text: note, needle: needle, exact: 640, prefix: 610, contains: 575) {
-                    linkScore = max(linkScore, s)
-                }
-                if let s = matchScore(
-                    text: link.urlString,
-                    needle: needle,
-                    exact: 600,
-                    prefix: 575,
-                    contains: 545
-                ) {
-                    linkScore = max(linkScore, s)
-                }
-                if linkScore > bestScore {
-                    bestScore = linkScore
-                    bestReason = "匹配外链：\(link.displayName)"
+                let reason = "匹配外链：\(link.displayName)"
+                for (text, e, p, c) in [
+                    (link.displayName as String?, 930, 900, 870),
+                    (link.note.flatMap { $0.isEmpty ? nil : $0 }, 640, 610, 575),
+                    (link.urlString as String?, 600, 575, 545),
+                ] {
+                    considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
                 }
             }
 
@@ -1539,26 +1477,12 @@ enum RelationGraphEngine {
             var bestScore = 0
             var bestReason = ""
 
-            if let s = matchScore(text: person.name, needle: needle, exact: 880, prefix: 820, contains: 760) {
-                if s > bestScore { bestScore = s; bestReason = "匹配人员姓名" }
-            }
-            if let phone = person.phone, let s = matchScore(
-                text: phone,
-                needle: needle,
-                exact: 780,
-                prefix: 720,
-                contains: 660
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配联系电话" }
-            }
-            if let note = person.note, let s = matchScore(
-                text: note,
-                needle: needle,
-                exact: 620,
-                prefix: 590,
-                contains: 560
-            ) {
-                if s > bestScore { bestScore = s; bestReason = "匹配人员备注" }
+            for (text, e, p, c, reason) in [
+                (person.name as String?, 880, 820, 760, "匹配人员姓名"),
+                (person.phone, 780, 720, 660, "匹配联系电话"),
+                (person.note, 620, 590, 560, "匹配人员备注"),
+            ] {
+                considerMatch(text, needle: needle, exact: e, prefix: p, contains: c, reason: reason, bestScore: &bestScore, bestReason: &bestReason)
             }
 
             guard bestScore > 0 else { continue }
@@ -1585,6 +1509,23 @@ enum RelationGraphEngine {
     }
 
     // MARK: - Helpers
+
+    private static func considerMatch(
+        _ text: String?,
+        needle: String,
+        exact: Int,
+        prefix: Int,
+        contains: Int,
+        reason: String,
+        bestScore: inout Int,
+        bestReason: inout String
+    ) {
+        guard let text,
+              let s = matchScore(text: text, needle: needle, exact: exact, prefix: prefix, contains: contains),
+              s > bestScore else { return }
+        bestScore = s
+        bestReason = reason
+    }
 
     private static func matchScore(
         text: String,
@@ -1658,7 +1599,8 @@ enum RelationGraphEngine {
         if lhs.yearLabel != rhs.yearLabel { return lhs.yearLabel < rhs.yearLabel }
         if lhs.caseName != rhs.caseName { return lhs.caseName < rhs.caseName }
         if lhs.title != rhs.title { return lhs.title < rhs.title }
-        return lhs.id.uuidString < rhs.id.uuidString
+        if lhs.id.uuidString != rhs.id.uuidString { return lhs.id.uuidString < rhs.id.uuidString }
+        return lhs.isPerson && !rhs.isPerson
     }
 
     private static func yearString(from date: Date) -> String {

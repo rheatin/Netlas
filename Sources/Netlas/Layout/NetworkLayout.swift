@@ -54,9 +54,19 @@ enum NetworkLayout {
         let line: Path
         /// 箭头（闭合三角形，填充用）
         let arrow: Path
+        /// 预计算包围盒（供滚动帧 O(1) 视口裁剪，避免逐帧调用 Path.boundingRect）
+        let bounds: CGRect
         let isCrossProject: Bool
         /// 与选中节点是否相关（无关的边在选中时变暗，借鉴 MS Project）
         var touchesSelection: Bool = false
+    }
+
+    struct AxisMark {
+        let x: CGFloat
+        let label: String
+        let yearLabel: String
+        let isYearStart: Bool
+        let date: Date
     }
 
     struct Result {
@@ -69,8 +79,8 @@ enum NetworkLayout {
         let laneProjectIndices: [Int]
         /// 今天线的 x 坐标（相对内容原点），若超出范围为 nil
         let todayX: CGFloat?
-        /// 时间轴刻度（每周一的 x 与标签）
-        let axisMarks: [(x: CGFloat, label: String, date: Date)]
+        /// 时间轴刻度（每周一的 x、预格式化标签与日期）
+        let axisMarks: [AxisMark]
         /// 时间轴日期原点（内容 x = contentPadding 对应的日期）
         let origin: Date
         /// 每日刻度的 x（视图层按缩放密度决定画不画）
@@ -88,9 +98,7 @@ enum NetworkLayout {
         today: Date = Date()
     ) -> Result {
         let calendar = Calendar.current
-        guard let minStart = nodes.map(\.start).min(),
-              let maxEnd = nodes.map(\.end).max()
-        else {
+        guard let firstNode = nodes.first else {
             return Result(
                 placed: [],
                 edges: [],
@@ -103,56 +111,131 @@ enum NetworkLayout {
                 dayTicks: []
             )
         }
+
+        let nodeCount = nodes.count
+        var minStart = firstNode.start
+        var maxEnd = firstNode.end
+        var nodesByProjectID: [UUID: [Int]] = [:]
+        nodesByProjectID.reserveCapacity(projects.count)
+        var indexByID: [UUID: Int] = [:]
+        indexByID.reserveCapacity(nodeCount)
+        for idx in 0..<nodeCount {
+            let node = nodes[idx]
+            if node.start < minStart { minStart = node.start }
+            if node.end > maxEnd { maxEnd = node.end }
+            nodesByProjectID[node.projectID, default: []].append(idx)
+            if indexByID[node.id] == nil {
+                indexByID[node.id] = idx
+            }
+        }
+
         let origin = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: minStart))!
         let end = calendar.date(byAdding: .day, value: 3, to: calendar.startOfDay(for: maxEnd))!
-        let totalDays = max(1, calendar.dateComponents([.day], from: origin, to: end).day ?? 1)
+        let dayIndex = CalendarDayIndex(
+            calendar: calendar,
+            origin: origin,
+            spanMin: min(origin, min(minStart, today)),
+            spanMax: max(end, max(maxEnd, today))
+        )
+        let rawDaySpan = dayIndex.dayOffset(for: end)
+        let totalDays = max(1, rawDaySpan)
         let timeContentWidth = contentPadding + CGFloat(totalDays) * pxPerDay + contentPadding
 
+        @inline(__always)
         func x(for date: Date) -> CGFloat {
-            let days = calendar.dateComponents([.day], from: origin, to: calendar.startOfDay(for: date)).day ?? 0
-            return contentPadding + CGFloat(days) * pxPerDay
+            contentPadding + CGFloat(dayIndex.dayOffset(for: date)) * pxPerDay
         }
 
-        let layerOf = computeLayers(nodes: nodes, links: links)
+        let layerByIndex = computeLayersDense(nodes: nodes, links: links, indexByID: indexByID)
 
-        // 每日刻度（供视图层画日网格线，密度由视图按 pxPerDay 决定）
-        var dayTicks: [CGFloat] = []
-        var dayCursor = origin
-        while dayCursor <= end {
-            dayTicks.append(x(for: dayCursor))
-            dayCursor = calendar.date(byAdding: .day, value: 1, to: dayCursor)!
+        // 每日刻度：纯算术生成，避免逐日调用 Calendar
+        let dayTicks: [CGFloat]
+        if rawDaySpan >= 0 {
+            var ticks: [CGFloat] = []
+            ticks.reserveCapacity(rawDaySpan + 1)
+            for i in 0...rawDaySpan {
+                ticks.append(contentPadding + CGFloat(i) * pxPerDay)
+            }
+            dayTicks = ticks
+        } else {
+            dayTicks = []
         }
 
-        // 时间轴刻度：origin 所在周的周一起，每周一个刻度
-        var axisMarks: [(x: CGFloat, label: String, date: Date)] = []
-        var tick = startOfWeek(origin)
-        if x(for: tick) < contentPadding { tick = calendar.date(byAdding: .day, value: 7, to: tick)! }
-        while tick <= end {
-            axisMarks.append((
-                x: x(for: tick),
-                label: DateFormats.weekday.string(from: tick),
+        var axisMarks: [AxisMark] = []
+        if rawDaySpan >= 0 {
+            axisMarks.reserveCapacity(rawDaySpan / 7 + 2)
+        }
+        var tick = calendar.startOfWeek(for: origin)
+        var tickDay = dayIndex.dayOffset(for: tick)
+        if contentPadding + CGFloat(tickDay) * pxPerDay < contentPadding {
+            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
+            tickDay += 7
+        }
+        while tickDay <= rawDaySpan {
+            let civil = dayIndex.civilDate(dayOffset: tickDay)
+            let shortLabel = "\(civil.month)月\(civil.day)日"
+            axisMarks.append(AxisMark(
+                x: contentPadding + CGFloat(tickDay) * pxPerDay,
+                label: shortLabel,
+                yearLabel: "\(civil.year)年\(shortLabel)",
+                isYearStart: civil.month == 1,
                 date: tick
             ))
-            tick = calendar.date(byAdding: .day, value: 7, to: tick)!
+            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
+            tickDay += 7
+        }
+
+        // 泳道内同项目父子邻接表（扁平下标数组，零 Node 复制）
+        let (childrenByNodeIdx, _) = NodeHierarchyOrdering.buildSameProjectChildren(
+            nodes: nodes,
+            indexByID: indexByID
+        )
+
+        @inline(__always)
+        func comesBeforeDFS(_ lhsIdx: Int, _ rhsIdx: Int) -> Bool {
+            let lhs = nodes[lhsIdx]
+            let rhs = nodes[rhsIdx]
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            if lhs.end != rhs.end { return lhs.end < rhs.end }
+            return lhs.title < rhs.title
         }
 
         var placed: [PlacedNode] = []
+        placed.reserveCapacity(nodeCount)
+        var placedRect = [CGRect](repeating: .zero, count: nodeCount)
+        var isPlaced = [Bool](repeating: false, count: nodeCount)
         var laneRects: [CGRect] = []
+        laneRects.reserveCapacity(projects.count)
         var laneProjectIndices: [Int] = []
+        laneProjectIndices.reserveCapacity(projects.count)
+        var dfsVisited = [Bool](repeating: false, count: nodeCount)
         var y: CGFloat = axisHeight
 
         for (laneIndex, project) in projects.enumerated() {
-            let laneNodes = nodes.filter { $0.projectID == project.id }
-            guard !laneNodes.isEmpty else { continue }
-            let ordered = dfsOrder(laneNodes)
+            guard let laneIndices = nodesByProjectID[project.id], !laneIndices.isEmpty else { continue }
+
+            var ordered: [Int] = []
+            ordered.reserveCapacity(laneIndices.count)
+            NodeHierarchyOrdering.forEachParentFirst(
+                in: laneIndices,
+                projectID: project.id,
+                nodes: nodes,
+                indexByID: indexByID,
+                childrenByIndex: childrenByNodeIdx,
+                visited: &dfsVisited,
+                comesBefore: comesBeforeDFS
+            ) { idx, _ in ordered.append(idx) }
 
             // 子行打包：每行记录已占用的最右端与行高
             var subRows: [(lastMaxX: CGFloat, height: CGFloat)] = []
-            var items: [(node: Node, rect: CGRect, subRow: Int)] = []
-            for node in ordered {
+            var items: [(nodeIdx: Int, rect: CGRect, subRow: Int)] = []
+            items.reserveCapacity(ordered.count)
+            for idx in ordered {
+                let node = nodes[idx]
                 let w = node.isMilestone ? milestoneWidth : cardWidth
                 let h = node.isMilestone ? milestoneHeight : cardHeight
-                let layerX = contentPadding + CGFloat(layerOf[node.id] ?? 0) * layerStride
+                let canon = indexByID[node.id] ?? idx
+                let layerX = contentPadding + CGFloat(layerByIndex[canon]) * layerStride
                 let desired = max(x(for: node.start), layerX)
                 var targetRow: Int?
                 var finalX = desired
@@ -173,11 +256,12 @@ enum NetworkLayout {
                     rowIndex = subRows.count
                     subRows.append((lastMaxX: finalX + w, height: h))
                 }
-                items.append((node, CGRect(x: finalX, y: 0, width: w, height: h), rowIndex))
+                items.append((idx, CGRect(x: finalX, y: 0, width: w, height: h), rowIndex))
             }
 
             // 子行 y 累加
             var subRowY: [CGFloat] = []
+            subRowY.reserveCapacity(subRows.count)
             var acc = y + laneLabelHeight
             for row in subRows {
                 subRowY.append(acc)
@@ -189,28 +273,41 @@ enum NetworkLayout {
             for item in items {
                 var r = item.rect
                 r.origin.y = subRowY[item.subRow]
-                placed.append(PlacedNode(node: item.node, rect: r, laneIndex: laneIndex))
+                let node = nodes[item.nodeIdx]
+                let canon = indexByID[node.id] ?? item.nodeIdx
+                placedRect[canon] = r
+                isPlaced[canon] = true
+                placed.append(PlacedNode(node: node, rect: r, laneIndex: laneIndex))
             }
             y += laneHeight + 22
         }
 
         // 内容宽度取时间跨度与最右卡片的较大者，保证最右节点完整可达
-        let maxCardX = placed.map(\.rect.maxX).max() ?? 0
+        var maxCardX: CGFloat = 0
+        for item in placed where item.rect.maxX > maxCardX {
+            maxCardX = item.rect.maxX
+        }
         let contentWidth = max(timeContentWidth, maxCardX + contentPadding + 24)
         // 泳道背景补齐到最终宽度
-        laneRects = laneRects.map { CGRect(x: $0.minX, y: $0.minY, width: contentWidth, height: $0.height) }
+        for i in laneRects.indices {
+            laneRects[i].size.width = contentWidth
+        }
         let size = CGSize(width: contentWidth, height: max(y + 8, 200))
-        let byID: [UUID: PlacedNode] = Dictionary(uniqueKeysWithValues: placed.map { ($0.node.id, $0) })
 
         var edges: [Edge] = []
+        edges.reserveCapacity(links.count + nodeCount)
 
         // 全部显式关联边（先决依赖 / 共用证据 / 排期冲突 / 关联参考）
         for link in links {
-            guard let source = byID[link.sourceNodeID],
-                  let target = byID[link.targetNodeID] else { continue }
-            let from = CGPoint(x: source.rect.maxX, y: source.rect.midY)
-            let to = CGPoint(x: target.rect.minX, y: target.rect.midY)
-            let isCross = source.node.projectID != target.node.projectID
+            guard let srcIdx = indexByID[link.sourceNodeID],
+                  let dstIdx = indexByID[link.targetNodeID],
+                  isPlaced[srcIdx],
+                  isPlaced[dstIdx] else { continue }
+            let srcRect = placedRect[srcIdx]
+            let dstRect = placedRect[dstIdx]
+            let from = CGPoint(x: srcRect.maxX, y: srcRect.midY)
+            let to = CGPoint(x: dstRect.minX, y: dstRect.midY)
+            let isCross = nodes[srcIdx].projectID != nodes[dstIdx].projectID
             let geometry = edgeGeometry(from: from, to: to, crossProject: isCross, detourHeight: cardHeight * 0.5 + 16)
             let touches = relatedNodeIDs.map { $0.contains(link.targetNodeID) && $0.contains(link.sourceNodeID) } ?? true
             edges.append(Edge(
@@ -223,33 +320,47 @@ enum NetworkLayout {
                 labelPoint: geometry.midpoint,
                 line: geometry.path,
                 arrow: arrowHead(at: to),
+                bounds: geometry.bounds,
                 isCrossProject: isCross,
                 touchesSelection: touches))
         }
 
         // 父子/分支边：父卡下缘（或上缘）→ 子卡上缘（或下缘）的竖向折线，
         // 与横向关联边形成明确区分，一眼能看出从属/分支关系。
-        for node in nodes {
-            guard let parentID = node.parentID,
-                  let parent = byID[parentID],
-                  let child = byID[node.id] else { continue }
-            let childBelow = child.rect.minY >= parent.rect.maxY - 1
+        for idx in 0..<nodeCount {
+            guard let parentID = nodes[idx].parentID,
+                  let parentIdx = indexByID[parentID],
+                  let childIdx = indexByID[nodes[idx].id],
+                  isPlaced[parentIdx],
+                  isPlaced[childIdx] else { continue }
+            let parentRect = placedRect[parentIdx]
+            let childRect = placedRect[childIdx]
+            let childBelow = childRect.minY >= parentRect.maxY - 1
             let start = CGPoint(
-                x: parent.rect.midX,
-                y: childBelow ? parent.rect.maxY : parent.rect.minY)
+                x: parentRect.midX,
+                y: childBelow ? parentRect.maxY : parentRect.minY)
             let finish = CGPoint(
-                x: child.rect.midX,
-                y: childBelow ? child.rect.minY : child.rect.maxY)
+                x: childRect.midX,
+                y: childBelow ? childRect.minY : childRect.maxY)
             let midY = (start.y + finish.y) / 2
             var line = Path()
             line.move(to: start)
             line.addLine(to: CGPoint(x: start.x, y: midY))
             line.addLine(to: CGPoint(x: finish.x, y: midY))
             line.addLine(to: finish)
-            let touches = relatedNodeIDs.map { $0.contains(node.id) && $0.contains(parentID) } ?? true
+            let minX = min(start.x, finish.x)
+            let minY = min(start.y, finish.y)
+            let bounds = CGRect(
+                x: minX,
+                y: minY,
+                width: max(1, abs(finish.x - start.x)),
+                height: max(1, abs(finish.y - start.y))
+            )
+            let childID = nodes[idx].id
+            let touches = relatedNodeIDs.map { $0.contains(childID) && $0.contains(parentID) } ?? true
             edges.append(Edge(
                 fromID: parentID,
-                toID: node.id,
+                toID: childID,
                 kind: .parentChild,
                 linkID: nil,
                 linkKind: nil,
@@ -257,7 +368,8 @@ enum NetworkLayout {
                 labelPoint: nil,
                 line: line,
                 arrow: verticalArrowHead(at: finish, pointingDown: childBelow),
-                isCrossProject: parent.node.projectID != child.node.projectID,
+                bounds: bounds,
+                isCrossProject: nodes[parentIdx].projectID != nodes[childIdx].projectID,
                 touchesSelection: touches))
         }
 
@@ -279,66 +391,166 @@ enum NetworkLayout {
         )
     }
 
-    // MARK: - 拓扑层（长路径分层，迭代到稳定，天然防环）
+    // MARK: - 拓扑层（Kahn O(V + E) 拓扑排序，残留环优雅破环不爆炸）
 
     /// 前置关系 = 仅 `.dependency` 先决依赖 + 父节点。layer(n) = 0（无前置）或 1 + max(layer(前置))。
     static func computeLayers(nodes: [Node], links: [NodeLink] = []) -> [UUID: Int] {
-        let ids = Set(nodes.map(\.id))
-        var layer: [UUID: Int] = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, 0) })
-        let depsByTarget: [UUID: [UUID]] = Dictionary(
-            grouping: links.filter { $0.kind == .dependency && ids.contains($0.sourceNodeID) && ids.contains($0.targetNodeID) },
-            by: \.targetNodeID
-        ).mapValues { $0.map(\.sourceNodeID) }
-        func predecessors(of node: Node) -> [UUID] {
-            var result = depsByTarget[node.id] ?? []
-            if let parent = node.parentID, ids.contains(parent) { result.append(parent) }
-            return result
+        let count = nodes.count
+        guard count > 0 else { return [:] }
+        var indexByID: [UUID: Int] = [:]
+        indexByID.reserveCapacity(count)
+        for idx in 0..<count where indexByID[nodes[idx].id] == nil {
+            indexByID[nodes[idx].id] = idx
         }
-        for _ in 0..<max(nodes.count, 1) {
-            var changed = false
-            for node in nodes {
-                for pre in predecessors(of: node) {
-                    let want = (layer[pre] ?? 0) + 1
-                    if want > (layer[node.id] ?? 0) {
-                        layer[node.id] = want
-                        changed = true
+        let layers = computeLayersDense(nodes: nodes, links: links, indexByID: indexByID)
+        var result: [UUID: Int] = [:]
+        result.reserveCapacity(indexByID.count)
+        for (id, idx) in indexByID {
+            result[id] = layers[idx]
+        }
+        return result
+    }
+
+    private static func computeLayersDense(
+        nodes: [Node],
+        links: [NodeLink],
+        indexByID: [UUID: Int]
+    ) -> [Int] {
+        let count = nodes.count
+        guard count > 0 else { return [] }
+
+        var adj = [[Int]](repeating: [], count: count)
+        var inDegree = [Int](repeating: 0, count: count)
+
+        for link in links where link.kind == .dependency {
+            guard let u = indexByID[link.sourceNodeID],
+                  let v = indexByID[link.targetNodeID],
+                  u != v else { continue }
+            adj[u].append(v)
+            inDegree[v] += 1
+        }
+        for idx in 0..<count {
+            guard let parentID = nodes[idx].parentID,
+                  let u = indexByID[parentID],
+                  let v = indexByID[nodes[idx].id],
+                  u != v else { continue }
+            adj[u].append(v)
+            inDegree[v] += 1
+        }
+
+        var layer = [Int](repeating: 0, count: count)
+        var queue: [Int] = []
+        queue.reserveCapacity(count)
+        for i in 0..<count where inDegree[i] == 0 {
+            queue.append(i)
+        }
+
+        var head = 0
+        while head < queue.count {
+            let u = queue[head]
+            head += 1
+            let nextLayer = layer[u] + 1
+            for v in adj[u] {
+                if nextLayer > layer[v] {
+                    layer[v] = nextLayer
+                }
+                inDegree[v] -= 1
+                if inDegree[v] == 0 {
+                    queue.append(v)
+                }
+            }
+        }
+
+        // 防环兜底：残留环节点逐个单次破环推进，保证 O(V + E) 且不发生层级爆炸。
+        if head < count {
+            var scanCursor = 0
+            while head < count {
+                var seed: Int?
+                while scanCursor < count {
+                    if inDegree[scanCursor] > 0 {
+                        seed = scanCursor
+                        scanCursor += 1
+                        break
+                    }
+                    scanCursor += 1
+                }
+                guard let start = seed else { break }
+                inDegree[start] = 0
+                queue.append(start)
+                while head < queue.count {
+                    let u = queue[head]
+                    head += 1
+                    let nextLayer = layer[u] + 1
+                    for v in adj[u] where inDegree[v] > 0 {
+                        if nextLayer > layer[v] {
+                            layer[v] = nextLayer
+                        }
+                        inDegree[v] -= 1
+                        if inDegree[v] == 0 {
+                            queue.append(v)
+                        }
                     }
                 }
             }
-            if !changed { break }
         }
+
         return layer
     }
 
     // MARK: - DFS 顺序（父在前、子紧随，保证同族卡片在打包时彼此靠近）
 
     static func dfsOrder(_ projectNodes: [Node]) -> [Node] {
-        let ids = Set(projectNodes.map(\.id))
-        func key(_ n: Node) -> (Date, Date, String) { (n.start, n.end, n.title) }
-        let childrenOf = Dictionary(grouping: projectNodes.filter { $0.parentID != nil && ids.contains($0.parentID!) }) { $0.parentID! }
-        let roots = projectNodes
-            .filter { $0.parentID == nil || !ids.contains($0.parentID!) }
-            .sorted { key($0) < key($1) }
+        var ids = Set<UUID>()
+        ids.reserveCapacity(projectNodes.count)
+        for node in projectNodes { ids.insert(node.id) }
+
+        @inline(__always)
+        func comesBefore(_ lhs: Node, _ rhs: Node) -> Bool {
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            if lhs.end != rhs.end { return lhs.end < rhs.end }
+            return lhs.title < rhs.title
+        }
+
+        var childrenOf: [UUID: [Node]] = [:]
+        var roots: [Node] = []
+        roots.reserveCapacity(projectNodes.count)
+        for node in projectNodes {
+            if let parentID = node.parentID, ids.contains(parentID) {
+                childrenOf[parentID, default: []].append(node)
+            } else {
+                roots.append(node)
+            }
+        }
+        roots.sort(by: comesBefore)
+
         var out: [Node] = []
+        out.reserveCapacity(projectNodes.count)
         var visited: Set<UUID> = []
+        visited.reserveCapacity(projectNodes.count)
         func visit(_ node: Node) {
             guard visited.insert(node.id).inserted else { return }
             out.append(node)
-            for child in (childrenOf[node.id] ?? []).sorted(by: { key($0) < key($1) }) {
-                visit(child)
+            if var children = childrenOf[node.id] {
+                if children.count > 1 {
+                    children.sort(by: comesBefore)
+                }
+                for child in children {
+                    visit(child)
+                }
             }
         }
         for root in roots { visit(root) }
-        // 防环兜底：未访问到的按时间序补在末尾
-        for node in projectNodes.sorted(by: { key($0) < key($1) }) where !visited.contains(node.id) {
-            out.append(node)
+        if visited.count < projectNodes.count {
+            for node in projectNodes.sorted(by: comesBefore) where !visited.contains(node.id) {
+                out.append(node)
+            }
         }
         return out
     }
 
     // MARK: - 边线形状与几何中点
 
-    /// 计算边线路径及其几何中点（供交点标注胶囊锚定）。
+    /// 计算边线路径、几何中点与保守包围盒（供交点标注胶囊锚定与滚动帧 O(1) 视口裁剪）。
     /// 每条边均保证从目标左缘水平向右切入，与 `arrowHead(at: to)` 完全贴合：
     /// - 正向且水平跨度 ≥ 32pt：跨项目用三次贝塞尔曲线（中点 B(0.5)），同项目用直角折线 smoothStep；
     /// - 逆向或同列（`to.x < from.x + 32`）：经中间水平走廊绕行，末尾自 `(to.x - lead, to.y)` 水平切入 `to`，
@@ -348,7 +560,7 @@ enum NetworkLayout {
         to: CGPoint,
         crossProject: Bool,
         detourHeight: CGFloat = 20
-    ) -> (path: Path, midpoint: CGPoint) {
+    ) -> (path: Path, midpoint: CGPoint, bounds: CGRect) {
         var path = Path()
         if to.x >= from.x + 32 {
             if crossProject {
@@ -361,14 +573,24 @@ enum NetworkLayout {
                     x: (from.x + 3 * c1.x + 3 * c2.x + to.x) / 8,
                     y: (from.y + 3 * c1.y + 3 * c2.y + to.y) / 8
                 )
-                return (path, midpoint)
+                let minX = min(min(from.x, to.x), min(c1.x, c2.x))
+                let maxX = max(max(from.x, to.x), max(c1.x, c2.x))
+                let minY = min(from.y, to.y)
+                let maxY = max(from.y, to.y)
+                let bounds = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+                return (path, midpoint, bounds)
             } else {
                 let midX = (from.x + to.x) / 2
                 path.move(to: from)
                 path.addLine(to: CGPoint(x: midX, y: from.y))
                 path.addLine(to: CGPoint(x: midX, y: to.y))
                 path.addLine(to: to)
-                return (path, CGPoint(x: midX, y: (from.y + to.y) / 2))
+                let minX = min(from.x, to.x)
+                let maxX = max(from.x, to.x)
+                let minY = min(from.y, to.y)
+                let maxY = max(from.y, to.y)
+                let bounds = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+                return (path, CGPoint(x: midX, y: (from.y + to.y) / 2), bounds)
             }
         } else {
             let lead: CGFloat = 20
@@ -400,13 +622,13 @@ enum NetworkLayout {
                 path.addLine(to: p4)
                 path.addLine(to: to)
             }
-            return (path, CGPoint(x: (exitX + entryX) / 2, y: midY))
+            let minX = min(entryX, from.x)
+            let maxX = max(exitX, to.x)
+            let minY = min(from.y, min(midY, to.y))
+            let maxY = max(from.y, max(midY, to.y))
+            let bounds = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+            return (path, CGPoint(x: (exitX + entryX) / 2, y: midY), bounds)
         }
-    }
-
-    /// 便捷入口：仅返回边线路径。
-    static func edgeLine(from: CGPoint, to: CGPoint, crossProject: Bool) -> Path {
-        edgeGeometry(from: from, to: to, crossProject: crossProject).path
     }
 
     /// 横向箭头：尖端在目标左缘、从左向右指向目标的闭合三角形（基底在目标外侧 `tip.x - size`，绝不被卡片/条形遮挡）。
@@ -428,14 +650,5 @@ enum NetworkLayout {
         path.addLine(to: CGPoint(x: tip.x + size * 0.5, y: tip.y + dir * size))
         path.closeSubpath()
         return path
-    }
-
-    /// 给定日期所在周的周一
-    static func startOfWeek(_ date: Date) -> Date {
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: date)
-        let weekday = calendar.component(.weekday, from: start) // 1=周日
-        let daysFromMonday = (weekday + 5) % 7
-        return calendar.date(byAdding: .day, value: -daysFromMonday, to: start)!
     }
 }

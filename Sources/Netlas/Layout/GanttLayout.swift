@@ -19,27 +19,6 @@ enum GanttLayout {
     static let barHeight: CGFloat = 20
     static let indentPerLevel: CGFloat = 20
 
-    /// 拖拽像素 → 整天数；实现委托给 Foundation-only 的 `NodeScheduleMath`
-    /// （StoreCheck 无需编译本文件即可测试同一套数学）。
-    static func dayDelta(translationX: CGFloat, pxPerDay: CGFloat) -> Int {
-        NodeScheduleMath.dayDelta(translationX: translationX, pxPerDay: pxPerDay)
-    }
-
-    /// 拖拽预览/提交用的日期偏移；规则见 `NodeScheduleMath.shiftedDates`。
-    static func shiftedDates(
-        for node: Node,
-        mode: DragMode,
-        deltaDays: Int,
-        calendar: Calendar = .current
-    ) -> (start: Date, end: Date) {
-        NodeScheduleMath.shiftedDates(
-            for: node,
-            mode: mode,
-            deltaDays: deltaDays,
-            calendar: calendar
-        )
-    }
-
     struct RowEntry {
         let node: Node
         /// 行中心 y（相对内容原点，含周头高度）
@@ -67,7 +46,7 @@ enum GanttLayout {
 
     struct GroupRows {
         let project: Project
-        let rows: [RowEntry]
+        var rows: [RowEntry]
         /// 分组头 y（相对内容原点）
         let headerY: CGFloat
         /// 分组整体高度
@@ -75,14 +54,22 @@ enum GanttLayout {
     }
 
     struct Result {
-        typealias WeekMark = (x: CGFloat, label: String, date: Date)
+        struct WeekMark {
+            let x: CGFloat
+            let label: String
+            let yearLabel: String
+            let isYearStart: Bool
+            let date: Date
+        }
 
         let groups: [GroupRows]
+        /// 全部可见行数总和（供视图层 O(1) 判断虚拟化阈值）
+        let totalRowCount: Int
         /// 内容总尺寸（含左侧行头列）
         let size: CGSize
         /// 时间轴区域宽度（不含行头列）
         let timelineWidth: CGFloat
-        /// 每周一的 x（相对时间轴区域原点）与标签
+        /// 每周一的 x（相对时间轴区域原点）与预格式化标签
         let weekMarks: [WeekMark]
         /// 周末区间（相对时间轴区域原点），用于淡底色
         let weekendRanges: [ClosedRange<CGFloat>]
@@ -105,102 +92,253 @@ enum GanttLayout {
         headerWidth: CGFloat = GanttLayout.headerWidth
     ) -> Result {
         let calendar = Calendar.current
-        let minStart = nodes.map(\.start).min() ?? today
-        let maxEnd = nodes.map(\.end).max() ?? today
+        let nodeCount = nodes.count
+
+        var minStart = today
+        var maxEnd = today
+        var nodesByProjectID: [UUID: [Int]] = [:]
+        nodesByProjectID.reserveCapacity(projects.count)
+        var nodeIndexByID: [UUID: Int] = [:]
+        nodeIndexByID.reserveCapacity(nodeCount)
+
+        if let first = nodes.first {
+            minStart = first.start
+            maxEnd = first.end
+            for idx in 0..<nodeCount {
+                let node = nodes[idx]
+                if node.start < minStart { minStart = node.start }
+                if node.end > maxEnd { maxEnd = node.end }
+                nodesByProjectID[node.projectID, default: []].append(idx)
+                if nodeIndexByID[node.id] == nil {
+                    nodeIndexByID[node.id] = idx
+                }
+            }
+        }
+
+        // 同项目父子邻接表（存下标 Int，避免复制带 10 个 ARC 字段的 Node）
+        let (childrenByNodeIdx, hasAnyChildren) = NodeHierarchyOrdering.buildSameProjectChildren(
+            nodes: nodes,
+            indexByID: nodeIndexByID
+        )
+
         // 起点对齐到所在周的周一，终点对齐到周日
-        let startMonday = startOfWeek(calendar.startOfDay(for: minStart))
-        let endSunday = calendar.date(byAdding: .day, value: 6, to: startOfWeek(calendar.startOfDay(for: maxEnd)))!
+        let startMonday = calendar.startOfWeek(for: minStart)
+        let endSunday = calendar.date(byAdding: .day, value: 6, to: calendar.startOfWeek(for: maxEnd))!
         let origin = startMonday
-        let totalDays = max(7, calendar.dateComponents([.day], from: origin, to: endSunday).day ?? 7) + 1
+        let dayIndex = CalendarDayIndex(
+            calendar: calendar,
+            origin: origin,
+            spanMin: min(origin, min(minStart, today)),
+            spanMax: max(endSunday, max(maxEnd, today))
+        )
+        let endDayOffset = dayIndex.dayOffset(for: endSunday)
+        let totalDays = max(7, endDayOffset) + 1
         let timelineWidth = CGFloat(totalDays) * pxPerDay
 
+        @inline(__always)
         func x(for date: Date) -> CGFloat {
-            let days = calendar.dateComponents([.day], from: origin, to: calendar.startOfDay(for: date)).day ?? 0
-            return CGFloat(days) * pxPerDay
+            CGFloat(dayIndex.dayOffset(for: date)) * pxPerDay
         }
 
-        // 周标记与周末区间
-        var weekMarks: [(x: CGFloat, label: String, date: Date)] = []
+        // 周标记与周末区间（预计算年/月/周标签与算术周末区间，零 DateFormatter 开销）
+        var weekMarks: [Result.WeekMark] = []
         var weekendRanges: [ClosedRange<CGFloat>] = []
+        if endDayOffset >= 0 {
+            let approxWeeks = endDayOffset / 7 + 2
+            weekMarks.reserveCapacity(approxWeeks)
+            weekendRanges.reserveCapacity(approxWeeks)
+        }
         var cursor = origin
-        let labelFormatter = DateFormats.weekday
-        while cursor <= endSunday {
-            weekMarks.append((
-                x: x(for: cursor),
-                label: labelFormatter.string(from: cursor),
+        var weekDay = 0
+        while weekDay <= endDayOffset {
+            let civil = dayIndex.civilDate(dayOffset: weekDay)
+            let shortLabel = "\(civil.month)月\(civil.day)日"
+            weekMarks.append(Result.WeekMark(
+                x: CGFloat(weekDay) * pxPerDay,
+                label: shortLabel,
+                yearLabel: "\(civil.year)年\(shortLabel)",
+                isYearStart: civil.month == 1,
                 date: cursor
             ))
-            // 本周六日
-            let sat = calendar.date(byAdding: .day, value: 5, to: cursor)!
-            let sun = calendar.date(byAdding: .day, value: 6, to: cursor)!
-            weekendRanges.append(x(for: sat)...(x(for: sun) + pxPerDay))
-            cursor = calendar.date(byAdding: .day, value: 7, to: cursor)!
+            let satX = CGFloat(weekDay + 5) * pxPerDay
+            let sunEndX = CGFloat(weekDay + 6) * pxPerDay + pxPerDay
+            weekendRanges.append(satX...sunEndX)
+            cursor = dayIndex.advanceStartOfDay(cursor, byDays: 7)
+            weekDay += 7
         }
 
-        // 行：分组 + 子任务缩进
+        @inline(__always)
+        func comesBefore(_ lhsIdx: Int, _ rhsIdx: Int) -> Bool {
+            let lhs = nodes[lhsIdx]
+            let rhs = nodes[rhsIdx]
+            if lhs.start != rhs.start { return lhs.start < rhs.start }
+            if lhs.title != rhs.title { return lhs.title < rhs.title }
+            return lhs.end < rhs.end
+        }
+
+        // 行：分组 + 子任务缩进（全部用扁平数组记录几何，零 Node 副本 + 零 UUID 哈希表）
         var groups: [GroupRows] = []
+        groups.reserveCapacity(projects.count)
+        var totalRowCount = 0
         var y: CGFloat = weekHeaderHeight
-        var barRects: [UUID: (rect: CGRect, rowCenterY: CGFloat, node: Node)] = [:]
+
+        var barMinX = [CGFloat](repeating: 0, count: nodeCount)
+        var barMaxX = [CGFloat](repeating: 0, count: nodeCount)
+        var barCenterY = [CGFloat](repeating: 0, count: nodeCount)
+        var isLaidOut = [Bool](repeating: false, count: nodeCount)
+        var rowGroupIdx = [Int](repeating: -1, count: nodeCount)
+        var rowEntryIdx = [Int](repeating: -1, count: nodeCount)
+        var visited = [Bool](repeating: false, count: nodeCount)
+
         for project in projects {
-            let projectNodes = nodes.filter { $0.projectID == project.id }
-            guard !projectNodes.isEmpty else { continue }
+            guard let projectIndices = nodesByProjectID[project.id], !projectIndices.isEmpty else { continue }
             let headerY = y
             y += groupHeaderHeight
+            let groupIndex = groups.count
             var rows: [RowEntry] = []
-            let projectNodeIDs = Set(projectNodes.map(\.id))
-            let topLevel = projectNodes
-                .filter { $0.parentID == nil || !projectNodeIDs.contains($0.parentID!) }
-                .sorted { ($0.start, $0.title, $0.end) < ($1.start, $1.title, $1.end) }
-            var visited: Set<UUID> = []
-            for node in topLevel {
-                appendRow(node, indent: 0, rows: &rows, y: &y, projectNodes: projectNodes, visited: &visited, x: x, pxPerDay: pxPerDay, barRects: &barRects)
-            }
-            // 防环兜底：未访问到的按时间序补在末尾
-            for node in projectNodes.sorted(by: { ($0.start, $0.title, $0.end) < ($1.start, $1.title, $1.end) }) where !visited.contains(node.id) {
-                appendRow(node, indent: 0, rows: &rows, y: &y, projectNodes: projectNodes, visited: &visited, x: x, pxPerDay: pxPerDay, barRects: &barRects)
+            rows.reserveCapacity(projectIndices.count)
+
+            NodeHierarchyOrdering.forEachParentFirst(
+                in: projectIndices,
+                projectID: project.id,
+                nodes: nodes,
+                indexByID: nodeIndexByID,
+                childrenByIndex: childrenByNodeIdx,
+                visited: &visited,
+                comesBefore: comesBefore
+            ) { idx, depth in
+                let canonicalIdx = nodeIndexByID[nodes[idx].id] ?? idx
+                let node = nodes[idx]
+                let rowCenterY = y + rowHeight / 2
+                let startX = x(for: node.start)
+                let endX = x(for: node.end) + pxPerDay // 含结束当天
+                let barRect = CGRect(x: startX, y: rowCenterY - barHeight / 2, width: max(10, endX - startX), height: barHeight)
+                let milestoneCenter = node.isMilestone ? CGPoint(x: startX + pxPerDay / 2, y: rowCenterY) : nil
+                let entryIndex = rows.count
+                rows.append(RowEntry(
+                    node: node,
+                    y: rowCenterY,
+                    indent: CGFloat(depth) * indentPerLevel,
+                    barRect: barRect,
+                    milestoneCenter: milestoneCenter
+                ))
+                barMinX[canonicalIdx] = barRect.minX
+                barMaxX[canonicalIdx] = barRect.maxX
+                barCenterY[canonicalIdx] = rowCenterY
+                isLaidOut[canonicalIdx] = true
+                rowGroupIdx[canonicalIdx] = groupIndex
+                rowEntryIdx[canonicalIdx] = entryIndex
+                y += rowHeight + rowGap
             }
             let height = y - headerY
+            totalRowCount += rows.count
             groups.append(GroupRows(project: project, rows: rows, headerY: headerY, height: height))
         }
 
-        // 父子结构（barRects 已完整）：汇总跨度 + 树形连接线
-        var summarySpans: [UUID: ClosedRange<CGFloat>] = [:]
+        // 父子结构（扁平几何数组已完整）：单遍后序记忆化汇总跨度 O(N) + 树形连接线
         var parentLinks: [ParentLink] = []
-        for node in nodes {
-            let directChildren = nodes.filter { $0.parentID == node.id && $0.projectID == node.projectID }
-            guard !directChildren.isEmpty, let parentInfo = barRects[node.id] else { continue }
-            // 整族（父 + 全部后代）x 范围
-            var family: [Node] = [node]
-            var seenFamily: Set<UUID> = [node.id]
-            var queue = directChildren
-            while let current = queue.popLast() {
-                guard seenFamily.insert(current.id).inserted else { continue }
-                family.append(current)
-                queue.append(contentsOf: nodes.filter { $0.parentID == current.id && $0.projectID == node.projectID })
-            }
-            let familyRects = family.compactMap { barRects[$0.id]?.rect }
-            if let minX = familyRects.map(\.minX).min(), let maxX = familyRects.map(\.maxX).max() {
-                summarySpans[node.id] = minX...maxX
-            }
-            let childCenters = directChildren.compactMap { barRects[$0.id]?.rowCenterY }.sorted()
-            if let lastChildY = childCenters.max() {
-                parentLinks.append(ParentLink(
-                    parentID: node.id,
-                    projectID: node.projectID,
-                    x: max(2, parentInfo.rect.minX - 10),
-                    topY: parentInfo.rowCenterY,
-                    bottomY: lastChildY,
-                    childCenters: childCenters))
-            }
-        }
-        if !summarySpans.isEmpty {
-            groups = groups.map { group in
-                let patchedRows = group.rows.map { row -> RowEntry in
-                    var row = row
-                    row.summarySpan = summarySpans[row.node.id]
-                    return row
+        if hasAnyChildren {
+            var memoMinX = [CGFloat](repeating: 0, count: nodeCount)
+            var memoMaxX = [CGFloat](repeating: 0, count: nodeCount)
+            var memoHasSpan = [Bool](repeating: false, count: nodeCount)
+            // 0 = 未访问，1 = 递归栈中，2 = 已记忆化
+            var spanState = [UInt8](repeating: 0, count: nodeCount)
+
+            func computeSubtreeSpan(_ idx: Int) -> (minX: CGFloat, maxX: CGFloat, valid: Bool, hitCycle: Bool) {
+                if spanState[idx] == 2 {
+                    return (memoMinX[idx], memoMaxX[idx], memoHasSpan[idx], false)
                 }
-                return GroupRows(project: group.project, rows: patchedRows, headerY: group.headerY, height: group.height)
+                if spanState[idx] == 1 {
+                    return (0, 0, false, true)
+                }
+                spanState[idx] = 1
+
+                var curMin = CGFloat.infinity
+                var curMax = -CGFloat.infinity
+                if isLaidOut[idx] {
+                    curMin = barMinX[idx]
+                    curMax = barMaxX[idx]
+                }
+                var sawCycle = false
+                for childIdx in childrenByNodeIdx[idx] {
+                    let sub = computeSubtreeSpan(childIdx)
+                    if sub.hitCycle { sawCycle = true }
+                    if sub.valid {
+                        if sub.minX < curMin { curMin = sub.minX }
+                        if sub.maxX > curMax { curMax = sub.maxX }
+                    }
+                }
+                let valid = curMin <= curMax
+                if !sawCycle {
+                    memoMinX[idx] = curMin
+                    memoMaxX[idx] = curMax
+                    memoHasSpan[idx] = valid
+                    spanState[idx] = 2
+                } else {
+                    spanState[idx] = 0
+                }
+                return (curMin, curMax, valid, sawCycle)
+            }
+
+            func computeCyclicSpanBFS(_ rootIdx: Int, directChildren: [Int]) -> ClosedRange<CGFloat>? {
+                var curMin = CGFloat.infinity
+                var curMax = -CGFloat.infinity
+                if isLaidOut[rootIdx] {
+                    curMin = barMinX[rootIdx]
+                    curMax = barMaxX[rootIdx]
+                }
+                var seen: Set<Int> = [rootIdx]
+                var queue = directChildren
+                while let current = queue.popLast() {
+                    guard seen.insert(current).inserted else { continue }
+                    if isLaidOut[current] {
+                        if barMinX[current] < curMin { curMin = barMinX[current] }
+                        if barMaxX[current] > curMax { curMax = barMaxX[current] }
+                    }
+                    let next = childrenByNodeIdx[current]
+                    if !next.isEmpty { queue.append(contentsOf: next) }
+                }
+                return curMin <= curMax ? (curMin...curMax) : nil
+            }
+
+            for idx in 0..<nodeCount {
+                let directChildren = childrenByNodeIdx[idx]
+                guard !directChildren.isEmpty, isLaidOut[idx] else { continue }
+
+                let computed = computeSubtreeSpan(idx)
+                let finalSpan: ClosedRange<CGFloat>?
+                if computed.hitCycle {
+                    finalSpan = computeCyclicSpanBFS(idx, directChildren: directChildren)
+                } else if computed.valid {
+                    finalSpan = computed.minX...computed.maxX
+                } else {
+                    finalSpan = nil
+                }
+                if let finalSpan {
+                    let g = rowGroupIdx[idx]
+                    let r = rowEntryIdx[idx]
+                    if g >= 0 && r >= 0 {
+                        groups[g].rows[r].summarySpan = finalSpan
+                    }
+                }
+
+                var childCenters: [CGFloat] = []
+                childCenters.reserveCapacity(directChildren.count)
+                for childIdx in directChildren where isLaidOut[childIdx] {
+                    childCenters.append(barCenterY[childIdx])
+                }
+                if childCenters.count > 1 {
+                    childCenters.sort()
+                }
+                if let lastChildY = childCenters.last {
+                    parentLinks.append(ParentLink(
+                        parentID: nodes[idx].id,
+                        projectID: nodes[idx].projectID,
+                        x: max(2, barMinX[idx] - 10),
+                        topY: barCenterY[idx],
+                        bottomY: lastChildY,
+                        childCenters: childCenters))
+                }
             }
         }
 
@@ -211,12 +349,15 @@ enum GanttLayout {
 
         // 全部关联边（覆盖先决依赖、共用证据、排期冲突、关联参考）
         var edges: [NetworkLayout.Edge] = []
+        edges.reserveCapacity(links.count)
         for link in links {
-            guard let source = barRects[link.sourceNodeID],
-                  let target = barRects[link.targetNodeID] else { continue }
-            let from = CGPoint(x: source.rect.maxX, y: source.rowCenterY)
-            let to = CGPoint(x: target.rect.minX, y: target.rowCenterY)
-            let isCross = source.node.projectID != target.node.projectID
+            guard let srcIdx = nodeIndexByID[link.sourceNodeID],
+                  let dstIdx = nodeIndexByID[link.targetNodeID],
+                  isLaidOut[srcIdx],
+                  isLaidOut[dstIdx] else { continue }
+            let from = CGPoint(x: barMaxX[srcIdx], y: barCenterY[srcIdx])
+            let to = CGPoint(x: barMinX[dstIdx], y: barCenterY[dstIdx])
+            let isCross = nodes[srcIdx].projectID != nodes[dstIdx].projectID
             let geometry = NetworkLayout.edgeGeometry(from: from, to: to, crossProject: isCross, detourHeight: rowHeight * 0.5)
             let touches = relatedNodeIDs.map { $0.contains(link.targetNodeID) && $0.contains(link.sourceNodeID) } ?? true
             edges.append(NetworkLayout.Edge(
@@ -229,6 +370,7 @@ enum GanttLayout {
                 labelPoint: geometry.midpoint,
                 line: geometry.path,
                 arrow: NetworkLayout.arrowHead(at: to, size: 6.5),
+                bounds: geometry.bounds,
                 isCrossProject: isCross,
                 touchesSelection: touches))
         }
@@ -239,39 +381,8 @@ enum GanttLayout {
         }()
 
         return Result(
-            groups: groups, size: size, timelineWidth: timelineWidth,
+            groups: groups, totalRowCount: totalRowCount, size: size, timelineWidth: timelineWidth,
             weekMarks: weekMarks, weekendRanges: weekendRanges, todayX: todayX,
             edges: edges, parentLinks: parentLinks, origin: origin)
-    }
-
-    private static func appendRow(
-        _ node: Node, indent: CGFloat, rows: inout [RowEntry], y: inout CGFloat,
-        projectNodes: [Node], visited: inout Set<UUID>, x: (Date) -> CGFloat, pxPerDay: CGFloat,
-        barRects: inout [UUID: (rect: CGRect, rowCenterY: CGFloat, node: Node)]
-    ) {
-        guard visited.insert(node.id).inserted else { return }
-        let rowCenterY = y + rowHeight / 2
-        let startX = x(node.start)
-        let endX = x(node.end) + pxPerDay // 含结束当天
-        let barWidth = max(10, endX - startX)
-        let barRect = CGRect(x: startX, y: rowCenterY - barHeight / 2, width: barWidth, height: barHeight)
-        let milestoneCenter = node.isMilestone ? CGPoint(x: startX + pxPerDay / 2, y: rowCenterY) : nil
-        rows.append(RowEntry(node: node, y: rowCenterY, indent: indent, barRect: barRect, milestoneCenter: milestoneCenter))
-        barRects[node.id] = (barRect, rowCenterY, node)
-        y += rowHeight + rowGap
-        // 子任务与条件分支紧跟父节点
-        let children = projectNodes.filter { $0.parentID == node.id }
-            .sorted { ($0.start, $0.title, $0.end) < ($1.start, $1.title, $1.end) }
-        for child in children {
-            appendRow(child, indent: indent + indentPerLevel, rows: &rows, y: &y, projectNodes: projectNodes, visited: &visited, x: x, pxPerDay: pxPerDay, barRects: &barRects)
-        }
-    }
-
-    /// 给定日期所在周的周一
-    private static func startOfWeek(_ date: Date) -> Date {
-        let calendar = Calendar.current
-        let weekday = calendar.component(.weekday, from: date) // 1=周日
-        let daysFromMonday = (weekday + 5) % 7
-        return calendar.date(byAdding: .day, value: -daysFromMonday, to: date)!
     }
 }

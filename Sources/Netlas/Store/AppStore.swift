@@ -62,6 +62,8 @@ final class AppStore {
     var editingProjectID: UUID?
     /// 当前在侧栏聚焦的单个案件 id；nil 表示查看「全部在办案件」。
     var focusedProjectID: UUID?
+    /// 侧栏统一筛选：驱动侧栏行集与全部右侧视图的数据范围。
+    var caseFilter = SidebarCaseFilter()
     /// 关系图谱当前聚焦的节点或案件；nil 时由 RelationGraphView 自动解析。
     var relationFocus: RelationFocus?
     /// 是否显示全局快速定位浮层（⌘K）。
@@ -307,13 +309,107 @@ final class AppStore {
         if let fid = focusedProjectID, let focused = project(with: fid) {
             return [focused]
         }
-        return activeProjects
+        guard caseFilter.isActive else { return activeProjects }
+        return activeProjects.filter(projectMatchesCaseFilter)
     }
 
     /// 侧栏聚焦筛选后的节点列表（供时间轴、列表与聚焦态提醒总览使用）。
     var scopedNodes: [Node] {
         let ids = Set(scopedProjects.map(\.id))
         return data.nodes.filter { ids.contains($0.projectID) }
+    }
+
+    /// 清空侧栏筛选，恢复全部在办案件。
+    func resetCaseFilter() {
+        caseFilter = SidebarCaseFilter()
+    }
+
+    /// 右侧视图统一使用的筛选摘要（单案聚焦时由各视图展示自己的聚焦提示）。
+    var activeScopeSummary: String? {
+        guard focusedProjectID == nil, caseFilter.isActive else { return nil }
+        return caseFilter.summaryText
+    }
+
+    static let canonicalStageCategories: [String] = [
+        "一审", "二审", "执行", "仲裁", "债权申报", "破产", "诉前调",
+    ]
+
+    /// 阶段筛选菜单：按案件阶段关键词统计在办案件。
+    func availableCaseStages(in projects: [Project]? = nil) -> [(stage: String, count: Int)] {
+        let pool = projects ?? activeProjects
+        var counts: [(stage: String, count: Int)] = []
+        for stage in Self.canonicalStageCategories {
+            let count = pool.filter { project in
+                project.ledgerCaseStage?.localizedCaseInsensitiveContains(stage) == true
+            }.count
+            if count > 0 {
+                counts.append((stage: stage, count: count))
+            }
+        }
+        return counts.sorted { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            let lhsIndex = Self.canonicalStageCategories.firstIndex(of: lhs.stage) ?? Int.max
+            let rhsIndex = Self.canonicalStageCategories.firstIndex(of: rhs.stage) ?? Int.max
+            return lhsIndex < rhsIndex
+        }
+    }
+
+    /// 侧栏与右侧视图共用的唯一案件匹配实现。
+    func projectMatchesCaseFilter(_ project: Project) -> Bool {
+        guard caseFilter.isActive else { return true }
+        ensureIndexCache()
+
+        if let unit = caseFilter.unit {
+            let projectUnit = project.ledgerRegistrationUnit?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let unitKey = projectUnit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : projectUnit
+            guard unitKey == unit else { return false }
+        }
+
+        if let stage = caseFilter.stage {
+            guard project.ledgerCaseStage?
+                .localizedCaseInsensitiveContains(stage) == true else { return false }
+        }
+
+        if caseFilter.onlyWithActionableNodes {
+            let hasActionable = nodesByProjectIDCache[project.id]?.contains {
+                !$0.status.isTerminal
+            } ?? false
+            guard hasActionable else { return false }
+        }
+
+        let query = caseFilter.trimmedSearch
+        guard !query.isEmpty else { return true }
+
+        func matches(_ value: String?) -> Bool {
+            value?.localizedCaseInsensitiveContains(query) == true
+        }
+        if matches(project.name)
+            || matches(project.caseNumber)
+            || matches(project.court)
+            || matches(project.ledgerArchiveNumber)
+            || matches(project.ledgerRegistrationUnit)
+            || matches(project.ledgerCauseOfAction)
+            || matches(project.ledgerCaseStage)
+            || matches(project.ledgerProjectContact)
+            || matches(project.ledgerLawyerContact) {
+            return true
+        }
+        for reference in project.parties {
+            if matches(personByIDCache[reference.personId]?.name)
+                || matches(reference.role?.label)
+                || matches(reference.side?.label) {
+                return true
+            }
+        }
+        if project.parties.isEmpty {
+            if matches(project.clientName)
+                || matches(project.partyRole?.label)
+                || matches(project.partySide?.label) {
+                return true
+            }
+        }
+        return false
     }
 
     /// 将关系图谱聚焦到指定节点或案件，并请求切换到关系图谱视图。
@@ -348,7 +444,7 @@ final class AppStore {
     /// 确保查看单个案件时跨案交集关系依然完整可见。
     func networkScope() -> (projects: [Project], nodes: [Node]) {
         guard let fid = focusedProjectID, let focused = project(with: fid) else {
-            return (activeProjects, visibleNodes)
+            return (scopedProjects, scopedNodes)
         }
         let ownNodes = data.nodes.filter { $0.projectID == fid }
         let ownIDs = Set(ownNodes.map(\.id))
@@ -829,6 +925,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
         pendingDeleteNodeID = nil
@@ -849,6 +946,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
         pendingDeleteNodeID = nil
@@ -1067,6 +1165,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
         pendingDeleteNodeID = nil
@@ -1082,6 +1181,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
         pendingDeleteNodeID = nil
@@ -1352,6 +1452,9 @@ final class AppStore {
 
         recordUndoSnapshot()
         data = next
+        if wasEmpty || plan.options.replaceDemoData {
+            resetCaseFilter()
+        }
         if wasEmpty {
             focusedProjectID = nil
             selectedNodeID = nil

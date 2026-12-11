@@ -314,6 +314,8 @@ struct XlsxSheetSpec {
     let columnWidths: [Double]
     var freezeTopRow: Bool = true
     var autoFilter: Bool = true
+    /// 数据行的 1-based 行号（表头为 1），用于写入 `<row hidden="1">`。
+    var hiddenRowNumbers: Set<Int> = []
 }
 
 extension XlsxWriter {
@@ -402,10 +404,17 @@ extension XlsxWriter {
         xml += multiSheetRowXML(
             rowIndex: 1,
             values: sheet.headers.map { .text($0) },
-            isHeader: true
+            isHeader: true,
+            isHidden: false
         )
         for (offset, row) in sheet.rows.enumerated() {
-            xml += multiSheetRowXML(rowIndex: offset + 2, values: row, isHeader: false)
+            let rowIndex = offset + 2
+            xml += multiSheetRowXML(
+                rowIndex: rowIndex,
+                values: row,
+                isHeader: false,
+                isHidden: sheet.hiddenRowNumbers.contains(rowIndex)
+            )
         }
         xml += "</sheetData>"
         if sheet.autoFilter, !sheet.headers.isEmpty {
@@ -418,11 +427,15 @@ extension XlsxWriter {
     private static func multiSheetRowXML(
         rowIndex: Int,
         values: [XlsxCellValue],
-        isHeader: Bool
+        isHeader: Bool,
+        isHidden: Bool
     ) -> String {
         var xml = "<row r=\"\(rowIndex)\""
         if isHeader {
             xml += " ht=\"28\" customHeight=\"1\""
+        }
+        if isHidden {
+            xml += " hidden=\"1\""
         }
         xml += ">"
         for (index, value) in values.enumerated() {

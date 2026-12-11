@@ -173,6 +173,9 @@ struct CaseLedgerImportOptions: Equatable {
     var mode: CaseLedgerImportMode = .mergeByKey
     var ourEntityKeyword: String = ""
     var createInitialNodeWhenEmpty: Bool = true
+    var skipClosedCases: Bool = false
+    var skipHiddenRows: Bool = false
+    var replaceDemoData: Bool = false
     var referenceDate: Date = Date()
 }
 
@@ -181,7 +184,7 @@ struct CaseLedgerParsedRow: Identifiable, Equatable {
     let sheetName: String
     let rowNumber: Int
     let archiveNumber: String?
-    let caseName: String
+    var caseName: String
     let caseNumber: String?
     let court: String?
     let registrationUnit: String?
@@ -196,8 +199,8 @@ struct CaseLedgerParsedRow: Identifiable, Equatable {
     let isArchived: Bool
     let parties: [ParsedLedgerParty]
     let nodes: [ParsedLedgerNode]
-    let matchedExistingProjectID: UUID?
-    let mergesIntoEarlierBatchRow: Bool
+    var matchedExistingProjectID: UUID?
+    var mergesIntoEarlierBatchRow: Bool
 }
 
 struct CaseLedgerImportPlan: Equatable {
@@ -210,6 +213,10 @@ struct CaseLedgerImportPlan: Equatable {
     let archivedRowCount: Int
     let extractedNodeCount: Int
     let newPersonNames: [String]
+    let totalHiddenRowsInWorkbook: Int
+    let totalClosedRowsInWorkbook: Int
+    let skippedHiddenCount: Int
+    let skippedClosedCount: Int
     let options: CaseLedgerImportOptions
 }
 
@@ -729,18 +736,22 @@ enum CaseLedgerCodec {
         var rows: [CaseLedgerParsedRow] = []
         var skippedBlankRows = 0
         var recognizedAnySheet = false
+        var totalHiddenRowsInWorkbook = 0
+        var totalClosedRowsInWorkbook = 0
+        var skippedHiddenCount = 0
+        var skippedClosedCount = 0
 
-        let matchIndex = LedgerMatchIndex(data: existingData)
+        let effectiveExistingData = options.replaceDemoData
+            ? AppData.dataByRemovingBuiltInDemoProjects(existingData)
+            : existingData
+        let matchIndex = LedgerMatchIndex(data: effectiveExistingData)
         let existingNames = Set(
-            existingData.persons.map {
+            effectiveExistingData.persons.map {
                 normalizedName($0.name)
             }
         )
         var newPersonNames: [String] = []
         var seenNewPersonNames: Set<String> = []
-        var seenArchiveNumbers: Set<String> = []
-        var seenCaseNumbers: Set<String> = []
-        var seenNamesAndDates: Set<String> = []
 
         for sheet in workbook.sheets {
             guard let layout = ledgerLayout(for: sheet) else { continue }
@@ -763,6 +774,20 @@ enum CaseLedgerCodec {
                     .trimmingCharacters(in: .whitespacesAndNewlines) == "是"
                 let fallbackDate = registrationDate.flatMap { XlsxReader.parseDateYMD($0) }
                     ?? options.referenceDate
+                if row.isHidden {
+                    totalHiddenRowsInWorkbook += 1
+                }
+                if isArchived {
+                    totalClosedRowsInWorkbook += 1
+                }
+                if options.skipHiddenRows, row.isHidden {
+                    skippedHiddenCount += 1
+                    continue
+                }
+                if options.skipClosedCases, isArchived {
+                    skippedClosedCount += 1
+                    continue
+                }
 
                 let parties = parseParties(
                     raw: row.text(layout.columns["原告"] ?? "F"),
@@ -791,48 +816,6 @@ enum CaseLedgerCodec {
                     rowNumber: row.rowNumber
                 )
 
-                let matchedID: UUID?
-                if options.mode == .appendNew {
-                    matchedID = nil
-                } else {
-                    matchedID = matchIndex.match(
-                        archiveNumber: archiveNumber,
-                        caseNumber: caseNumber,
-                        caseName: caseName,
-                        registrationDate: registrationDate
-                    )
-                }
-
-                var mergesIntoEarlierBatchRow = false
-                if options.mode == .mergeByKey, matchedID == nil {
-                    if let archiveNumber,
-                       !archiveNumber.isEmpty,
-                       seenArchiveNumbers.contains(archiveNumber) {
-                        mergesIntoEarlierBatchRow = true
-                    } else if let caseNumber,
-                              !caseNumber.isEmpty,
-                              seenCaseNumbers.contains(caseNumber) {
-                        mergesIntoEarlierBatchRow = true
-                    } else if archiveNumber == nil, caseNumber == nil {
-                        mergesIntoEarlierBatchRow = seenNamesAndDates.contains(
-                            LedgerMatchIndex.nameDateKey(caseName, registrationDate)
-                        )
-                    }
-                }
-                if options.mode == .mergeByKey {
-                    if let archiveNumber, !archiveNumber.isEmpty {
-                        seenArchiveNumbers.insert(archiveNumber)
-                    }
-                    if let caseNumber, !caseNumber.isEmpty {
-                        seenCaseNumbers.insert(caseNumber)
-                    }
-                    if archiveNumber == nil, caseNumber == nil {
-                        seenNamesAndDates.insert(
-                            LedgerMatchIndex.nameDateKey(caseName, registrationDate)
-                        )
-                    }
-                }
-
                 rows.append(CaseLedgerParsedRow(
                     id: "\(sheet.name)#\(row.rowNumber)",
                     sheetName: sheet.name,
@@ -853,8 +836,8 @@ enum CaseLedgerCodec {
                     isArchived: isArchived,
                     parties: parties,
                     nodes: nodes,
-                    matchedExistingProjectID: matchedID,
-                    mergesIntoEarlierBatchRow: mergesIntoEarlierBatchRow
+                    matchedExistingProjectID: nil,
+                    mergesIntoEarlierBatchRow: false
                 ))
 
                 for party in parties {
@@ -865,6 +848,58 @@ enum CaseLedgerCodec {
                     }
                 }
             }
+        }
+
+        rows = disambiguatingCaseNames(rows)
+
+        var seenArchiveNumbers: Set<String> = []
+        var seenCaseNumbers: Set<String> = []
+        var seenNamesAndDates: Set<String> = []
+        for index in rows.indices {
+            let row = rows[index]
+            let matchedID: UUID?
+            if options.mode == .appendNew {
+                matchedID = nil
+            } else {
+                matchedID = matchIndex.match(
+                    archiveNumber: row.archiveNumber,
+                    caseNumber: row.caseNumber,
+                    caseName: row.caseName,
+                    registrationDate: row.registrationDate
+                )
+            }
+
+            var mergesIntoEarlierBatchRow = false
+            if options.mode == .mergeByKey, matchedID == nil {
+                if let archiveNumber = row.archiveNumber,
+                   !archiveNumber.isEmpty,
+                   seenArchiveNumbers.contains(archiveNumber) {
+                    mergesIntoEarlierBatchRow = true
+                } else if let caseNumber = row.caseNumber,
+                          !caseNumber.isEmpty,
+                          seenCaseNumbers.contains(caseNumber) {
+                    mergesIntoEarlierBatchRow = true
+                } else if row.archiveNumber == nil, row.caseNumber == nil {
+                    mergesIntoEarlierBatchRow = seenNamesAndDates.contains(
+                        LedgerMatchIndex.nameDateKey(row.caseName, row.registrationDate)
+                    )
+                }
+            }
+            if options.mode == .mergeByKey {
+                if let archiveNumber = row.archiveNumber, !archiveNumber.isEmpty {
+                    seenArchiveNumbers.insert(archiveNumber)
+                }
+                if let caseNumber = row.caseNumber, !caseNumber.isEmpty {
+                    seenCaseNumbers.insert(caseNumber)
+                }
+                if row.archiveNumber == nil, row.caseNumber == nil {
+                    seenNamesAndDates.insert(
+                        LedgerMatchIndex.nameDateKey(row.caseName, row.registrationDate)
+                    )
+                }
+            }
+            rows[index].matchedExistingProjectID = matchedID
+            rows[index].mergesIntoEarlierBatchRow = mergesIntoEarlierBatchRow
         }
 
         if !recognizedAnySheet {
@@ -879,6 +914,12 @@ enum CaseLedgerCodec {
         }
         if skippedBlankRows > 0 {
             warnings.append("已跳过 \(skippedBlankRows) 行仅有序号、无案件内容的空白行。")
+        }
+        if skippedHiddenCount > 0 {
+            warnings.append("已按选项跳过 \(skippedHiddenCount) 行 Excel 隐藏行。")
+        }
+        if skippedClosedCount > 0 {
+            warnings.append("已按选项跳过 \(skippedClosedCount) 条已结案记录。")
         }
 
         let existingArchiveCounts = Dictionary(grouping: rows.compactMap(\.archiveNumber), by: { $0 })
@@ -901,6 +942,10 @@ enum CaseLedgerCodec {
             archivedRowCount: rows.filter(\.isArchived).count,
             extractedNodeCount: rows.reduce(0) { $0 + $1.nodes.count },
             newPersonNames: newPersonNames,
+            totalHiddenRowsInWorkbook: totalHiddenRowsInWorkbook,
+            totalClosedRowsInWorkbook: totalClosedRowsInWorkbook,
+            skippedHiddenCount: skippedHiddenCount,
+            skippedClosedCount: skippedClosedCount,
             options: options
         )
     }
@@ -1047,6 +1092,9 @@ enum CaseLedgerCodec {
 
         if let opposing {
             let partyName = shortOrganizationName(opposing.name)
+            if let snippet = extractProjectSnippet(from: caseSummary) {
+                return "\(partyName)·\(snippet)"
+            }
             let cause = shortCauseOfAction(causeOfAction)
                 ?? firstLine(caseStage).map { String($0.prefix(10)) }
                 ?? "诉讼案件"
@@ -1064,13 +1112,22 @@ enum CaseLedgerCodec {
 
     private static func shortOrganizationName(_ raw: String) -> String {
         var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.count > 8 {
-            for suffix in ["股份有限公司", "有限责任公司", "有限公司"] where name.hasSuffix(suffix) {
-                name.removeLast(suffix.count)
+        let suffixes = [
+            "新能源科技发展有限公司", "新能源科技有限公司",
+            "建设工程有限责任公司", "建设工程有限公司",
+            "机电安装工程有限公司", "机电安装有限公司", "机电设备有限公司",
+            "装饰装潢工程服务部", "工程技术有限公司", "房地产开发有限公司",
+            "科技发展有限公司", "科技有限公司", "股份有限公司",
+            "有限责任公司", "有限公司", "集团公司",
+        ]
+        for suffix in suffixes where name.hasSuffix(suffix) {
+            let remainder = String(name.dropLast(suffix.count))
+            if remainder.count >= 2 {
+                name = remainder
                 break
             }
         }
-        return String(name.prefix(14))
+        return String(name.prefix(12))
     }
 
     private static func shortCauseOfAction(_ raw: String?) -> String? {
@@ -1106,18 +1163,142 @@ enum CaseLedgerCodec {
     }
 
     private static func projectTitleFromSummary(_ raw: String?) -> String? {
+        extractProjectSnippet(from: raw)
+    }
+
+    /// 从「事由」多行文本中提取项目名，兼容 WPS/Excel 的常见字段前缀。
+    private static func extractProjectSnippet(from raw: String?) -> String? {
         guard let raw else { return nil }
-        let markers = ["项目：", "项目:"]
-        guard let marker = markers.first(where: { raw.contains($0) }),
-              let range = raw.range(of: marker) else { return nil }
-        let tail = raw[range.upperBound...]
-        let stopCharacters = CharacterSet(charactersIn: "，。；;\n")
-        let snippet = String(tail)
-            .components(separatedBy: stopCharacters)
-            .first?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let snippet, !snippet.isEmpty else { return nil }
-        return String(snippet.prefix(14))
+        let markers = [
+            "涉案项目：", "涉案项目:", "工程名称：", "工程名称:",
+            "项目：", "项目:",
+        ]
+        let lines = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+
+        for line in lines {
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedLine.isEmpty else { continue }
+            for marker in markers {
+                guard let range = trimmedLine.range(of: marker) else { continue }
+                var snippet = String(trimmedLine[range.upperBound...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                while let last = snippet.last, "。，；,;".contains(last) {
+                    snippet.removeLast()
+                }
+                snippet = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !snippet.isEmpty else { continue }
+                snippet = shorteningVerboseProjectSuffix(snippet)
+                var capped = String(snippet.prefix(14))
+                for (open, close) in [("（", "）"), ("(", ")")] {
+                    if let openRange = capped.range(of: open, options: .backwards),
+                       capped[openRange.upperBound...].range(of: close) == nil {
+                        let beforeOpen = String(capped[..<openRange.lowerBound])
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if beforeOpen.count >= 4 {
+                            capped = beforeOpen
+                        }
+                    }
+                }
+                return capped
+            }
+        }
+        return nil
+    }
+
+    private static func shorteningVerboseProjectSuffix(_ raw: String) -> String {
+        let suffixes = [
+            "工程总承包项目", "机电安装工程", "电力工程",
+            "安装工程", "建筑工程", "施工工程", "工程",
+        ]
+        for suffix in suffixes where raw.hasSuffix(suffix) {
+            let remainder = String(raw.dropLast(suffix.count))
+            if remainder.count >= 4 {
+                return remainder
+            }
+        }
+        return raw
+    }
+
+    // MARK: - Batch-wide unique names
+
+    private static func disambiguatingCaseNames(_ rows: [CaseLedgerParsedRow]) -> [CaseLedgerParsedRow] {
+        var counts: [String: Int] = [:]
+        for row in rows {
+            counts[row.caseName, default: 0] += 1
+        }
+        let duplicateNames = Set(counts.filter { $0.value > 1 }.keys)
+        guard !duplicateNames.isEmpty else { return rows }
+
+        var grouped: [String: [CaseLedgerParsedRow]] = [:]
+        for row in rows where duplicateNames.contains(row.caseName) {
+            grouped[row.caseName, default: []].append(row)
+        }
+        var generated: [String: String] = [:]
+        var usedNames = Set(rows.filter { !duplicateNames.contains($0.caseName) }.map(\.caseName))
+
+        for baseName in grouped.keys.sorted() {
+            guard let group = grouped[baseName] else { continue }
+            let shortCourts = group.map { shortCourtName($0.court) }
+            if shortCourts.allSatisfy({ $0 != nil }),
+               Set(shortCourts.compactMap { $0 }).count == group.count {
+                let courtNames = group.compactMap { row -> String? in
+                    guard let court = shortCourtName(row.court) else { return nil }
+                    return "\(baseName)（\(court)）"
+                }
+                if courtNames.count == group.count,
+                   Set(courtNames).count == group.count,
+                   courtNames.allSatisfy({ !usedNames.contains($0) }) {
+                    for (row, name) in zip(group, courtNames) {
+                        generated[row.id] = name
+                        usedNames.insert(name)
+                    }
+                    continue
+                }
+            }
+
+            for row in group {
+                var candidate = baseName
+                if let archive = row.archiveNumber, !archive.isEmpty {
+                    let suffix = archive.count <= 5 ? archive : String(archive.suffix(5))
+                    candidate += " #\(suffix)"
+                } else {
+                    candidate += " #\(row.rowNumber)"
+                }
+                var unique = candidate
+                var attempt = 1
+                while usedNames.contains(unique) {
+                    unique = "\(candidate) \(attempt)"
+                    attempt += 1
+                }
+                generated[row.id] = unique
+                usedNames.insert(unique)
+            }
+        }
+
+        return rows.map { row in
+            guard let name = generated[row.id] else { return row }
+            var updated = row
+            updated.caseName = name
+            return updated
+        }
+    }
+
+    private static func shortCourtName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let line = raw
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard var text = line, !text.isEmpty else { return nil }
+        for suffix in ["人民法院", "法院"] where text.hasSuffix(suffix) {
+            text.removeLast(suffix.count)
+            break
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     // MARK: - Export

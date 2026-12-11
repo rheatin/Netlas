@@ -864,3 +864,46 @@ struct AppData: Codable {
         )
     }
 }
+
+extension AppData {
+    /// 内置示范案件名称（法律种子 + 其他三种行业模板生成的示范项目）。
+    static let builtInDemoProjectNames: Set<String> = {
+        var names = Set(AppData.seed().projects.map(\.name))
+        for template in WorkspaceTemplate.allCases where template != .legal {
+            names.insert("\(template.title)示范项目")
+        }
+        return names
+    }()
+
+    /// 纯函数：移除内置示范案件及其专属节点、连线、提醒、人员与人员关系。
+    static func dataByRemovingBuiltInDemoProjects(_ data: AppData) -> AppData {
+        let demoProjects = data.projects.filter { builtInDemoProjectNames.contains($0.name) }
+        let demoProjectIDs = Set(demoProjects.map(\.id))
+        guard !demoProjectIDs.isEmpty else { return data }
+
+        let demoNodeIDs = Set(
+            data.nodes.filter { demoProjectIDs.contains($0.projectID) }.map(\.id)
+        )
+        let demoPersonIDs = Set(demoProjects.flatMap { $0.parties.map(\.personId) })
+
+        var cleaned = data
+        cleaned.projects.removeAll { demoProjectIDs.contains($0.id) }
+        cleaned.nodes.removeAll { demoNodeIDs.contains($0.id) }
+        cleaned.links.removeAll {
+            demoNodeIDs.contains($0.sourceNodeID) || demoNodeIDs.contains($0.targetNodeID)
+        }
+        cleaned.triggeredAlerts.removeAll {
+            demoNodeIDs.contains($0.sourceNodeID) || demoNodeIDs.contains($0.targetNodeID)
+        }
+
+        let remainingPersonIDs = Set(
+            cleaned.projects.flatMap { $0.parties.map(\.personId) }
+        )
+        let orphanDemoPersonIDs = demoPersonIDs.subtracting(remainingPersonIDs)
+        cleaned.persons.removeAll { orphanDemoPersonIDs.contains($0.id) }
+        cleaned.personRelations.removeAll {
+            orphanDemoPersonIDs.contains($0.fromId) || orphanDemoPersonIDs.contains($0.toId)
+        }
+        return cleaned
+    }
+}

@@ -208,6 +208,13 @@ struct XlsxCell: Equatable, Sendable {
 struct XlsxRow: Equatable, Sendable {
     let rowNumber: Int
     let cells: [String: XlsxCell]
+    let isHidden: Bool
+
+    init(rowNumber: Int, cells: [String: XlsxCell], isHidden: Bool = false) {
+        self.rowNumber = rowNumber
+        self.cells = cells
+        self.isHidden = isHidden
+    }
 
     func text(_ column: String) -> String {
         cells[column]?.value ?? ""
@@ -535,6 +542,7 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
     private var insideValue = false
     private var insideInlineString = false
     private var insideInlineText = false
+    private var currentRowHidden = false
 
     init(sharedStrings: [String]) {
         self.sharedStrings = sharedStrings
@@ -553,6 +561,10 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
             currentRowNumber = parsedRow ?? (currentRowNumber + 1)
             currentCells = [:]
             currentCellIndex = 0
+            let hiddenAttr = attributeDict["hidden"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            currentRowHidden = hiddenAttr == "1" || hiddenAttr == "true"
         case "c":
             currentCellIndex += 1
             let reference = attributeDict["r"] ?? ""
@@ -615,9 +627,14 @@ private final class WorksheetXMLDelegate: NSObject, XMLParserDelegate {
             currentCellValue = ""
         case "row":
             if currentRowNumber > 0 {
-                rows.append(XlsxRow(rowNumber: currentRowNumber, cells: currentCells))
+                rows.append(XlsxRow(
+                    rowNumber: currentRowNumber,
+                    cells: currentCells,
+                    isHidden: currentRowHidden
+                ))
             }
             currentCells = [:]
+            currentRowHidden = false
         default:
             break
         }

@@ -11,6 +11,102 @@ func check(_ label: String, _ cond: Bool) {
     if !cond { failures += 1 }
 }
 
+/// 零依赖确定性伪随机数生成器（SplitMix64），供 Section 38 属性测试使用。
+struct SeededRNG {
+    var state: UInt64
+
+    init(seed: UInt64) {
+        self.state = seed
+    }
+
+    mutating func nextUInt64() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    mutating func nextInt(in range: ClosedRange<Int>) -> Int {
+        let span = UInt64(range.upperBound - range.lowerBound) + 1
+        return range.lowerBound + Int(nextUInt64() % span)
+    }
+
+    mutating func nextBool(probabilityPercent: Int = 50) -> Bool {
+        nextInt(in: 0...99) < probabilityPercent
+    }
+
+    mutating func nextDouble() -> Double {
+        Double(nextUInt64() >> 11) * (1.0 / Double(UInt64(1) << 53))
+    }
+
+    mutating func pick<T>(_ array: [T]) -> T {
+        array[nextInt(in: 0...(array.count - 1))]
+    }
+
+    mutating func shuffle<T>(_ array: inout [T]) {
+        guard array.count > 1 else { return }
+        for i in stride(from: array.count - 1, through: 1, by: -1) {
+            let j = nextInt(in: 0...i)
+            if i != j { array.swapAt(i, j) }
+        }
+    }
+
+    mutating func nextUUID() -> UUID {
+        let a = nextUInt64()
+        let b = nextUInt64()
+        let bytes: uuid_t = (
+            UInt8(truncatingIfNeeded: a >> 56), UInt8(truncatingIfNeeded: a >> 48),
+            UInt8(truncatingIfNeeded: a >> 40), UInt8(truncatingIfNeeded: a >> 32),
+            UInt8(truncatingIfNeeded: a >> 24), UInt8(truncatingIfNeeded: a >> 16),
+            UInt8(truncatingIfNeeded: a >> 8),  UInt8(truncatingIfNeeded: a),
+            UInt8(truncatingIfNeeded: b >> 56), UInt8(truncatingIfNeeded: b >> 48),
+            UInt8(truncatingIfNeeded: b >> 40), UInt8(truncatingIfNeeded: b >> 32),
+            UInt8(truncatingIfNeeded: b >> 24), UInt8(truncatingIfNeeded: b >> 16),
+            UInt8(truncatingIfNeeded: b >> 8),  UInt8(truncatingIfNeeded: b)
+        )
+        return UUID(uuid: bytes)
+    }
+}
+
+@MainActor
+func checkProperty(
+    _ label: String,
+    seed: UInt64,
+    trials: Int = 200,
+    _ body: @MainActor (inout SeededRNG, Int) -> String?
+) {
+    var rng = SeededRNG(seed: seed)
+    for trial in 0..<trials {
+        if let reason = body(&rng, trial) {
+            print("FAIL  \(label) [seed=\(seed) trial=\(trial)]: \(reason)")
+            failures += 1
+            return
+        }
+    }
+    print("PASS  \(label) (\(trials) trials)")
+}
+
+@MainActor
+var cachedRealLedgerFixture: (loaded: Bool, workbook: XlsxWorkbook?, fileName: String) = (
+    false, nil, "案件台账 (2)(1).xlsx"
+)
+
+@MainActor
+func loadRealLedgerFixture() -> (workbook: XlsxWorkbook, fileName: String)? {
+    if !cachedRealLedgerFixture.loaded {
+        cachedRealLedgerFixture.loaded = true
+        let path = "/Users/char/Desktop/\(cachedRealLedgerFixture.fileName)"
+        if FileManager.default.fileExists(atPath: path),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           let workbook = try? XlsxReader.read(data: data) {
+            cachedRealLedgerFixture.workbook = workbook
+        }
+    }
+    guard let workbook = cachedRealLedgerFixture.workbook else { return nil }
+    return (workbook, cachedRealLedgerFixture.fileName)
+}
+
 func makeDate(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12, minute: Int = 0, calendar: Calendar = .current) -> Date {
     var c = DateComponents()
     c.year = y
@@ -391,13 +487,14 @@ check("11.3 includesTime 且 daysBefore==0 但早于截止时刻时保持原设�
       calendar.dateComponents([.hour, .minute], from: tSameEarly) == DateComponents(hour: 8, minute: 0))
 check("11.4 shortOffsetLabel 文案格式正确",
       rule7DaysBefore.shortOffsetLabel == "提前 7 天" && ruleSameDayEarly.shortOffsetLabel == "当天 08:00")
-check("11.5 四个提醒预设均生成独立规则",
-      ReminderPreset.appeal15Days.makeRules().count == 4
-      && ReminderPreset.preservationRenewal.makeRules().count == 3
-      && ReminderPreset.courtHearing.makeRules().count == 4
-      && ReminderPreset.evidencePeriod.makeRules().count == 3
-      && ReminderPreset.courtHearing.makeRules().contains { $0.urgency == .alarm }
-      && ReminderPreset.appeal15Days.makeRules().last?.urgency == .alarm)
+let legalTemplates = Dictionary(uniqueKeysWithValues: DomainVocabulary.legal.reminderTemplates.map { ($0.id, $0) })
+check("11.5 四个法律提醒模板均生成独立规则",
+      legalTemplates["legal-appeal"]?.makeRules().count == 4
+      && legalTemplates["legal-preservation"]?.makeRules().count == 3
+      && legalTemplates["legal-hearing"]?.makeRules().count == 4
+      && legalTemplates["legal-evidence"]?.makeRules().count == 3
+      && legalTemplates["legal-hearing"]?.makeRules().contains { $0.urgency == .alarm } == true
+      && legalTemplates["legal-appeal"]?.makeRules().last?.urgency == .alarm)
 
 // 11.6 dueReminders / urgentBadgeCount / useSeedOnly 不写盘
 let seedOnlyPath = tmp.appendingPathComponent("should-not-exist.json")
@@ -594,20 +691,27 @@ let blueprintStore = AppStore(
     useSeedOnly: true
 )
 blueprintStore.setWorkspaceTemplate(.engineering)
-let blueprintProject = blueprintStore.createProjectWithBlueprint(
-    name: "发布蓝图测试",
-    color: .teal,
-    caseNumber: "R26.12",
-    clientName: "增长团队",
-    court: "平台研发组",
-    blueprintID: "eng-release"
-)
+let blueprintProject = blueprintStore.saveProjectFromEditor(
+    existingProjectID: nil,
+    input: ProjectEditorInput(
+        name: "发布蓝图测试",
+        color: .teal,
+        customColorHex: nil,
+        caseNumber: "R26.12",
+        court: "平台研发组",
+        parties: [ProjectEditorPartyInput(existingPersonID: nil, newPersonName: "增长团队", role: nil, side: nil)],
+        blueprintID: "eng-release",
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false
+    )
+)!
 let blueprintNodes = blueprintStore.nodes(in: blueprintProject.id)
 let blueprintLinks = blueprintStore.data.links.filter { link in
     let ids = Set(blueprintNodes.map(\.id))
     return ids.contains(link.sourceNodeID) && ids.contains(link.targetNodeID)
 }
-check("13.6 createProjectWithBlueprint 生成 5 节点、4 依赖与含闹钟的提醒",
+check("13.6 saveProjectFromEditor 携蓝图生成 5 节点、4 依赖与含闹钟的提醒",
       blueprintNodes.count == 5
       && blueprintLinks.count == 4
       && blueprintLinks.allSatisfy { $0.kind == .dependency }
@@ -671,6 +775,7 @@ check("13.11 generateICS 排除已完成 / 未触发节点",
 // 14. 升级安全持久化：未知枚举、迁移快照、未来版本保护、损坏隔离、每日备份与扩展字段
 let futureProjectID = UUID()
 let futureNodeID = UUID()
+let futureTargetNodeID = UUID()
 let futureLinkID = UUID()
 let futureAttachmentID = UUID()
 let futureJSON = """
@@ -706,13 +811,22 @@ let futureJSON = """
           "category": "future_audio"
         }
       ]
+    },
+    {
+      "id": "\(futureTargetNodeID.uuidString)",
+      "title": "未来目标节点",
+      "projectID": "\(futureProjectID.uuidString)",
+      "kind": "task",
+      "status": "notStarted",
+      "start": "2026-12-03T12:00:00Z",
+      "end": "2026-12-04T12:00:00Z"
     }
   ],
   "links": [
     {
       "id": "\(futureLinkID.uuidString)",
       "sourceNodeID": "\(futureNodeID.uuidString)",
-      "targetNodeID": "\(futureNodeID.uuidString)",
+      "targetNodeID": "\(futureTargetNodeID.uuidString)",
       "kind": "future_relation",
       "note": "必须保留的关系备注"
     }
@@ -1398,8 +1512,7 @@ let customNoHexDecoded = try! JSONDecoder().decode(Project.self, from: Data(cust
 check("19.5 color=custom 但缺 hex 时解码不崩溃，hex 为 nil（视图层回退中性灰）",
       customNoHexDecoded.color == .custom && customNoHexDecoded.customColorHex == nil)
 
-// 20. 时间粒度：Node 默认精确到时分 + TimeGrid 分钟完整精度（2026-12-09 纠正：
-//     要的是「精确到时分」自动勾选，不是 10 分钟步进；snapped 只清零秒，绝不改动分钟）
+// 20. 时间粒度：Node 默认精确到时分
 let defaultNode = Node(
     title: "默认时间粒度",
     projectID: ladderProject.id,
@@ -1410,24 +1523,6 @@ let defaultNode = Node(
 )
 check("20.1 新节点默认 includesTime == true（精确到时分默认选中）",
       defaultNode.includesTime)
-var snapCal = Calendar(identifier: .gregorian)
-snapCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
-func snappedHM(_ h: Int, _ m: Int) -> Date {
-    TimeGrid.snapped(makeDate(2026, 12, 20, hour: h, minute: m, calendar: snapCal), calendar: snapCal)
-}
-check("20.2 TimeGrid 步进为 1 分钟，且 snapped 不改分钟：09:37 / 09:34 / 09:35 原样保留",
-      TimeGrid.stepMinutes == 1
-      && snappedHM(9, 37) == makeDate(2026, 12, 20, hour: 9, minute: 37, calendar: snapCal)
-      && snappedHM(9, 34) == makeDate(2026, 12, 20, hour: 9, minute: 34, calendar: snapCal)
-      && snappedHM(9, 35) == makeDate(2026, 12, 20, hour: 9, minute: 35, calendar: snapCal))
-var secondComps = DateComponents()
-secondComps.year = 2026; secondComps.month = 12; secondComps.day = 20
-secondComps.hour = 9; secondComps.minute = 37; secondComps.second = 45
-let dateWithSeconds = snapCal.date(from: secondComps)!
-check("20.3 TimeGrid：12:00 不变、23:57 不进位仍当日、带秒时刻仅清零秒（09:37:45→09:37:00）",
-      snappedHM(12, 0) == makeDate(2026, 12, 20, hour: 12, minute: 0, calendar: snapCal)
-      && snappedHM(23, 57) == makeDate(2026, 12, 20, hour: 23, minute: 57, calendar: snapCal)
-      && TimeGrid.snapped(dateWithSeconds, calendar: snapCal) == makeDate(2026, 12, 20, hour: 9, minute: 37, calendar: snapCal))
 
 // 21. 内置取色器纯逻辑：HSBColor 与 hex 互转、hex 输入解析、拖动坐标映射、取色结果存储往返
 check("21.1 HSBColor(hex:) → hex 往返一致（暖橙红/薄荷绿/白/黑/中灰/藏青）",
@@ -1458,6 +1553,8 @@ check("21.4 取色区产出的 hex 存入 Project 后 Codable 往返不丢失",
       pickedRoundtrip.color == .custom && pickedRoundtrip.customColorHex == pickedHex)
 
 // 22. 日历同步映射：只同步法定死线、定时/全天事件字段、事件标识存读与旧数据兼容、变更指纹
+var snapCal = Calendar(identifier: .gregorian)
+snapCal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
 let syncProject = Project(name: "同步案件", color: .blue)
 let timedStatutoryNode = Node(
     title: "举证期限",
@@ -1541,9 +1638,9 @@ check("22.7 指纹：同输入稳定；改名或改期后指纹改变",
 check("23.1 预设表：6 个常用时刻，均在合法时分范围内且含 09:00 与 15:30",
       TimeSelection.presets.count == 6
       && TimeSelection.presets.allSatisfy { (0...23).contains($0.hour) && (0...59).contains($0.minute) }
-      && TimeSelection.isPreset(hour: 9, minute: 0)
-      && TimeSelection.isPreset(hour: 15, minute: 30)
-      && !TimeSelection.isPreset(hour: 9, minute: 37))
+      && TimeSelection.presets.contains { $0.hour == 9 && $0.minute == 0 }
+      && TimeSelection.presets.contains { $0.hour == 15 && $0.minute == 30 }
+      && !TimeSelection.presets.contains { $0.hour == 9 && $0.minute == 37 })
 check("23.2 分钟菜单：当前值在档位上时恰为 7 个疏密档（00/05/10/15/20/30/45）",
       TimeSelection.minuteMenuOptions(currentMinute: 0) == [0, 5, 10, 15, 20, 30, 45]
       && TimeSelection.minuteMenuOptions(currentMinute: 45) == [0, 5, 10, 15, 20, 30, 45])
@@ -1755,8 +1852,8 @@ check("28.7 类型推断：机构后缀→法人，人名→自然人",
       && Person.inferredKind(forName: "张三") == .natural)
 let personStore = AppStore(store: JSONFileStore(fileURL: tmp.appendingPathComponent("persons.json")), useSeedOnly: true)
 check("28.8 引用计数：华盛参与 3 案、王建国 0 案",
-      personStore.caseCount(forPerson: AppData.huashengPersonID) == 3
-      && personStore.caseCount(forPerson: AppData.wangJianguoPersonID) == 0)
+      personStore.referenceCount(forPerson: AppData.huashengPersonID) == 3
+      && personStore.referenceCount(forPerson: AppData.wangJianguoPersonID) == 0)
 let addedRelation = personStore.addRelation(fromId: AppData.wangJianguoPersonID, toId: AppData.xinghePersonID, type: .agency, note: "仲裁代理")
 check("28.9 关系新增后双向可见",
       addedRelation != nil
@@ -1940,14 +2037,28 @@ let cacheStore = AppStore(
     store: JSONFileStore(fileURL: tmp.appendingPathComponent("m2-index-cache.json")),
     useSeedOnly: true
 )
-let cacheProject = cacheStore.addProject(name: "索引缓存案件", color: .teal)
+let cacheProject = cacheStore.saveProjectFromEditor(
+    existingProjectID: nil,
+    input: ProjectEditorInput(
+        name: "索引缓存案件",
+        color: .teal,
+        customColorHex: nil,
+        caseNumber: nil,
+        court: nil,
+        parties: [],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false
+    )
+)!
 let cachePerson = cacheStore.addPerson(name: "索引缓存人员")
 cacheStore.selectedNodeID = nil
-let cacheNode = cacheStore.addNode(title: "索引缓存节点", projectID: cacheProject.id)
+let cacheNode = cacheStore.addNode(title: "索引缓存节点", projectID: cacheProject.id)!
 cacheStore.selectedNodeID = nil
-let cacheParent = cacheStore.addNode(title: "索引缓存父节点", projectID: cacheProject.id)
+let cacheParent = cacheStore.addNode(title: "索引缓存父节点", projectID: cacheProject.id)!
 cacheStore.selectedNodeID = nil
-var cacheChild = cacheStore.addNode(title: "索引缓存子节点", projectID: cacheProject.id)
+var cacheChild = cacheStore.addNode(title: "索引缓存子节点", projectID: cacheProject.id)!
 cacheChild.parentID = cacheParent.id
 cacheStore.updateNode(cacheChild)
 cacheStore.selectedNodeID = nil
@@ -1962,13 +2073,23 @@ check("30.1a 新增后 O(1) 索引立即命中 node/project/person/links/childre
       && cacheStore.person(id: cachePerson.id)?.name == "索引缓存人员"
       && cacheLink.map { cacheStore.links(involving: cacheNode.id).contains($0) } == true
       && cacheStore.children(of: cacheParent.id).contains { $0.id == cacheChild.id })
-cacheStore.setParties(
-    projectId: cacheProject.id,
-    parties: [PartyReference(personId: cachePerson.id, role: .plaintiff, side: .ours)]
+_ = cacheStore.saveProjectFromEditor(
+    existingProjectID: cacheProject.id,
+    input: ProjectEditorInput(
+        name: cacheProject.name,
+        color: cacheProject.color,
+        customColorHex: nil,
+        caseNumber: nil,
+        court: nil,
+        parties: [ProjectEditorPartyInput(existingPersonID: cachePerson.id, newPersonName: nil, role: .plaintiff, side: .ours)],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false
+    )
 )
-check("30.1b 案件引用计数缓存：referenceCount/caseCount 立即更新",
-      cacheStore.referenceCount(forPerson: cachePerson.id) == 1
-      && cacheStore.caseCount(forPerson: cachePerson.id) == 1)
+check("30.1b 案件引用计数缓存：referenceCount 立即更新",
+      cacheStore.referenceCount(forPerson: cachePerson.id) == 1)
 var cacheEditedNode = cacheStore.node(with: cacheNode.id)!
 cacheEditedNode.title = "索引缓存节点·改"
 cacheStore.updateNode(cacheEditedNode)
@@ -1995,9 +2116,24 @@ cacheStore.undo()
 check("30.1h 撤销删人后人员与引用计数恢复",
       cacheStore.person(id: cachePerson.id)?.name == "索引缓存人员·改"
       && cacheStore.referenceCount(forPerson: cachePerson.id) == 1)
-var cacheEditedProject = cacheStore.project(with: cacheProject.id)!
-cacheEditedProject.name = "索引缓存案件·改"
-cacheStore.updateProject(cacheEditedProject)
+let cacheEditedProject = cacheStore.project(with: cacheProject.id)!
+_ = cacheStore.saveProjectFromEditor(
+    existingProjectID: cacheEditedProject.id,
+    input: ProjectEditorInput(
+        name: "索引缓存案件·改",
+        color: cacheEditedProject.color,
+        customColorHex: cacheEditedProject.customColorHex,
+        caseNumber: cacheEditedProject.caseNumber,
+        court: cacheEditedProject.court,
+        parties: cacheEditedProject.parties.map {
+            ProjectEditorPartyInput(existingPersonID: $0.personId, newPersonName: nil, role: $0.role, side: $0.side)
+        },
+        blueprintID: nil,
+        folderPath: cacheEditedProject.folderPath,
+        folderBookmarkData: cacheEditedProject.folderBookmarkData,
+        isArchived: cacheEditedProject.isArchived
+    )
+)
 check("30.1i 项目编辑后索引读取新名称",
       cacheStore.project(with: cacheProject.id)?.name == "索引缓存案件·改")
 cacheStore.deleteProject(cacheProject.id)
@@ -3179,10 +3315,7 @@ check("33.4k 首次导入后一次 undo 完整回到空工作区",
       && s33SyntheticStore.undoStack.isEmpty
       && s33SyntheticStore.canRedo)
 
-let s33RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
-if FileManager.default.fileExists(atPath: s33RealPath),
-   let s33RealData = try? Data(contentsOf: URL(fileURLWithPath: s33RealPath)),
-   let s33RealWorkbook = try? XlsxReader.read(data: s33RealData) {
+if let (s33RealWorkbook, s33RealFileName) = loadRealLedgerFixture() {
     check("33.5a 真实 Deflate 工作簿读取两表且 111 行数据行",
           s33RealWorkbook.sheets.map(\.name) == ["诉讼登记", "破产案件登记"]
           && s33RealWorkbook.sheets[0].rows.count == 112
@@ -3204,7 +3337,7 @@ if FileManager.default.fileExists(atPath: s33RealPath),
     )
     let s33RealPlan = CaseLedgerCodec.planImport(
         workbook: s33RealWorkbook,
-        fileName: "案件台账 (2)(1).xlsx",
+        fileName: s33RealFileName,
         existingData: s33RealStore.data,
         options: s33RealOptions
     )
@@ -3414,10 +3547,7 @@ check("34.3 全量导出含在办与归档，仅导出在办严格 1 行",
       && s34AllLedgerRows == 2
       && s34ActiveLedgerRows == 1)
 
-let s34RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
-if FileManager.default.fileExists(atPath: s34RealPath),
-   let s34RealData = try? Data(contentsOf: URL(fileURLWithPath: s34RealPath)),
-   let s34RealWorkbook = try? XlsxReader.read(data: s34RealData) {
+if let (s34RealWorkbook, s34RealFileName) = loadRealLedgerFixture() {
     var s34RealOptions = CaseLedgerImportOptions()
     s34RealOptions.mode = .mergeByKey
     s34RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s34RealWorkbook) ?? ""
@@ -3429,7 +3559,7 @@ if FileManager.default.fileExists(atPath: s34RealPath),
     )
     let s34RealPlan = CaseLedgerCodec.planImport(
         workbook: s34RealWorkbook,
-        fileName: "案件台账 (2)(1).xlsx",
+        fileName: s34RealFileName,
         existingData: s34RealStore.data,
         options: s34RealOptions
     )
@@ -3536,10 +3666,7 @@ check("35.1c 50 案 hub 人员视角快速截断到 60 项以内",
       && s35PersonGraph.items.contains { $0.id == s35HubPersonID }
       && s35PersonGraph.truncatedItemCount > 0)
 
-let s35RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
-if FileManager.default.fileExists(atPath: s35RealPath),
-   let s35RealData = try? Data(contentsOf: URL(fileURLWithPath: s35RealPath)),
-   let s35RealWorkbook = try? XlsxReader.read(data: s35RealData) {
+if let (s35RealWorkbook, s35RealFileName) = loadRealLedgerFixture() {
     var s35RealOptions = CaseLedgerImportOptions()
     s35RealOptions.mode = .mergeByKey
     s35RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s35RealWorkbook) ?? ""
@@ -3551,7 +3678,7 @@ if FileManager.default.fileExists(atPath: s35RealPath),
     )
     let s35RealPlan = CaseLedgerCodec.planImport(
         workbook: s35RealWorkbook,
-        fileName: "案件台账 (2)(1).xlsx",
+        fileName: s35RealFileName,
         existingData: s35RealStore.data,
         options: s35RealOptions
     )
@@ -3889,10 +4016,7 @@ check("36.3b 单次 undo 同时恢复示范案并移除导入案",
       && s36DemoStore.undoStack.isEmpty
       && s36DemoStore.canRedo)
 
-let s36RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
-if FileManager.default.fileExists(atPath: s36RealPath),
-   let s36RealData = try? Data(contentsOf: URL(fileURLWithPath: s36RealPath)),
-   let s36RealWorkbook = try? XlsxReader.read(data: s36RealData) {
+if let (s36RealWorkbook, s36RealFileName) = loadRealLedgerFixture() {
     var s36RealOptions = CaseLedgerImportOptions()
     s36RealOptions.mode = .mergeByKey
     s36RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s36RealWorkbook) ?? ""
@@ -3900,7 +4024,7 @@ if FileManager.default.fileExists(atPath: s36RealPath),
     s36RealOptions.referenceDate = anchorNow
     let s36RealPlan = CaseLedgerCodec.planImport(
         workbook: s36RealWorkbook,
-        fileName: "案件台账 (2)(1).xlsx",
+        fileName: s36RealFileName,
         existingData: AppData.empty(template: .legal),
         options: s36RealOptions
     )
@@ -4067,7 +4191,7 @@ s37Store.caseFilter.stage = "一审"
 s37Store.caseFilter.searchText = "  二分公司  "
 check("37.1d 单位 + 阶段 + 关键词组合严格交集",
       Set(s37Store.scopedProjects.map(\.id)) == Set([s37ProjectAID])
-      && s37Store.activeScopeSummary == "二分公司 · 一审 · 「二分公司」")
+      && s37Store.caseFilter.summaryText == "二分公司 · 一审 · 「二分公司」")
 
 s37Store.resetCaseFilter()
 check("37.1d2 resetCaseFilter 恢复全部在办案件",
@@ -4101,10 +4225,7 @@ check("37.3a2 loadDemoDataForCurrentTemplate 清空侧栏筛选",
       !s37ResetStore.caseFilter.isActive
       && !s37ResetStore.data.projects.isEmpty)
 
-let s37RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
-if FileManager.default.fileExists(atPath: s37RealPath),
-   let s37RealData = try? Data(contentsOf: URL(fileURLWithPath: s37RealPath)),
-   let s37RealWorkbook = try? XlsxReader.read(data: s37RealData) {
+if let (s37RealWorkbook, s37RealFileName) = loadRealLedgerFixture() {
     let s37RealStore = AppStore(
         store: JSONFileStore(fileURL: tmp.appendingPathComponent("s37-real-ledger.json")),
         useSeedOnly: true,
@@ -4118,7 +4239,7 @@ if FileManager.default.fileExists(atPath: s37RealPath),
     s37RealOptions.referenceDate = anchorNow
     let s37RealPlan = CaseLedgerCodec.planImport(
         workbook: s37RealWorkbook,
-        fileName: "案件台账 (2)(1).xlsx",
+        fileName: s37RealFileName,
         existingData: s37RealStore.data,
         options: s37RealOptions
     )
@@ -4254,7 +4375,7 @@ if let s37SavedGroup {
               == Set([s37ProjectAID, s37ProjectCID])
           && Set(s37Store.networkScope().projects.map(\.id))
               == Set([s37ProjectAID, s37ProjectCID])
-          && s37Store.activeScopeSummary == "案件集：重点两案")
+          && s37Store.activeCaseGroup?.name == "重点两案")
 
     s37Store.toggleCaseSelection(s37ProjectBID)
     check("37.7d 案件集内开始多选会退出文件夹导航",
@@ -4472,10 +4593,1600 @@ check("37.8h 行头列区域不产生悬浮日期",
           calendar: calendar
       ) == nil)
 
+// 38. 确定性属性测试套件（SplitMix64，覆盖所有历史缺陷修复与隐式不变量）
+runPropertyChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
 exit(failures == 0 ? 0 : 1)
+}
+
+// MARK: - Section 38: Deterministic Property-Based Test Suite
+
+private func p38CombinedGraphHasCycle(nodes: [Node], links: [NodeLink]) -> Bool {
+    let nodeIDs = Set(nodes.map(\.id))
+    var inDegree: [UUID: Int] = [:]
+    var adj: [UUID: [UUID]] = [:]
+    for id in nodeIDs { inDegree[id] = 0 }
+    for node in nodes {
+        if let parentID = node.parentID {
+            guard nodeIDs.contains(parentID) else { return true }
+            adj[parentID, default: []].append(node.id)
+            inDegree[node.id, default: 0] += 1
+        }
+    }
+    for link in links where link.kind.enforcesAcyclic {
+        guard nodeIDs.contains(link.sourceNodeID), nodeIDs.contains(link.targetNodeID) else {
+            return true
+        }
+        adj[link.sourceNodeID, default: []].append(link.targetNodeID)
+        inDegree[link.targetNodeID, default: 0] += 1
+    }
+    var queue = inDegree.filter { $0.value == 0 }.map(\.key)
+    var visitedCount = 0
+    var head = 0
+    while head < queue.count {
+        let cur = queue[head]
+        head += 1
+        visitedCount += 1
+        for next in adj[cur] ?? [] {
+            let deg = (inDegree[next] ?? 0) - 1
+            inDegree[next] = deg
+            if deg == 0 { queue.append(next) }
+        }
+    }
+    return visitedCount != nodeIDs.count
+}
+
+private func p38ValidateSanitizedData(_ data: AppData) -> String? {
+    if Set(data.projects.map(\.id)).count != data.projects.count { return "duplicate project ID" }
+    if Set(data.nodes.map(\.id)).count != data.nodes.count { return "duplicate node ID" }
+    if Set(data.links.map(\.id)).count != data.links.count { return "duplicate link ID" }
+    if Set(data.persons.map(\.id)).count != data.persons.count { return "duplicate person ID" }
+    if Set(data.personRelations.map(\.id)).count != data.personRelations.count {
+        return "duplicate personRelation ID"
+    }
+    if Set(data.savedCaseGroups.map(\.id)).count != data.savedCaseGroups.count {
+        return "duplicate savedCaseGroup ID"
+    }
+    if Set(data.triggeredAlerts.map(\.id)).count != data.triggeredAlerts.count {
+        return "duplicate triggeredAlert ID"
+    }
+    for project in data.projects {
+        if Set(project.parties.map(\.personId)).count != project.parties.count {
+            return "duplicate party personId in project \(project.id)"
+        }
+    }
+    let nodeByID = Dictionary(uniqueKeysWithValues: data.nodes.map { ($0.id, $0) })
+    for node in data.nodes {
+        if !node.start.timeIntervalSinceReferenceDate.isFinite
+            || !node.end.timeIntervalSinceReferenceDate.isFinite {
+            return "non-finite node date"
+        }
+        if node.end < node.start { return "inverted node dates" }
+        if let progress = node.progress, !progress.isFinite { return "non-finite progress" }
+        if let parentID = node.parentID {
+            if parentID == node.id { return "self parentID" }
+            guard let parent = nodeByID[parentID] else { return "dangling parentID" }
+            if parent.projectID != node.projectID { return "cross-project parentID" }
+        }
+    }
+    if p38CombinedGraphHasCycle(nodes: data.nodes, links: data.links) {
+        return "cycle in combined parentID + dependency graph"
+    }
+    struct Triple: Hashable { let s: UUID; let t: UUID; let k: LinkKind }
+    var seenLinks = Set<Triple>()
+    for link in data.links {
+        if link.sourceNodeID == link.targetNodeID { return "self link" }
+        if nodeByID[link.sourceNodeID] == nil || nodeByID[link.targetNodeID] == nil {
+            return "dangling link"
+        }
+        if !seenLinks.insert(Triple(s: link.sourceNodeID, t: link.targetNodeID, k: link.kind)).inserted {
+            return "duplicate link triple"
+        }
+    }
+    let projectIDs = Set(data.projects.map(\.id))
+    for group in data.savedCaseGroups {
+        if Set(group.projectIDs).count != group.projectIDs.count {
+            return "duplicate projectID in savedCaseGroup"
+        }
+        if group.projectIDs.contains(where: { !projectIDs.contains($0) }) {
+            return "dangling projectID in savedCaseGroup"
+        }
+    }
+    let linkIDs = Set(data.links.map(\.id))
+    var unresolvedByLink = Set<UUID>()
+    for alert in data.triggeredAlerts {
+        if !linkIDs.contains(alert.linkID)
+            || nodeByID[alert.sourceNodeID] == nil
+            || nodeByID[alert.targetNodeID] == nil {
+            return "dangling triggeredAlert"
+        }
+        if !alert.isResolved && !unresolvedByLink.insert(alert.linkID).inserted {
+            return "duplicate unresolved alert for linkID"
+        }
+    }
+    return nil
+}
+
+private func p38ExpectedXlsxCell(_ raw: String) -> String {
+    var filtered = ""
+    filtered.reserveCapacity(raw.count)
+    for scalar in raw.unicodeScalars {
+        if (scalar.value < 0x20 && scalar.value != 0x09 && scalar.value != 0x0A && scalar.value != 0x0D)
+            || scalar.value == 0xFFFE
+            || scalar.value == 0xFFFF {
+            continue
+        }
+        filtered.unicodeScalars.append(scalar)
+    }
+    return filtered
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+}
+
+@MainActor
+func runPropertyChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    // 38.1 HSBColor & RGBHex round-trip (commits e332d61, 4e03075, Counterexample #1)
+    checkProperty("38.1a HSBColor 全 360° 色相扫描与 240°-300° 扇区保真", seed: 0x3801_0001, trials: 360) { rng, deg in
+        let hue = Double(deg) / 360.0
+        let pure = HSBColor(hue: hue, saturation: 1.0, brightness: 1.0)
+        let pureRGB = pure.rgbComponents
+        if (240..<300).contains(deg) {
+            if abs(pureRGB.blue - 1.0) > 1e-9 || abs(pureRGB.green) > 1e-9 {
+                return "sector [240,300) pure color mismatch at \(deg)°: \(pureRGB)"
+            }
+        }
+        let sat = 0.2 + rng.nextDouble() * 0.8
+        let bri = 0.2 + rng.nextDouble() * 0.8
+        let color = HSBColor(hue: hue, saturation: sat, brightness: bri)
+        let hex = color.hex
+        guard let rgb1 = RGBHex.components(from: hex),
+              let roundTripped = HSBColor(hex: hex),
+              let rgb2 = RGBHex.components(from: roundTripped.hex) else {
+            return "failed to round-trip hex \(hex)"
+        }
+        let dr = abs(Int((rgb1.red * 255).rounded()) - Int((rgb2.red * 255).rounded()))
+        let dg = abs(Int((rgb1.green * 255).rounded()) - Int((rgb2.green * 255).rounded()))
+        let db = abs(Int((rgb1.blue * 255).rounded()) - Int((rgb2.blue * 255).rounded()))
+        if max(dr, max(dg, db)) > 2 {
+            return "deg=\(deg) hex=\(hex) -> \(roundTripped.hex) drift=(\(dr),\(dg),\(db))"
+        }
+        return nil
+    }
+
+    checkProperty("38.1b RGBHex 精确往返与随机 RGB 经 HSB 误差 ≤ 2", seed: 0x3801_0002, trials: 500) { rng, _ in
+        let r = rng.nextInt(in: 0...255)
+        let g = rng.nextInt(in: 0...255)
+        let b = rng.nextInt(in: 0...255)
+        let hex = String(format: "#%02X%02X%02X", r, g, b)
+        guard let comps = RGBHex.components(from: hex) else {
+            return "RGBHex.components returned nil for \(hex)"
+        }
+        let exact = RGBHex.string(red: comps.red, green: comps.green, blue: comps.blue)
+        if exact != hex { return "RGBHex exact round-trip failed: \(hex) -> \(exact)" }
+        guard let hsbHex = HSBColor(hex: hex)?.hex,
+              let rt = RGBHex.components(from: hsbHex) else {
+            return "HSBColor round-trip returned nil for \(hex)"
+        }
+        let dr = abs(r - Int((rt.red * 255).rounded()))
+        let dg = abs(g - Int((rt.green * 255).rounded()))
+        let db = abs(b - Int((rt.blue * 255).rounded()))
+        if max(dr, max(dg, db)) > 2 {
+            return "HSBColor drift > 2 for \(hex) -> \(hsbHex) (\(dr),\(dg),\(db))"
+        }
+        return nil
+    }
+
+    // 38.2 TimeSelection parse/format & DST-safe NodeScheduleMath (commits f37a317, 4d211e6, CE #7)
+    checkProperty("38.2a TimeSelection 合法解析/全角归一化与非法输入拒绝", seed: 0x3802_0001, trials: 300) { rng, _ in
+        let h = rng.nextInt(in: 0...23)
+        let m = rng.nextInt(in: 0...59)
+        let formatted = TimeSelection.format(hour: h, minute: m)
+        guard let p1 = TimeSelection.parse(formatted), p1.hour == h, p1.minute == m else {
+            return "formatted parse mismatch for \(formatted)"
+        }
+        let fullwidthDigits = Array("０１２３４５６７８９")
+        func toFullwidth(_ n: Int, padded: Bool) -> String {
+            let s = padded ? String(format: "%02d", n) : "\(n)"
+            return String(s.map { ch in
+                if let d = ch.wholeNumberValue { return fullwidthDigits[d] }
+                return ch
+            })
+        }
+        let sep = rng.nextBool() ? "：" : ":"
+        let fwText = "  \(toFullwidth(h, padded: rng.nextBool()))\(sep)\(toFullwidth(m, padded: rng.nextBool()))  "
+        guard let p2 = TimeSelection.parse(fwText), p2.hour == h, p2.minute == m else {
+            return "fullwidth parse mismatch for '\(fwText)' expected (\(h),\(m))"
+        }
+        let invalidCandidates = [
+            "\(rng.nextInt(in: 24...99)):00",
+            "\(h):\(rng.nextInt(in: 60...99))",
+            "-\(h):\(m)",
+            "\(h):\(m):00",
+            "\(h)",
+            ":\(m)",
+            "\(h):",
+            "ab:cd",
+            "   ",
+            "123:00",
+        ]
+        let bad = rng.pick(invalidCandidates)
+        if TimeSelection.parse(bad) != nil {
+            return "invalid time '\(bad)' was unexpectedly accepted"
+        }
+        return nil
+    }
+
+    checkProperty("38.2b DST 安全排期平移与非有限数防护", seed: 0x3802_0002, trials: 300) { rng, _ in
+        let tzID = rng.nextBool(probabilityPercent: 70) ? "America/Los_Angeles" : "Asia/Shanghai"
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: tzID) ?? .current
+        let baseDay: (Int, Int, Int)
+        if tzID == "America/Los_Angeles" && rng.nextBool(probabilityPercent: 80) {
+            baseDay = rng.nextBool()
+                ? (2026, 3, rng.nextInt(in: 7...9))
+                : (2026, 10, rng.nextInt(in: 30...31))
+        } else {
+            baseDay = (2026, rng.nextInt(in: 1...12), rng.nextInt(in: 1...28))
+        }
+        let isMilestone = rng.nextBool(probabilityPercent: 25)
+        let includesTime = !isMilestone && rng.nextBool(probabilityPercent: 65)
+        let startHour = includesTime ? rng.nextInt(in: 0...23) : 0
+        let startMin = includesTime ? rng.nextInt(in: 0...59) : 0
+        var comps = DateComponents()
+        comps.year = baseDay.0
+        comps.month = baseDay.1
+        comps.day = baseDay.2
+        comps.hour = startHour
+        comps.minute = startMin
+        guard let start = cal.date(from: comps) else { return nil }
+        let end: Date
+        if isMilestone {
+            end = start
+        } else if includesTime {
+            end = start.addingTimeInterval(Double(rng.nextInt(in: 15...360)) * 60)
+        } else {
+            end = cal.date(byAdding: .day, value: rng.nextInt(in: 0...14), to: start) ?? start
+        }
+        let node = Node(
+            title: "P38",
+            projectID: rng.nextUUID(),
+            kind: isMilestone ? .milestone : .task,
+            status: .notStarted,
+            start: start,
+            end: end,
+            includesTime: includesTime
+        )
+        let delta = rng.nextInt(in: -30...30)
+        let moved = NodeScheduleMath.shiftedDates(for: node, mode: .move, deltaDays: delta, calendar: cal)
+        if !moved.start.timeIntervalSinceReferenceDate.isFinite
+            || !moved.end.timeIntervalSinceReferenceDate.isFinite {
+            return "non-finite moved dates"
+        }
+        if moved.start > moved.end { return "moved start > end in \(tzID)" }
+        if isMilestone && moved.start != moved.end { return "milestone move broke start == end" }
+        if includesTime && node.end > node.start && moved.end <= moved.start {
+            return "timed move collapsed positive duration in \(tzID) delta=\(delta)"
+        }
+        let resized = NodeScheduleMath.shiftedDates(for: node, mode: .resizeEnd, deltaDays: delta, calendar: cal)
+        if resized.start > resized.end { return "resized start > end" }
+        if isMilestone && (resized.start != node.start || resized.end != node.end) {
+            return "milestone resizeEnd mutated dates"
+        }
+        let nonFinites: [CGFloat] = [.nan, .infinity, -.infinity, 1e30, -1e30]
+        let nf = rng.pick(nonFinites)
+        if NodeScheduleMath.dayDelta(translationX: nf, pxPerDay: 22) != 0 {
+            return "non-finite translationX did not return 0"
+        }
+        if NodeScheduleMath.dayDelta(translationX: 100, pxPerDay: nf) != 0 {
+            return "non-finite pxPerDay did not return 0"
+        }
+        if TimelineViewportMath.date(
+            atContentX: nf, origin: start, pxPerDay: 22, leadingInset: 100, calendar: cal
+        ) != nil {
+            return "non-finite contentX did not return nil"
+        }
+        if TimelineViewportMath.date(
+            atContentX: 400, origin: start, pxPerDay: 0, leadingInset: 100, calendar: cal
+        ) != nil {
+            return "zero pxPerDay did not return nil"
+        }
+        return nil
+    }
+
+    // 38.3 AppData.sanitized() & Duplicate-UUID Crash Immunity (Invariants 1.1..3.1)
+    checkProperty("38.3 AppData.sanitized 对抗图清洗、JSON 往返与幂等性", seed: 0x3803_0001, trials: 200) { rng, _ in
+        let projPool = (0..<rng.nextInt(in: 2...4)).map { _ in rng.nextUUID() }
+        let nodePool = (0..<rng.nextInt(in: 4...9)).map { _ in rng.nextUUID() }
+        let linkPool = (0..<rng.nextInt(in: 3...8)).map { _ in rng.nextUUID() }
+        let personPool = (0..<rng.nextInt(in: 2...5)).map { _ in rng.nextUUID() }
+        let relPool = (0..<rng.nextInt(in: 2...5)).map { _ in rng.nextUUID() }
+        let groupPool = (0..<rng.nextInt(in: 1...3)).map { _ in rng.nextUUID() }
+        let alertPool = (0..<rng.nextInt(in: 2...5)).map { _ in rng.nextUUID() }
+
+        let baseEpoch = Double(Int(anchorNow.timeIntervalSinceReferenceDate))
+        let persons: [Person] = (0..<rng.nextInt(in: 3...7)).map { idx in
+            Person(id: rng.pick(personPool), name: "P\(idx)")
+        }
+        let projects: [Project] = (0..<rng.nextInt(in: 3...6)).map { idx in
+            let partyCount = rng.nextInt(in: 0...5)
+            let parties = (0..<partyCount).map { _ in
+                PartyReference(
+                    personId: rng.pick(personPool),
+                    role: rng.nextBool() ? .plaintiff : .defendant,
+                    side: rng.nextBool() ? .ours : .opposing
+                )
+            }
+            return Project(id: rng.pick(projPool), name: "C\(idx)", color: .blue, parties: parties)
+        }
+        let nodes: [Node] = (0..<rng.nextInt(in: 6...14)).map { idx in
+            let id = rng.pick(nodePool)
+            let pid = rng.pick(projPool)
+            let parentID: UUID?
+            switch rng.nextInt(in: 0...4) {
+            case 0: parentID = nil
+            case 1: parentID = id // self-loop
+            case 2: parentID = rng.nextUUID() // dangling
+            default: parentID = rng.pick(nodePool) // may cross-project or cycle
+            }
+            let startSec = baseEpoch + Double(rng.nextInt(in: -30...30) * 86_400)
+            let endSec = startSec + Double(rng.nextInt(in: -10...10) * 86_400)
+            let startDate: Date = rng.nextBool(probabilityPercent: 10)
+                ? Date(timeIntervalSinceReferenceDate: rng.nextBool() ? .nan : .infinity)
+                : Date(timeIntervalSinceReferenceDate: startSec)
+            let endDate: Date = rng.nextBool(probabilityPercent: 10)
+                ? Date(timeIntervalSinceReferenceDate: rng.nextBool() ? .nan : -.infinity)
+                : Date(timeIntervalSinceReferenceDate: endSec)
+            let progress: Double? = rng.nextBool(probabilityPercent: 20)
+                ? (rng.nextBool() ? .nan : .infinity)
+                : (rng.nextBool() ? 0.5 : nil)
+            return Node(
+                id: id,
+                title: "N\(idx)",
+                projectID: pid,
+                kind: .task,
+                status: .notStarted,
+                start: startDate,
+                end: endDate,
+                parentID: parentID,
+                progress: progress
+            )
+        }
+        let links: [NodeLink] = (0..<rng.nextInt(in: 5...15)).map { _ in
+            let s = rng.nextBool(probabilityPercent: 15) ? rng.nextUUID() : rng.pick(nodePool)
+            let t = rng.nextBool(probabilityPercent: 15) ? rng.nextUUID() : rng.pick(nodePool)
+            let kind: LinkKind = rng.nextBool(probabilityPercent: 70) ? .dependency : .reference
+            return NodeLink(id: rng.pick(linkPool), sourceNodeID: s, targetNodeID: t, kind: kind)
+        }
+        let relations: [PersonRelation] = (0..<rng.nextInt(in: 2...6)).map { _ in
+            PersonRelation(
+                id: rng.pick(relPool),
+                fromId: rng.pick(personPool),
+                toId: rng.pick(personPool),
+                type: .shareholder
+            )
+        }
+        let groups: [SavedCaseGroup] = (0..<rng.nextInt(in: 2...5)).map { idx in
+            let members = (0..<rng.nextInt(in: 1...5)).map { _ in
+                rng.nextBool(probabilityPercent: 25) ? rng.nextUUID() : rng.pick(projPool)
+            }
+            return SavedCaseGroup(id: rng.pick(groupPool), name: "G\(idx)", projectIDs: members)
+        }
+        let alerts: [TriggeredAlert] = (0..<rng.nextInt(in: 3...8)).map { _ in
+            let linkID = rng.nextBool(probabilityPercent: 25) ? rng.nextUUID() : rng.pick(linkPool)
+            return TriggeredAlert(
+                id: rng.pick(alertPool),
+                linkID: linkID,
+                sourceNodeID: rng.nextBool(probabilityPercent: 20) ? rng.nextUUID() : rng.pick(nodePool),
+                targetNodeID: rng.nextBool(probabilityPercent: 20) ? rng.nextUUID() : rng.pick(nodePool),
+                message: "联动提示",
+                createdAt: Date(timeIntervalSinceReferenceDate: baseEpoch),
+                isResolved: rng.nextBool(probabilityPercent: 25)
+            )
+        }
+        let raw = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: projects,
+            nodes: nodes,
+            links: links,
+            triggeredAlerts: alerts,
+            workspaceTemplate: .legal,
+            persons: persons,
+            personRelations: relations,
+            savedCaseGroups: groups
+        )
+        let sanitized = raw.sanitized()
+        if let err = p38ValidateSanitizedData(sanitized) {
+            return "sanitized() violation: \(err)"
+        }
+        if sanitized.sanitized() != sanitized {
+            return "sanitized() is not idempotent"
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let encoded = try? encoder.encode(sanitized),
+              let decoded = try? AppData.decodeWithMeta(from: encoded) else {
+            return "JSON round-trip encode/decode failed"
+        }
+        if let err = p38ValidateSanitizedData(decoded.data) {
+            return "decoded round-trip violation: \(err)"
+        }
+        if decoded.data.sanitized() != decoded.data {
+            return "decoded round-trip not idempotent"
+        }
+        return nil
+    }
+
+    // 38.4 AppStore Stateful Mutation, Cascade Delete, Orphan Prevention & Undo/Redo
+    checkProperty("38.4 AppStore 随机变更、级联删除、孤儿防护与单帧撤销重做", seed: 0x3804_0001, trials: 200) { rng, trial in
+        let storeURL = tmp.appendingPathComponent("p38-4-\(trial).json")
+        let seededPerson = Person(id: rng.nextUUID(), name: "固定当事人\(trial)")
+        var initialEmpty = AppData.empty(template: .legal)
+        initialEmpty.persons = [seededPerson]
+        let store = AppStore(
+            store: JSONFileStore(fileURL: storeURL),
+            useSeedOnly: true,
+            initialDataOverride: initialEmpty
+        )
+
+        @MainActor func verifyStoreInvariants(_ context: String) -> String? {
+            if let err = p38ValidateSanitizedData(store.data) {
+                return "\(context): \(err)"
+            }
+            let projectByID = Dictionary(uniqueKeysWithValues: store.data.projects.map { ($0.id, $0) })
+            let nodeByID = Dictionary(uniqueKeysWithValues: store.data.nodes.map { ($0.id, $0) })
+            let groupIDs = Set(store.data.savedCaseGroups.map(\.id))
+            for node in store.data.nodes where projectByID[node.projectID] == nil {
+                return "\(context): orphan node whose projectID does not exist"
+            }
+            for pid in store.caseFilter.selectedProjectIDs {
+                guard let proj = projectByID[pid] else {
+                    return "\(context): dead UUID in caseFilter.selectedProjectIDs"
+                }
+                if proj.isArchived {
+                    return "\(context): archived project remained in caseFilter.selectedProjectIDs"
+                }
+            }
+            if let fpid = store.focusedProjectID, projectByID[fpid] == nil {
+                return "\(context): dead focusedProjectID"
+            }
+            if let fgid = store.focusedCaseGroupID, !groupIDs.contains(fgid) {
+                return "\(context): dead focusedCaseGroupID"
+            }
+            if let snid = store.selectedNodeID, nodeByID[snid] == nil {
+                return "\(context): dead selectedNodeID"
+            }
+            if let spid = store.selectedProjectID, projectByID[spid] == nil {
+                return "\(context): dead selectedProjectID"
+            }
+            for alarm in store.activeAlarms {
+                guard let node = nodeByID[alarm.nodeID],
+                      !node.status.isTerminal,
+                      let proj = projectByID[node.projectID],
+                      !proj.isArchived else {
+                    return "\(context): stale/archived/terminal activeAlarm"
+                }
+            }
+            if store.data.projects.isEmpty {
+                let orphan = store.addNode(title: "不应创建")
+                if orphan != nil || !store.data.nodes.isEmpty {
+                    return "\(context): addNode() created orphan on empty workspace"
+                }
+            }
+            return nil
+        }
+
+        if let err = verifyStoreInvariants("initial") { return err }
+
+        for step in 0..<14 {
+            let op = rng.nextInt(in: 0...13)
+            let beforeData = store.data
+            let undoCountBefore = store.undoStack.count
+            var checkExactSingleUndo = false
+
+            switch op {
+            case 0, 1: // saveProjectFromEditor (new or edit, with intentional duplicate personId)
+                let existingID = (!store.data.projects.isEmpty && rng.nextBool())
+                    ? rng.pick(store.data.projects).id
+                    : nil
+                let dupParties = [
+                    ProjectEditorPartyInput(existingPersonID: seededPerson.id, role: .plaintiff, side: .ours),
+                    ProjectEditorPartyInput(existingPersonID: seededPerson.id, role: .defendant, side: .opposing),
+                ]
+                let input = ProjectEditorInput(
+                    name: "案\(step)",
+                    color: .blue,
+                    customColorHex: nil,
+                    caseNumber: nil,
+                    court: nil,
+                    parties: dupParties,
+                    blueprintID: nil,
+                    folderPath: nil,
+                    folderBookmarkData: nil,
+                    isArchived: existingID != nil && rng.nextBool(probabilityPercent: 30)
+                )
+                _ = store.saveProjectFromEditor(existingProjectID: existingID, input: input)
+                checkExactSingleUndo = true
+
+            case 2, 3: // addNode
+                let targetProj = store.data.projects.isEmpty ? nil : rng.pick(store.data.projects).id
+                _ = store.addNode(title: "节点\(step)", projectID: targetProj)
+                checkExactSingleUndo = true
+
+            case 4, 5: // updateNode (parentID, cross-project move, dates, alarm rule)
+                guard !store.data.nodes.isEmpty else { break }
+                var node = rng.pick(store.data.nodes)
+                let mutKind = rng.nextInt(in: 0...4)
+                if mutKind == 0 {
+                    node.parentID = rng.nextBool() ? node.id : rng.pick(store.data.nodes).id
+                } else if mutKind == 1 && store.data.projects.count >= 2 {
+                    node.projectID = rng.pick(store.data.projects).id
+                } else if mutKind == 2 {
+                    node.start = Date(timeIntervalSinceReferenceDate: .nan)
+                    node.progress = .nan
+                } else if mutKind == 3 {
+                    node.status = rng.nextBool() ? .done : .inProgress
+                } else {
+                    node.reminders = [ReminderRule(
+                        schedule: .exactDate(anchorNow.addingTimeInterval(-300)),
+                        urgency: .alarm,
+                        message: "即时闹钟"
+                    )]
+                }
+                store.updateNode(node)
+                store.evaluateDueAlarms(now: anchorNow, playSound: false)
+
+            case 6: // addLink (including cycle-inducing dependency)
+                guard store.data.nodes.count >= 2 else { break }
+                let a = rng.pick(store.data.nodes).id
+                let b = rng.pick(store.data.nodes).id
+                let kind: LinkKind = rng.nextBool(probabilityPercent: 75) ? .dependency : .reference
+                _ = store.addLink(sourceID: a, targetID: b, kind: kind, notifyOnSourceDone: rng.nextBool())
+                checkExactSingleUndo = true
+
+            case 7: // updateLink
+                guard !store.data.links.isEmpty, store.data.nodes.count >= 2 else { break }
+                var link = rng.pick(store.data.links)
+                link.kind = rng.nextBool() ? .dependency : .sharedEvidence
+                if rng.nextBool() {
+                    let s = link.sourceNodeID
+                    link.sourceNodeID = link.targetNodeID
+                    link.targetNodeID = s
+                }
+                store.updateLink(link)
+
+            case 8: // deleteNode
+                guard !store.data.nodes.isEmpty else { break }
+                store.deleteNode(rng.pick(store.data.nodes).id)
+                checkExactSingleUndo = true
+
+            case 9: // deleteLink or deleteProject
+                if rng.nextBool(), !store.data.links.isEmpty {
+                    store.deleteLink(rng.pick(store.data.links).id)
+                    checkExactSingleUndo = true
+                } else if !store.data.projects.isEmpty {
+                    store.deleteProject(rng.pick(store.data.projects).id)
+                    checkExactSingleUndo = true
+                }
+
+            case 10: // multi-case filter / focus / case group
+                if !store.activeProjects.isEmpty {
+                    let p = rng.pick(store.activeProjects).id
+                    if rng.nextBool() {
+                        store.toggleCaseSelection(p)
+                        _ = store.saveCaseSelectionGroup(name: "组\(step)")
+                    } else {
+                        store.focusSingleCase(p)
+                    }
+                } else if !store.data.savedCaseGroups.isEmpty {
+                    store.deleteCaseGroup(rng.pick(store.data.savedCaseGroups).id)
+                }
+
+            case 11: // toggleArchiveProject
+                guard !store.data.projects.isEmpty else { break }
+                store.toggleArchiveProject(rng.pick(store.data.projects).id)
+                checkExactSingleUndo = true
+
+            case 12: // resetToEmptyWorkspace (only occasionally)
+                if rng.nextBool(probabilityPercent: 20) && !store.data.projects.isEmpty {
+                    store.resetToEmptyWorkspace()
+                    checkExactSingleUndo = true
+                }
+
+            default: // undo / redo
+                if rng.nextBool(), store.canUndo {
+                    store.undo()
+                } else if store.canRedo {
+                    store.redo()
+                }
+            }
+
+            if let err = verifyStoreInvariants("step=\(step) op=\(op)") { return err }
+
+            if checkExactSingleUndo
+                && store.data != beforeData
+                && store.undoStack.count == undoCountBefore + 1 {
+                let afterData = store.data
+                store.undo()
+                if store.data != beforeData {
+                    return "step=\(step) op=\(op): single-frame undo did not restore exact state"
+                }
+                if let err = verifyStoreInvariants("step=\(step) after-undo") { return err }
+                store.redo()
+                if store.data != afterData {
+                    return "step=\(step) op=\(op): redo did not restore post-op state"
+                }
+                if let err = verifyStoreInvariants("step=\(step) after-redo") { return err }
+            }
+        }
+        return nil
+    }
+
+    // 38.5 RelationGraphEngine Hub-Clique Guard, Subgraph Budget & Cross-Entity Disjointness
+    checkProperty("38.5 RelationGraphEngine 枢纽防护、预算上限与跨实体 UUID 隔离", seed: 0x3805_0001, trials: 200) { rng, _ in
+        let hubPersonID = rng.nextUUID()
+        let conflictPersonID = rng.nextUUID()
+        let collidingID = rng.nextUUID() // intentional Person.id == Project.id collision
+        let hubCaseCount = rng.nextInt(in: 16...40)
+
+        var persons = [
+            Person(id: hubPersonID, name: "枢纽主体集团"),
+            Person(id: conflictPersonID, name: "直接冲突方"),
+            Person(id: collidingID, name: "同UUID主体"),
+        ]
+        for i in 0..<rng.nextInt(in: 3...8) {
+            persons.append(Person(id: rng.nextUUID(), name: "关联人\(i)"))
+        }
+
+        var projects: [Project] = []
+        let conflictProjA = Project(
+            id: rng.nextUUID(),
+            name: "冲突甲案",
+            color: .blue,
+            parties: [
+                PartyReference(personId: conflictPersonID, role: .plaintiff, side: .ours),
+                PartyReference(personId: hubPersonID, role: .thirdParty, side: .other),
+            ]
+        )
+        let conflictProjB = Project(
+            id: rng.nextUUID(),
+            name: "冲突乙案",
+            color: .pink,
+            parties: [
+                PartyReference(personId: conflictPersonID, role: .defendant, side: .opposing),
+                PartyReference(personId: hubPersonID, role: .plaintiff, side: .ours),
+            ]
+        )
+        let collidingProj = Project(
+            id: collidingID,
+            name: "同UUID案件",
+            color: .green,
+            parties: [
+                PartyReference(personId: collidingID, role: .plaintiff, side: .ours),
+                PartyReference(personId: hubPersonID, role: .defendant, side: .opposing),
+            ]
+        )
+        projects.append(contentsOf: [conflictProjA, conflictProjB, collidingProj])
+
+        for i in 0..<hubCaseCount {
+            let extraPerson = rng.pick(persons)
+            var partyRefs = [
+                PartyReference(personId: hubPersonID, role: .plaintiff, side: .ours),
+            ]
+            if extraPerson.id != hubPersonID {
+                partyRefs.append(PartyReference(
+                    personId: extraPerson.id,
+                    role: .defendant,
+                    side: rng.nextBool() ? .opposing : .other
+                ))
+            }
+            projects.append(Project(
+                id: rng.nextUUID(),
+                name: "枢纽案\(i)",
+                color: .purple,
+                parties: partyRefs,
+                isArchived: rng.nextBool(probabilityPercent: 20)
+            ))
+        }
+
+        let data = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: projects,
+            nodes: [],
+            persons: persons
+        )
+
+        let projectSubgraph = RelationGraphEngine.extract(
+            query: RelationQuery(focus: .project(conflictProjA.id), maxHops: 2, includeArchived: true),
+            data: data,
+            now: anchorNow
+        )
+        if projectSubgraph.items.count > RelationGraphEngine.maxSubgraphItems {
+            return "project subgraph exceeded maxSubgraphItems: \(projectSubgraph.items.count)"
+        }
+        if projectSubgraph.edges.count > RelationGraphEngine.maxSubgraphEdges {
+            return "project subgraph exceeded maxSubgraphEdges: \(projectSubgraph.edges.count)"
+        }
+        var seenUnordered = Set<String>()
+        for edge in projectSubgraph.edges {
+            let lo = min(edge.sourceID.uuidString, edge.targetID.uuidString)
+            let hi = max(edge.sourceID.uuidString, edge.targetID.uuidString)
+            let key = "\(lo)|\(hi)|\(edge.kind.rawValue)"
+            if !seenUnordered.insert(key).inserted {
+                return "duplicate unordered edge in project subgraph: \(key)"
+            }
+        }
+        let hasGenuineConflictEdge = projectSubgraph.edges.contains { edge in
+            ((edge.sourceID == conflictProjA.id && edge.targetID == conflictProjB.id)
+                || (edge.sourceID == conflictProjB.id && edge.targetID == conflictProjA.id))
+                && (edge.kind == .conflict || edge.isConflictHighlight)
+        }
+        if !hasGenuineConflictEdge {
+            return "genuine direct conflict edge between conflictProjA and conflictProjB was lost"
+        }
+
+        let personSubgraph = RelationGraphEngine.extract(
+            query: RelationQuery(focus: .person(collidingID), maxHops: 2, includeArchived: true),
+            data: data,
+            now: anchorNow
+        )
+        if personSubgraph.items.count > RelationGraphEngine.maxSubgraphItems {
+            return "person subgraph exceeded maxSubgraphItems: \(personSubgraph.items.count)"
+        }
+        if personSubgraph.edges.count > RelationGraphEngine.maxSubgraphEdges {
+            return "person subgraph exceeded maxSubgraphEdges: \(personSubgraph.edges.count)"
+        }
+        let hasCollidingPerson = personSubgraph.items.contains { $0.id == collidingID && $0.isPerson }
+        let hasCollidingProject = personSubgraph.items.contains { $0.id == collidingID && !$0.isPerson }
+        if !hasCollidingPerson || !hasCollidingProject {
+            return "Person.id == Project.id collision dropped entity (person=\(hasCollidingPerson), project=\(hasCollidingProject))"
+        }
+        return nil
+    }
+
+    // 38.6 InterestConflictEngine Symmetry, Permutation Invariance & Same-Client Soundness
+    checkProperty("38.6 InterestConflictEngine 对称性、置换不变性与同委托人无误报", seed: 0x3806_0001, trials: 200) { rng, _ in
+        let personCount = rng.nextInt(in: 4...8)
+        let projectCount = rng.nextInt(in: 4...9)
+        let persons = (0..<personCount).map { Person(id: rng.nextUUID(), name: "人\($0)") }
+        let sides: [PartySide?] = [.ours, .opposing, .other, nil]
+        let roles: [PartyRole?] = [.plaintiff, .defendant, .thirdParty, nil]
+        let projects: [Project] = (0..<projectCount).map { idx in
+            var used = Set<UUID>()
+            var parties: [PartyReference] = []
+            for _ in 0..<rng.nextInt(in: 1...4) {
+                let p = rng.pick(persons)
+                guard used.insert(p.id).inserted else { continue }
+                parties.append(PartyReference(personId: p.id, role: rng.pick(roles), side: rng.pick(sides)))
+            }
+            return Project(
+                id: rng.nextUUID(),
+                name: "案\(idx)",
+                color: .blue,
+                parties: parties,
+                isArchived: rng.nextBool(probabilityPercent: 25)
+            )
+        }
+        let relTypes = PersonRelationType.allCases
+        let relations: [PersonRelation] = (0..<rng.nextInt(in: 2...8)).map { _ in
+            PersonRelation(
+                id: rng.nextUUID(),
+                fromId: rng.pick(persons).id,
+                toId: rng.pick(persons).id,
+                type: rng.pick(relTypes),
+                note: nil
+            )
+        }
+        let baseData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: projects,
+            nodes: [],
+            persons: persons,
+            personRelations: relations
+        )
+        let baseConflicts = InterestConflictEngine.detect(in: baseData, includeArchived: true)
+
+        // 1. Relation reversal symmetry
+        let reversedRelations = relations.map {
+            PersonRelation(id: $0.id, fromId: $0.toId, toId: $0.fromId, type: $0.type, note: $0.note)
+        }
+        var reversedData = baseData
+        reversedData.personRelations = reversedRelations
+        if InterestConflictEngine.detect(in: reversedData, includeArchived: true) != baseConflicts {
+            return "reversing PersonRelation changed conflicts"
+        }
+
+        // 2. Permutation invariance
+        var shuffledProjects = projects.map { proj -> Project in
+            var copy = proj
+            rng.shuffle(&copy.parties)
+            return copy
+        }
+        var shuffledPersons = persons
+        var shuffledRelations = relations
+        rng.shuffle(&shuffledProjects)
+        rng.shuffle(&shuffledPersons)
+        rng.shuffle(&shuffledRelations)
+        let permutedData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: shuffledProjects,
+            nodes: [],
+            persons: shuffledPersons,
+            personRelations: shuffledRelations
+        )
+        if InterestConflictEngine.detect(in: permutedData, includeArchived: true) != baseConflicts {
+            return "shuffling projects/persons/relations/parties changed conflicts"
+        }
+
+        // 3. Self-relations yield zero conflicts
+        let selfA = Person(id: rng.nextUUID(), name: "自反甲")
+        let selfB = Person(id: rng.nextUUID(), name: "自反乙")
+        let selfOnlyData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: [
+                Project(id: rng.nextUUID(), name: "S1", color: .blue, parties: [
+                    PartyReference(personId: selfA.id, role: .plaintiff, side: .ours),
+                ]),
+                Project(id: rng.nextUUID(), name: "S2", color: .green, parties: [
+                    PartyReference(personId: selfB.id, role: .defendant, side: .opposing),
+                ]),
+            ],
+            nodes: [],
+            persons: [selfA, selfB],
+            personRelations: [
+                PersonRelation(id: rng.nextUUID(), fromId: selfA.id, toId: selfA.id, type: .shareholder),
+                PersonRelation(id: rng.nextUUID(), fromId: selfB.id, toId: selfB.id, type: .kinship),
+            ]
+        )
+        if !InterestConflictEngine.detect(in: selfOnlyData, includeArchived: true).isEmpty {
+            return "self-relations produced false conflicts"
+        }
+
+        // 4. Same-client multi-case representation yields zero false-positive .relatedParty conflicts
+        let clientA = Person(id: rng.nextUUID(), name: "常年客户A")
+        let foeB = Person(id: rng.nextUUID(), name: "原对手B")
+        let sameClientData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: [
+                Project(id: rng.nextUUID(), name: "C1", color: .blue, parties: [
+                    PartyReference(personId: clientA.id, role: .plaintiff, side: .ours),
+                    PartyReference(personId: foeB.id, role: .defendant, side: .opposing),
+                ]),
+                Project(id: rng.nextUUID(), name: "C2", color: .green, parties: [
+                    PartyReference(personId: clientA.id, role: .plaintiff, side: .ours),
+                ]),
+            ],
+            nodes: [],
+            persons: [clientA, foeB],
+            personRelations: [
+                PersonRelation(id: rng.nextUUID(), fromId: clientA.id, toId: foeB.id, type: rng.pick(relTypes)),
+            ]
+        )
+        let sameClientRelated = InterestConflictEngine.detect(in: sameClientData, includeArchived: true)
+            .filter { $0.kind == .relatedParty }
+        if !sameClientRelated.isEmpty {
+            return "same-client multi-case emitted false-positive .relatedParty conflict"
+        }
+
+        // 5. Genuine direct & cross-client related conflicts are always detected
+        let clientC = Person(id: rng.nextUUID(), name: "另案客户C")
+        let p1 = rng.nextUUID()
+        let p2 = rng.nextUUID()
+        let p3 = rng.nextUUID()
+        let genuineData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: [
+                Project(id: p1, name: "G1", color: .blue, parties: [
+                    PartyReference(personId: clientA.id, role: .plaintiff, side: .ours),
+                ]),
+                Project(id: p2, name: "G2", color: .pink, parties: [
+                    PartyReference(personId: clientA.id, role: .defendant, side: .opposing),
+                ]),
+                Project(id: p3, name: "G3", color: .orange, parties: [
+                    PartyReference(personId: clientC.id, role: .plaintiff, side: .ours),
+                    PartyReference(personId: foeB.id, role: .defendant, side: .opposing),
+                ]),
+            ],
+            nodes: [],
+            persons: [clientA, foeB, clientC],
+            personRelations: [
+                PersonRelation(id: rng.nextUUID(), fromId: clientA.id, toId: foeB.id, type: .shareholder),
+            ]
+        )
+        let genuine = InterestConflictEngine.detect(in: genuineData, includeArchived: true)
+        let hasDirect = genuine.contains {
+            $0.kind == .direct && $0.ourPersonID == clientA.id
+                && $0.ourProjectID == p1 && $0.opposingProjectID == p2
+        }
+        let hasRelated = genuine.contains {
+            $0.kind == .relatedParty && $0.ourPersonID == clientA.id
+                && $0.opposingPersonID == foeB.id
+                && $0.ourProjectID == p1 && $0.opposingProjectID == p3
+        }
+        if !hasDirect || !hasRelated {
+            return "missed genuine conflict (direct=\(hasDirect), related=\(hasRelated))"
+        }
+
+        // 6. detectForDraft matches full detect filtered to draftProjectID (existing edit + brand-new draft)
+        let targetProject = rng.pick(projects)
+        var editDraftParties: [PartyReference] = []
+        for _ in 0..<rng.nextInt(in: 0...4) {
+            let p = rng.pick(persons)
+            editDraftParties.append(PartyReference(personId: p.id, role: rng.pick(roles), side: rng.pick(sides)))
+        }
+        let editDraftName: String? = rng.nextBool() ? "草稿改名-\(rng.nextInt(in: 1...99))" : (rng.nextBool() ? "   " : nil)
+        var workingExisting = baseData
+        if let idx = workingExisting.projects.firstIndex(where: { $0.id == targetProject.id }) {
+            let trimmedEdit = editDraftName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmedEdit, !trimmedEdit.isEmpty {
+                workingExisting.projects[idx].name = trimmedEdit
+            }
+            workingExisting.projects[idx].parties = editDraftParties
+            workingExisting.projects[idx].clientName = nil
+            workingExisting.projects[idx].partyRole = nil
+            workingExisting.projects[idx].partySide = nil
+        }
+        let expectedExisting = InterestConflictEngine.detect(in: workingExisting, includeArchived: true)
+            .filter { $0.ourProjectID == targetProject.id || $0.opposingProjectID == targetProject.id }
+        let actualExisting = InterestConflictEngine.detectForDraft(
+            projectID: targetProject.id,
+            draftParties: editDraftParties,
+            draftName: editDraftName,
+            in: baseData
+        )
+        if actualExisting != expectedExisting {
+            return "detectForDraft(existing) mismatch: expected \(expectedExisting.count), got \(actualExisting.count)"
+        }
+
+        var newDraftParties: [PartyReference] = []
+        for _ in 0..<rng.nextInt(in: 0...4) {
+            let p = rng.pick(persons)
+            newDraftParties.append(PartyReference(personId: p.id, role: rng.pick(roles), side: rng.pick(sides)))
+        }
+        let newDraftName: String? = rng.nextBool() ? "新建草稿-\(rng.nextInt(in: 1...99))" : nil
+        let fixedDraftID = UUID(uuidString: "F0000000-0000-0000-0000-0000000000D1")!
+        let resolvedNewName = newDraftName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayNewName = (resolvedNewName?.isEmpty == false) ? resolvedNewName! : "未保存草稿"
+        var workingNew = baseData
+        workingNew.projects.append(Project(id: fixedDraftID, name: displayNewName, color: .blue, parties: newDraftParties))
+        let expectedNew = InterestConflictEngine.detect(in: workingNew, includeArchived: true)
+            .filter { $0.ourProjectID == fixedDraftID || $0.opposingProjectID == fixedDraftID }
+        let actualNew = InterestConflictEngine.detectForDraft(
+            projectID: nil,
+            draftParties: newDraftParties,
+            draftName: newDraftName,
+            in: baseData
+        )
+        if actualNew != expectedNew {
+            return "detectForDraft(new) mismatch: expected \(expectedNew.count), got \(actualNew.count)"
+        }
+        return nil
+    }
+
+    // 38.7 CaseLedgerCodec History Status, Batch Dedup, Round-Trip & Search Recall
+    checkProperty("38.7 CaseLedgerCodec 历史状态、批内去重、往返保真与检索召回", seed: 0x3807_0001, trials: 200) { rng, trial in
+        let token = String(format: "T%04d", trial)
+        let archiveNo = "DA-\(token)-\(rng.nextInt(in: 100...999))"
+        let caseNo = "(2026)苏05民初\(1000 + trial)号"
+        let courtName = "苏州市\(token)区人民法院"
+        let partyName = "星辰\(token)科技有限公司"
+        let extraNote = "内部补充备注-\(token)-\(rng.nextInt(in: 10...99))"
+
+        let pastOffset = -rng.nextInt(in: 2...45)
+        let futureOffset = rng.nextInt(in: 3...40)
+        let pastDate = calendar.date(byAdding: .day, value: pastOffset, to: anchorNow)!
+        let futureDate = calendar.date(byAdding: .day, value: futureOffset, to: anchorNow)!
+        func cnDay(_ d: Date) -> String {
+            let c = calendar.dateComponents([.year, .month, .day], from: d)
+            return "\(c.year!)年\(c.month!)月\(c.day!)日"
+        }
+        let importantText = [
+            "\(cnDay(pastDate))｜- 补充证据",
+            "\(cnDay(anchorNow))｜15:00 提交证据",
+            "\(cnDay(futureDate))09:30一审开庭",
+            "\(cnDay(futureDate))14:30庭后质证",
+        ].joined(separator: "\n")
+
+        let row1: [XlsxCellValue] = [
+            .integer(1), .text("一部"), .text("联系人"), .text("2026-01-10"), .text(archiveNo),
+            .text("我方总公司\n第三人民医院"), .text("\(partyName)\n第三人：张三"),
+            .text("否"), .text(""), .text("一审"), .text(importantText),
+            .text(courtName), .text("建设工程施工合同纠纷"),
+            .text("项目：\(token)工程项目施工争议"), .text(caseNo), .text("王律师"),
+        ]
+        // Intra-batch duplicate key (same archiveNo)
+        let rowDup: [XlsxCellValue] = [
+            .integer(2), .text("一部"), .text("联系人"), .text("2026-01-10"), .text(archiveNo),
+            .text("我方总公司"), .text(partyName),
+            .text("否"), .text(""), .text("一审"), .text("\(cnDay(pastDate))历史交底"),
+            .text(courtName), .text("建设工程施工合同纠纷"),
+            .text("重复台账行"), .text(caseNo), .text("王律师"),
+        ]
+        let sheet = XlsxSheetSpec(
+            name: CaseLedgerCodec.primarySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: [row1, rowDup],
+            columnWidths: CaseLedgerCodec.columnWidths
+        )
+        let xlsx = XlsxWriter.makeMultiSheetXLSX(sheets: [sheet])
+        guard let wb = try? XlsxReader.read(data: xlsx) else {
+            return "failed to read generated ledger xlsx"
+        }
+        var opts = CaseLedgerImportOptions()
+        opts.mode = .mergeByKey
+        opts.ourEntityKeyword = "我方总公司"
+        opts.referenceDate = anchorNow
+        let plan = CaseLedgerCodec.planImport(
+            workbook: wb,
+            fileName: "p38.xlsx",
+            existingData: AppData.empty(template: .legal),
+            options: opts
+        )
+        guard plan.rows.count == 2 else { return "expected 2 parsed rows, got \(plan.rows.count)" }
+        let startToday = calendar.startOfDay(for: anchorNow)
+        for row in plan.rows {
+            for node in row.nodes where node.start < startToday {
+                if node.status != .done {
+                    return "historical node '\(node.title)' had status \(node.status) instead of .done"
+                }
+            }
+        }
+        if !plan.rows[1].mergesIntoEarlierBatchRow {
+            return "intra-batch duplicate row did not set mergesIntoEarlierBatchRow"
+        }
+        let row1Parties = plan.rows[0].parties
+        if !row1Parties.contains(where: { $0.name == "第三人民医院" && $0.role != .thirdParty }) {
+            return "第三人民医院 was mangled or misclassified: \(row1Parties)"
+        }
+        if !row1Parties.contains(where: { $0.name == "张三" && $0.role == .thirdParty }) {
+            return "第三人：张三 was not parsed as thirdParty: \(row1Parties)"
+        }
+
+        let store = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("p38-7-\(trial).json")),
+            useSeedOnly: true,
+            initialDataOverride: AppData.empty(template: .legal)
+        )
+        _ = store.applyCaseLedgerImport(plan)
+        guard store.data.projects.count == 1 else {
+            return "expected 1 merged project, got \(store.data.projects.count)"
+        }
+        let importedProj = store.data.projects[0]
+        _ = store.saveProjectFromEditor(
+            existingProjectID: importedProj.id,
+            input: ProjectEditorInput(
+                name: importedProj.name,
+                color: importedProj.color,
+                customColorHex: importedProj.customColorHex,
+                caseNumber: importedProj.caseNumber,
+                court: importedProj.court,
+                parties: importedProj.parties.map {
+                    ProjectEditorPartyInput(existingPersonID: $0.personId, role: $0.role, side: $0.side)
+                },
+                blueprintID: nil,
+                folderPath: importedProj.folderPath,
+                folderBookmarkData: importedProj.folderBookmarkData,
+                isArchived: importedProj.isArchived,
+                ledgerFields: [Project.ledgerKeyExtraNote: extraNote]
+            )
+        )
+        let countBeforeRoundTrip = store.data.nodes.count
+
+        // Export -> Re-import mergeByKey round-trip
+        let exported = CaseLedgerCodec.exportXLSX(data: store.data)
+        guard let reWB = try? XlsxReader.read(data: exported) else {
+            return "failed to read exported ledger xlsx"
+        }
+        let rePlan = CaseLedgerCodec.planImport(
+            workbook: reWB,
+            fileName: "re.xlsx",
+            existingData: store.data,
+            options: opts
+        )
+        _ = store.applyCaseLedgerImport(rePlan)
+        if store.data.projects.count != 1 {
+            return "re-import created duplicate project"
+        }
+        if store.data.projects[0].ledgerExtraNote != extraNote {
+            return "re-import lost ledgerExtraNote"
+        }
+        if store.data.nodes.count != countBeforeRoundTrip {
+            return "re-import duplicated ambiguous/timed nodes: \(countBeforeRoundTrip) -> \(store.data.nodes.count)"
+        }
+        let futureHearingTimes = store.data.nodes.filter {
+            calendar.isDate($0.start, inSameDayAs: futureDate) && $0.includesTime
+        }.map {
+            let c = calendar.dateComponents([.hour, .minute], from: $0.start)
+            return "\(c.hour ?? -1):\(c.minute ?? -1)"
+        }
+        if !futureHearingTimes.contains("9:30") || !futureHearingTimes.contains("14:30") {
+            return "same-day multi-time hearings lost: \(futureHearingTimes)"
+        }
+
+        // 100% search recall on caseNumber, archiveNumber, court, party
+        let pid = store.data.projects[0].id
+        for needle in [caseNo, archiveNo, courtName, partyName] {
+            store.caseFilter.searchText = needle
+            if !store.scopedProjects.contains(where: { $0.id == pid }) {
+                return "AppStore search missed needle '\(needle)'"
+            }
+        }
+        store.caseFilter.searchText = ""
+        for needle in [caseNo, courtName, partyName] {
+            let hits = RelationGraphEngine.search(query: needle, data: store.data, includeArchived: true)
+            if !hits.contains(where: { $0.focus == .project(pid) }) {
+                return "RelationGraphEngine.search missed needle '\(needle)'"
+            }
+        }
+        return nil
+    }
+
+    // 38.8 XlsxWriter <-> XlsxReader Fuzz Round-Trip & Error Propagation
+    checkProperty("38.8a XlsxWriter <-> XlsxReader 随机多表与特殊字符往返", seed: 0x3808_0001, trials: 200) { rng, trial in
+        let fragments = [
+            "&", "<tag>", ">", "\"quote\"", "'apos'", "]]>", "a&b<c>d",
+            "\u{0000}", "\u{0001}", "\u{0007}", "\u{000B}", "\u{001F}",
+            "\u{FFFE}", "\u{FFFF}", "\t", "\n", "诉讼案件", "第三人民医院", "⚖️", "📋", "  pad  ",
+        ]
+        func randCell() -> String {
+            let count = rng.nextInt(in: 1...4)
+            return (0..<count).map { _ in rng.pick(fragments) }.joined()
+        }
+        let sheetCount = rng.nextInt(in: 1...3)
+        var specs: [XlsxSheetSpec] = []
+        var expectedText: [[(row: Int, col: String, val: String)]] = []
+        for sIdx in 0..<sheetCount {
+            let emptyHeaders = (sIdx == 0 && rng.nextBool(probabilityPercent: 20))
+            let colCount = emptyHeaders ? 0 : rng.nextInt(in: 1...5)
+            let headers = (0..<colCount).map { _ in randCell() }
+            let rowCount = rng.nextInt(in: 0...4)
+            var rows: [[XlsxCellValue]] = []
+            var sheetExpect: [(row: Int, col: String, val: String)] = []
+            for (cIdx, h) in headers.enumerated() {
+                let cleaned = p38ExpectedXlsxCell(h)
+                if !cleaned.isEmpty {
+                    sheetExpect.append((1, XlsxWriter.columnLetters(cIdx + 1), cleaned))
+                }
+            }
+            let cellCols = max(colCount, rng.nextInt(in: 1...3))
+            for rIdx in 0..<rowCount {
+                var rowVals: [XlsxCellValue] = []
+                for cIdx in 0..<cellCols {
+                    let raw = randCell()
+                    rowVals.append(.text(raw))
+                    let cleaned = p38ExpectedXlsxCell(raw)
+                    if !cleaned.isEmpty {
+                        sheetExpect.append((rIdx + 2, XlsxWriter.columnLetters(cIdx + 1), cleaned))
+                    }
+                }
+                rows.append(rowVals)
+            }
+            specs.append(XlsxSheetSpec(
+                name: "表\(sIdx)_\(rng.nextBool() ? "A&B" : "案件")",
+                headers: headers,
+                rows: rows,
+                columnWidths: Array(repeating: 16, count: colCount)
+            ))
+            expectedText.append(sheetExpect)
+        }
+        let data = XlsxWriter.makeMultiSheetXLSX(sheets: specs)
+        guard let wb = try? XlsxReader.read(data: data) else {
+            return "XlsxReader failed to parse writer output"
+        }
+        if wb.sheets.count != specs.count {
+            return "sheet count mismatch: \(wb.sheets.count) != \(specs.count)"
+        }
+        for (sIdx, expectList) in expectedText.enumerated() {
+            let rowMap = Dictionary(uniqueKeysWithValues: wb.sheets[sIdx].rows.map { ($0.rowNumber, $0) })
+            for item in expectList {
+                let got = rowMap[item.row]?.text(item.col) ?? ""
+                if got != item.val {
+                    return "sheet \(sIdx) cell \(item.col)\(item.row) mismatch: got='\(got)' expected='\(item.val)'"
+                }
+            }
+        }
+        // Also test single-sheet makeXLSX on even trials
+        if trial % 2 == 0 {
+            let singleHeaders = (0..<rng.nextInt(in: 0...3)).map { _ in randCell() }
+            let singleRows = [[randCell(), randCell()]]
+            let singleData = XlsxWriter.makeXLSX(
+                sheetName: "单表&测试",
+                headers: singleHeaders,
+                rows: singleRows,
+                columnWidths: [14, 14]
+            )
+            guard let singleWB = try? XlsxReader.read(data: singleData),
+                  let firstSheet = singleWB.sheets.first else {
+                return "single-sheet makeXLSX round-trip failed"
+            }
+            let r2 = firstSheet.rows.first(where: { $0.rowNumber == 2 })
+            for (cIdx, raw) in singleRows[0].enumerated() {
+                let exp = p38ExpectedXlsxCell(raw)
+                if !exp.isEmpty && (r2?.text(XlsxWriter.columnLetters(cIdx + 1)) ?? "") != exp {
+                    return "single-sheet cell mismatch at col \(cIdx + 1)"
+                }
+            }
+        }
+        return nil
+    }
+
+    checkProperty("38.8b XlsxReader 越界或损坏 sharedStrings 始终抛错", seed: 0x3808_0002, trials: 200) { rng, _ in
+        let ct = """
+        <?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>
+        """
+        let wb = """
+        <?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>
+        """
+        let rels = """
+        <?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>
+        """
+        var zip = ZipArchiveBuilder()
+        zip.add(name: "[Content_Types].xml", content: Data(ct.utf8))
+        zip.add(name: "xl/workbook.xml", content: Data(wb.utf8))
+        zip.add(name: "xl/_rels/workbook.xml.rels", content: Data(rels.utf8))
+        if rng.nextBool() {
+            // Out-of-bounds or non-numeric sharedStrings index
+            let badIdx = rng.pick(["-1", "1", "2", "999", "notAnInt"])
+            let sst = """
+            <?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>only0</t></si></sst>
+            """
+            let sheet = """
+            <?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>\(badIdx)</v></c></row></sheetData></worksheet>
+            """
+            zip.add(name: "xl/sharedStrings.xml", content: Data(sst.utf8))
+            zip.add(name: "xl/worksheets/sheet1.xml", content: Data(sheet.utf8))
+        } else {
+            // Malformed sharedStrings XML
+            let brokenSST = "<?xml version=\"1.0\"?><sst><si><t>unclosed-\(rng.nextInt(in: 0...999))"
+            let sheet = """
+            <?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>
+            """
+            zip.add(name: "xl/sharedStrings.xml", content: Data(brokenSST.utf8))
+            zip.add(name: "xl/worksheets/sheet1.xml", content: Data(sheet.utf8))
+        }
+        do {
+            _ = try XlsxReader.read(data: zip.finish())
+            return "corrupt/out-of-bounds sharedStrings succeeded instead of throwing"
+        } catch {
+            return nil
+        }
+    }
+
+    // 38.9 ReminderScheduler, Archived Alarms, CalendarSyncService, v1 Migration, Schema > 3 & SemVer
+    checkProperty("38.9a 归档零闹钟零晨报与 allDayMorning 单日触发", seed: 0x3809_0001, trials: 200) { rng, trial in
+        let now = calendar.date(byAdding: .day, value: rng.nextInt(in: -15...15), to: anchorNow)!
+        let activeProj = Project(id: rng.nextUUID(), name: "在办案\(trial)", color: .blue, isArchived: false)
+        let archivedProj = Project(id: rng.nextUUID(), name: "归档案\(trial)", color: .teal, isArchived: true)
+
+        let dueTime = now.addingTimeInterval(-Double(rng.nextInt(in: 60...7200)))
+        let activeAlarmNode = Node(
+            id: rng.nextUUID(),
+            title: "在办闹钟",
+            projectID: activeProj.id,
+            kind: .milestone,
+            status: .inProgress,
+            start: now,
+            end: now,
+            reminders: [ReminderRule(schedule: .exactDate(dueTime), urgency: .alarm, message: "到期")]
+        )
+        let archivedAlarmNode = Node(
+            id: rng.nextUUID(),
+            title: "归档闹钟",
+            projectID: archivedProj.id,
+            kind: .milestone,
+            status: .inProgress,
+            start: now,
+            end: now,
+            reminders: [ReminderRule(schedule: .exactDate(dueTime), urgency: .alarm, message: "归档不应响")]
+        )
+        let probeOffset = rng.nextInt(in: 1...6)
+        let probeEndDay = calendar.date(byAdding: .day, value: probeOffset, to: calendar.startOfDay(for: now))!
+        let probeMorningNode = Node(
+            id: rng.nextUUID(),
+            title: "晨报探针\(trial)",
+            projectID: activeProj.id,
+            kind: .task,
+            status: .notStarted,
+            start: calendar.startOfDay(for: now),
+            end: probeEndDay,
+            reminders: [ReminderRule(schedule: .allDayMorning, urgency: .standard, message: "当天晨报")]
+        )
+        let archivedMorningNode = Node(
+            id: rng.nextUUID(),
+            title: "归档晨报\(trial)",
+            projectID: archivedProj.id,
+            kind: .task,
+            status: .notStarted,
+            start: probeEndDay,
+            end: probeEndDay,
+            reminders: [ReminderRule(schedule: .allDayMorning, urgency: .standard, message: "归档晨报")]
+        )
+
+        let initData = AppData(
+            schemaVersion: AppData.currentSchemaVersion,
+            projects: [activeProj, archivedProj],
+            nodes: [activeAlarmNode, archivedAlarmNode, probeMorningNode, archivedMorningNode]
+        )
+        let store = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("p38-9a-\(trial).json")),
+            useSeedOnly: true,
+            initialDataOverride: initData
+        )
+        store.evaluateDueAlarms(now: now, playSound: false)
+        if store.activeAlarms.contains(where: { $0.nodeID == archivedAlarmNode.id }) {
+            return "archived project emitted activeAlarm"
+        }
+        if !store.activeAlarms.contains(where: { $0.nodeID == activeAlarmNode.id }) {
+            return "active project alarm was unexpectedly missing"
+        }
+
+        // Archiving active project via either toggleArchiveProject or saveProjectFromEditor must clear alarms
+        if trial % 2 == 0 {
+            store.toggleArchiveProject(activeProj.id)
+        } else {
+            let input = ProjectEditorInput(
+                name: activeProj.name,
+                color: activeProj.color,
+                customColorHex: nil,
+                caseNumber: nil,
+                court: nil,
+                parties: [],
+                blueprintID: nil,
+                folderPath: nil,
+                folderBookmarkData: nil,
+                isArchived: true
+            )
+            _ = store.saveProjectFromEditor(existingProjectID: activeProj.id, input: input)
+        }
+        if !store.activeAlarms.isEmpty {
+            return "archiving active project left stale activeAlarms (via \(trial % 2 == 0 ? "toggleArchiveProject" : "saveProjectFromEditor"))"
+        }
+
+        // Daily briefing checks
+        let entries = ReminderScheduler.dailyBriefingEntries(
+            nodes: [activeAlarmNode, archivedAlarmNode, probeMorningNode, archivedMorningNode],
+            projects: [activeProj, archivedProj],
+            briefingHour: 9,
+            briefingMinute: 0,
+            now: now,
+            calendar: calendar
+        )
+        for entry in entries {
+            if entry.summaries.contains(where: { $0.contains(archivedProj.name) }) {
+                return "archived project appeared in daily briefing"
+            }
+        }
+        let probeDays = entries.filter { entry in
+            entry.summaries.contains(where: { $0.contains(probeMorningNode.title) })
+        }
+        if probeDays.count != 1 || !calendar.isDate(probeDays[0].dayStart, inSameDayAs: probeEndDay) {
+            return "allDayMorning probe appeared on \(probeDays.count) days instead of only node.end day"
+        }
+        return nil
+    }
+
+    checkProperty("38.9b 日历清空标记、v1 迁移、v4+ 拒绝、视图转移与 SemVer 弱序", seed: 0x3809_0002, trials: 200) { rng, trial in
+        // 1. CalendarSyncService.markIdentifierCleared stores .some(nil)
+        var changes: [UUID: String?] = [:]
+        let clearID = rng.nextUUID()
+        if rng.nextBool() { changes[clearID] = "EK-\(trial)" }
+        CalendarSyncService.markIdentifierCleared(clearID, in: &changes)
+        guard let stored = changes[clearID], stored == nil else {
+            return "markIdentifierCleared did not store .some(nil)"
+        }
+
+        // 2. v1 JSON with clientName migrates into persons + parties + dependency links
+        let pID = rng.nextUUID()
+        let n1 = rng.nextUUID()
+        let n2 = rng.nextUUID()
+        let client = "旧版客户\(trial)有限公司"
+        let versionField = rng.nextBool() ? "\"schemaVersion\": 1," : ""
+        let v1JSON = """
+        {
+          \(versionField)
+          "projects": [{
+            "id": "\(pID.uuidString)",
+            "name": "旧版案\(trial)",
+            "color": "blue",
+            "clientName": "\(client)",
+            "partyRole": "plaintiff",
+            "partySide": "ours",
+            "isArchived": false
+          }],
+          "nodes": [
+            {"id":"\(n1.uuidString)","title":"A","projectID":"\(pID.uuidString)","kind":"task","status":"notStarted","start":"2026-12-01T00:00:00Z","end":"2026-12-02T00:00:00Z"},
+            {"id":"\(n2.uuidString)","title":"B","projectID":"\(pID.uuidString)","kind":"task","status":"notStarted","start":"2026-12-03T00:00:00Z","end":"2026-12-04T00:00:00Z","dependencyIDs":["\(n1.uuidString)"]}
+          ]
+        }
+        """
+        guard let migrated = try? AppData.decodeWithMeta(from: Data(v1JSON.utf8)) else {
+            return "v1 JSON decode failed"
+        }
+        if migrated.data.schemaVersion != AppData.currentSchemaVersion {
+            return "v1 migration did not bump schemaVersion"
+        }
+        guard let migratedPerson = migrated.data.persons.first(where: { $0.name == client }),
+              let migratedProj = migrated.data.projects.first(where: { $0.id == pID }),
+              migratedProj.parties.contains(where: { $0.personId == migratedPerson.id }),
+              migratedProj.clientName == nil,
+              migrated.data.links.contains(where: {
+                  $0.sourceNodeID == n1 && $0.targetNodeID == n2 && $0.kind == .dependency
+              }) else {
+            return "v1 clientName/dependencyIDs migration incomplete"
+        }
+
+        // 3. Schema > 3 backup decode throws newerSchemaVersion
+        let futureVer = rng.nextInt(in: 4...99)
+        let futureJSON = """
+        {"schemaVersion":\(futureVer),"projects":[],"nodes":[]}
+        """
+        do {
+            _ = try ExportService.decodeBackupJSON(from: Data(futureJSON.utf8))
+            return "v\(futureVer) backup decode succeeded instead of throwing newerSchemaVersion"
+        } catch let err as ExportService.BackupImportError {
+            if err != .newerSchemaVersion(futureVer) {
+                return "wrong BackupImportError: \(err)"
+            }
+        } catch {
+            return "unexpected error for v\(futureVer): \(error)"
+        }
+
+        // 4. Random AppView transitions keep lastNonInboxView in AppView.workspaceViews
+        var lastNonInboxView = rng.pick(AppView.workspaceViews)
+        for _ in 0..<20 {
+            let nextView = rng.pick(AppView.allCases)
+            if AppView.workspaceViews.contains(nextView) {
+                lastNonInboxView = nextView
+            }
+            if !AppView.workspaceViews.contains(lastNonInboxView) {
+                return "lastNonInboxView escaped workspaceViews: \(lastNonInboxView)"
+            }
+        }
+
+        // 5. UpdateService.isNewerVersion strict weak ordering on random SemVer triples
+        func randSemVer() -> String {
+            let prefix = rng.nextBool() ? "v" : ""
+            let parts = rng.nextInt(in: 2...4)
+            let nums = (0..<parts).map { _ in "\(rng.nextInt(in: 0...5))" }.joined(separator: ".")
+            let suffix = rng.nextBool(probabilityPercent: 20) ? "-beta" : ""
+            return "\(prefix)\(nums)\(suffix)"
+        }
+        let a = randSemVer()
+        let b = randSemVer()
+        let c = randSemVer()
+        let gt: (String, String) -> Bool = { UpdateService.isNewerVersion($0, than: $1) }
+        if gt(a, a) || gt(b, b) || gt(c, c) {
+            return "SemVer not irreflexive for (\(a), \(b), \(c))"
+        }
+        if (gt(a, b) && gt(b, a)) || (gt(b, c) && gt(c, b)) || (gt(a, c) && gt(c, a)) {
+            return "SemVer not asymmetric for (\(a), \(b), \(c))"
+        }
+        if gt(a, b) && gt(b, c) && !gt(a, c) {
+            return "SemVer not transitive for \(a) > \(b) > \(c)"
+        }
+        let eq: (String, String) -> Bool = { !gt($0, $1) && !gt($1, $0) }
+        if eq(a, b) && eq(b, c) && !eq(a, c) {
+            return "SemVer equivalence not transitive for (\(a), \(b), \(c))"
+        }
+        return nil
+    }
+
+    // 38.10 Wave 4 Performance Equivalence: CalendarDayIndex (DST), Kahn computeLayers, Fast JSON Version Scan
+    checkProperty("38.10 CalendarDayIndex DST 等价、Kahn 分层等价与顶层 schemaVersion 扫描防误导", seed: 0x3810_0001, trials: 100) { rng, trial in
+        // 1. CalendarDayIndex exactness across DST & non-DST timezones
+        let tzIDs = ["Asia/Shanghai", "America/Los_Angeles", "Europe/London", "America/Sao_Paulo", "UTC"]
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: tzIDs[trial % tzIDs.count])!
+        let origin = cal.date(from: DateComponents(year: 2020, month: 1, day: 6))!
+        let spanMax = cal.date(from: DateComponents(year: 2030, month: 12, day: 31))!
+        let dayIndex = CalendarDayIndex(calendar: cal, origin: origin, spanMin: origin, spanMax: spanMax)
+        for _ in 0..<25 {
+            let randomSec = Double(rng.nextInt(in: 0...(10 * 365 * 86_400)))
+            let sample = origin.addingTimeInterval(randomSec)
+            let expectedDays = cal.dateComponents([.day], from: origin, to: cal.startOfDay(for: sample)).day ?? 0
+            let actualDays = dayIndex.dayOffset(for: sample)
+            if actualDays != expectedDays {
+                return "CalendarDayIndex dayOffset mismatch in \(cal.timeZone.identifier): got \(actualDays), want \(expectedDays)"
+            }
+            let expectedComps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: sample)
+            let actualDT = dayIndex.localDateTime(for: sample)
+            if actualDT.year != expectedComps.year || actualDT.month != expectedComps.month
+                || actualDT.day != expectedComps.day || actualDT.hour != expectedComps.hour
+                || actualDT.minute != expectedComps.minute {
+                return "CalendarDayIndex localDateTime mismatch in \(cal.timeZone.identifier)"
+            }
+            let expectedCivil = cal.dateComponents([.year, .month, .day], from: cal.date(byAdding: .day, value: expectedDays, to: origin)!)
+            let actualCivil = dayIndex.civilDate(dayOffset: actualDays)
+            if actualCivil.year != expectedCivil.year || actualCivil.month != expectedCivil.month || actualCivil.day != expectedCivil.day {
+                return "CalendarDayIndex civilDate mismatch"
+            }
+        }
+
+        // 2. NetworkLayout.computeLayers Kahn O(V+E) vs Bellman-Ford reference on random DAGs
+        let projID = rng.nextUUID()
+        let nodeCount = rng.nextInt(in: 6...24)
+        var dagNodes: [Node] = []
+        for i in 0..<nodeCount {
+            let parentID: UUID? = (i > 0 && rng.nextBool(probabilityPercent: 30))
+                ? dagNodes[rng.nextInt(in: 0...(i - 1))].id
+                : nil
+            dagNodes.append(Node(
+                id: rng.nextUUID(),
+                title: "N\(i)",
+                projectID: projID,
+                kind: .task,
+                status: .notStarted,
+                start: origin,
+                end: origin,
+                parentID: parentID
+            ))
+        }
+        var dagLinks: [NodeLink] = []
+        for i in 0..<nodeCount {
+            for j in (i + 1)..<nodeCount where rng.nextBool(probabilityPercent: 20) {
+                dagLinks.append(NodeLink(
+                    sourceNodeID: dagNodes[i].id,
+                    targetNodeID: dagNodes[j].id,
+                    kind: rng.nextBool(probabilityPercent: 75) ? .dependency : .reference
+                ))
+            }
+        }
+        // Reference Bellman-Ford
+        let ids = Set(dagNodes.map(\.id))
+        var refLayer = Dictionary(uniqueKeysWithValues: dagNodes.map { ($0.id, 0) })
+        let depsByTarget = Dictionary(
+            grouping: dagLinks.filter { $0.kind == .dependency && ids.contains($0.sourceNodeID) && ids.contains($0.targetNodeID) },
+            by: \.targetNodeID
+        ).mapValues { $0.map(\.sourceNodeID) }
+        for _ in 0..<nodeCount {
+            var changed = false
+            for n in dagNodes {
+                var preds = depsByTarget[n.id] ?? []
+                if let p = n.parentID, ids.contains(p) { preds.append(p) }
+                for pre in preds {
+                    let want = (refLayer[pre] ?? 0) + 1
+                    if want > (refLayer[n.id] ?? 0) {
+                        refLayer[n.id] = want
+                        changed = true
+                    }
+                }
+            }
+            if !changed { break }
+        }
+        let kahnLayer = NetworkLayout.computeLayers(nodes: dagNodes, links: dagLinks)
+        if kahnLayer != refLayer {
+            return "computeLayers Kahn mismatch vs Bellman-Ford reference"
+        }
+
+        // Cycle safety: adding back-edges must never explode layers past nodeCount
+        var cyclicLinks = dagLinks
+        if nodeCount >= 3 {
+            cyclicLinks.append(NodeLink(sourceNodeID: dagNodes[nodeCount - 1].id, targetNodeID: dagNodes[0].id, kind: .dependency))
+        }
+        let cyclicLayers = NetworkLayout.computeLayers(nodes: dagNodes, links: cyclicLinks)
+        if cyclicLayers.count != nodeCount || cyclicLayers.values.contains(where: { $0 < 0 || $0 >= nodeCount }) {
+            return "computeLayers cyclic graph exploded layers"
+        }
+
+        // 3. Fast schemaVersion scan immune to decoy `"schemaVersion": 99` inside notes on v1 JSON
+        let pid = rng.nextUUID()
+        let nid = rng.nextUUID()
+        let decoyV1 = """
+        {
+          "projects": [{"id":"\(pid.uuidString)","name":"P","color":"blue","isArchived":false}],
+          "nodes": [{"id":"\(nid.uuidString)","title":"T","projectID":"\(pid.uuidString)","kind":"task","status":"notStarted","start":"2026-12-01T00:00:00Z","end":"2026-12-02T00:00:00Z","notes":"decoy \\"schemaVersion\\": 99 inside notes"}],
+          "schemaVersion": 1
+        }
+        """
+        guard let decV1 = try? AppData.decodeWithMeta(from: Data(decoyV1.utf8)),
+              decV1.sourceVersion == 1,
+              decV1.data.schemaVersion == AppData.currentSchemaVersion else {
+            return "fastScanTopLevelSchemaVersion misled by decoy notes in v1 JSON"
+        }
+        return nil
+    }
 }
 
 MainActor.assumeIsolated {

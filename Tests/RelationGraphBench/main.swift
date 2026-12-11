@@ -541,136 +541,6 @@ func measureMs(iterations: Int = 50, warmup: Int = 5, _ block: () -> Void) -> (m
     return (percentile(samples, 0.50), percentile(samples, 0.95))
 }
 
-// MARK: - SVG Prototype Renderer
-
-func escapeXML(_ text: String) -> String {
-    text
-        .replacingOccurrences(of: "&", with: "&amp;")
-        .replacingOccurrences(of: "<", with: "&lt;")
-        .replacingOccurrences(of: ">", with: "&gt;")
-        .replacingOccurrences(of: "\"", with: "&quot;")
-}
-
-func hexColor(for color: ProjectColor) -> String {
-    switch color {
-    case .blue: return "#2563EB"
-    case .purple: return "#7C3AED"
-    case .green: return "#16A34A"
-    case .orange: return "#EA580C"
-    case .pink: return "#DB2777"
-    case .teal: return "#0D9488"
-    case .custom: return "#6B7280"
-    }
-}
-
-func hexStroke(for kind: LinkKind) -> (color: String, dash: String) {
-    switch kind {
-    case .dependency: return ("#334155", "")
-    case .sharedEvidence: return ("#0D9488", "6,4")
-    case .conflict: return ("#DC2626", "4,3")
-    case .reference: return ("#4F46E5", "2,3")
-    }
-}
-
-func truncateText(_ s: String, maxChars: Int) -> String {
-    if s.count <= maxChars { return s }
-    return String(s.prefix(maxChars - 1)) + "…"
-}
-
-func renderSVG(
-    title: String,
-    subtitle: String,
-    result: RelationLayoutResult,
-    metrics: LayoutAuditMetrics,
-    outputPath: String
-) throws {
-    let headerH: CGFloat = 54
-    let w = max(640, ceil(result.size.width))
-    let h = ceil(result.size.height + headerH)
-
-    var svg = ""
-    svg += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    svg += "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(Int(w))\" height=\"\(Int(h))\" viewBox=\"0 0 \(Int(w)) \(Int(h))\">\n"
-    svg += "<defs>\n"
-    svg += "  <filter id=\"shadow\" x=\"-6%\" y=\"-8%\" width=\"112%\" height=\"124%\">\n"
-    svg += "    <feDropShadow dx=\"0\" dy=\"2\" stdDeviation=\"3\" flood-color=\"#0F172A\" flood-opacity=\"0.08\"/>\n"
-    svg += "  </filter>\n"
-    svg += "</defs>\n"
-
-    // 画布背景 + 顶部标题栏
-    svg += "<rect width=\"\(Int(w))\" height=\"\(Int(h))\" fill=\"#F8FAFC\"/>\n"
-    svg += "<rect x=\"0\" y=\"0\" width=\"\(Int(w))\" height=\"\(Int(headerH))\" fill=\"#0F172A\"/>\n"
-    svg += "<text x=\"20\" y=\"24\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"15\" font-weight=\"700\" fill=\"#F8FAFC\">\(escapeXML(title))</text>\n"
-    let statsLine = String(
-        format: "%@  |  Nodes: %d  Edges: %d  Overlaps: %d  Crossings: %d  CardCollisions: %d  Size: %.0f×%.0f  Fit@1280×800: %.1f%%",
-        subtitle, metrics.nodeCount, metrics.edgeCount, metrics.cardOverlaps, metrics.edgeCrossings, metrics.edgeCardCollisions, metrics.width, metrics.height, metrics.fitPercentAt1280x800
-    )
-    svg += "<text x=\"20\" y=\"43\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"11\" fill=\"#94A3B8\">\(escapeXML(statsLine))</text>\n"
-
-    // 边线图层
-    svg += "<g transform=\"translate(0, \(Int(headerH)))\">\n"
-    for routed in result.edges {
-        let style = hexStroke(for: routed.edge.kind)
-        let dashAttr = style.dash.isEmpty ? "" : " stroke-dasharray=\"\(style.dash)\""
-        if let first = routed.segments.first {
-            var d = String(format: "M %.1f %.1f", first.0.x, first.0.y)
-            for seg in routed.segments {
-                d += String(format: " L %.1f %.1f", seg.1.x, seg.1.y)
-            }
-            svg += "  <path d=\"\(d)\" fill=\"none\" stroke=\"\(style.color)\" stroke-width=\"1.8\" stroke-opacity=\"0.85\"\(dashAttr)/>\n"
-            // 渲染箭头三角形
-            if let last = routed.segments.last {
-                let tip = last.1
-                let prev = last.0
-                let dx = tip.x - prev.x
-                let dy = tip.y - prev.y
-                let dist = max(0.001, hypot(dx, dy))
-                let ux = dx / dist
-                let uy = dy / dist
-                let bx = tip.x - ux * 9.5
-                let by = tip.y - uy * 9.5
-                let nx = -uy * 4.2
-                let ny = ux * 4.2
-                let pts = String(format: "%.1f,%.1f %.1f,%.1f %.1f,%.1f", tip.x, tip.y, bx + nx, by + ny, bx - nx, by - ny)
-                svg += "  <polygon points=\"\(pts)\" fill=\"\(style.color)\"/>\n"
-            }
-        }
-    }
-
-    // 卡片图层
-    for p in result.placed {
-        let r = p.rect
-        let accent = hexColor(for: p.item.color)
-        let isCenter = p.item.hop == 0
-        let fill = isCenter ? "#EFF6FF" : (p.item.isArchived ? "#F1F5F9" : "#FFFFFF")
-        let stroke = isCenter ? accent : (p.item.isArchived ? "#94A3B8" : "#CBD5E1")
-        let strokeW = isCenter ? "2.4" : "1.2"
-
-        svg += "  <g filter=\"url(#shadow)\">\n"
-        svg += String(format: "    <rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" rx=\"10\" fill=\"%@\" stroke=\"%@\" stroke-width=\"%@\"/>\n", r.minX, r.minY, r.width, r.height, fill, stroke, strokeW)
-        svg += String(format: "    <rect x=\"%.1f\" y=\"%.1f\" width=\"5\" height=\"%.1f\" rx=\"2.5\" fill=\"%@\"/>\n", r.minX + 1, r.minY + 6, r.height - 12, accent)
-
-        let hopBadge = isCenter ? "焦点" : "H\(p.item.hop)·\(p.item.side.rawValue)"
-        let archiveTag = p.item.isArchived ? "\(p.item.yearLabel)·已归档" : "\(p.item.yearLabel)·在办"
-        let titleText = escapeXML(truncateText(p.item.title, maxChars: isCenter ? 15 : 13))
-        let caseText = escapeXML(truncateText(p.item.caseName, maxChars: 15))
-
-        svg += String(format: "    <text x=\"%.1f\" y=\"%.1f\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"10\" font-weight=\"600\" fill=\"%@\">%@  |  %@</text>\n", r.minX + 14, r.minY + 20, accent, escapeXML(hopBadge), escapeXML(archiveTag))
-        svg += String(format: "    <text x=\"%.1f\" y=\"%.1f\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"%d\" font-weight=\"700\" fill=\"#0F172A\">%@</text>\n", r.minX + 14, r.minY + (isCenter ? 46 : 42), isCenter ? 14 : 12, titleText)
-        svg += String(format: "    <text x=\"%.1f\" y=\"%.1f\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"10.5\" fill=\"#475569\">%@</text>\n", r.minX + 14, r.minY + (isCenter ? 68 : 62), caseText)
-        if let cn = p.item.caseNumber {
-            svg += String(format: "    <text x=\"%.1f\" y=\"%.1f\" font-family=\"-apple-system, PingFang SC, sans-serif\" font-size=\"9.5\" fill=\"#64748B\">%@</text>\n", r.minX + 14, r.minY + (isCenter ? 84 : 76), escapeXML(truncateText(cn, maxChars: 24)))
-        }
-        svg += "  </g>\n"
-    }
-    svg += "</g>\n"
-    svg += "</svg>\n"
-
-    let url = URL(fileURLWithPath: outputPath)
-    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try svg.write(to: url, atomically: true, encoding: .utf8)
-}
-
 // MARK: - Main Benchmark & Assertions
 
 func assertCheck(_ condition: Bool, _ message: String) {
@@ -769,33 +639,28 @@ let searchTiming = measureMs(iterations: 50, warmup: 5) {
 let perQuerySearchMedian = searchTiming.median / Double(searchQueries.count)
 let perQuerySearchP95 = searchTiming.p95 / Double(searchQueries.count)
 
-// 4 组核心压测场景
+// 5 组核心压测场景
 struct BenchScenario {
     let name: String
     let query: RelationQuery
-    let svgBaseName: String?
 }
 
 let scenarios: [BenchScenario] = [
     BenchScenario(
         name: "Hub-1Hop",
-        query: RelationQuery(focus: .node(fixture.hubJudgmentNodeID), maxHops: 1, includeArchived: true),
-        svgBaseName: nil
+        query: RelationQuery(focus: .node(fixture.hubJudgmentNodeID), maxHops: 1, includeArchived: true)
     ),
     BenchScenario(
         name: "Hub-2Hop",
-        query: RelationQuery(focus: .node(fixture.hubJudgmentNodeID), maxHops: 2, includeArchived: true),
-        svgBaseName: "hub-2hop"
+        query: RelationQuery(focus: .node(fixture.hubJudgmentNodeID), maxHops: 2, includeArchived: true)
     ),
     BenchScenario(
         name: "3YearChain-2Hop",
-        query: RelationQuery(focus: .node(fixture.chain2026NodeID), maxHops: 2, includeArchived: true),
-        svgBaseName: "chain-2hop"
+        query: RelationQuery(focus: .node(fixture.chain2026NodeID), maxHops: 2, includeArchived: true)
     ),
     BenchScenario(
         name: "CaseMap-2Hop",
-        query: RelationQuery(focus: .project(fixture.hubProjectID), maxHops: 2, includeArchived: true),
-        svgBaseName: nil
+        query: RelationQuery(focus: .project(fixture.hubProjectID), maxHops: 2, includeArchived: true)
     ),
     BenchScenario(
         name: "Unlimited-FullComponent",
@@ -803,12 +668,9 @@ let scenarios: [BenchScenario] = [
             focus: .node(fixture.chain2026NodeID),
             maxHops: nil,
             includeArchived: true
-        ),
-        svgBaseName: nil
+        )
     ),
 ]
-
-let svgOutDir = "/Users/char/.gemini/antigravity-cli/brain/a5b78095-dca1-4cca-83df-cb974eca6486/scratch/prototypes"
 
 print("| Scenario | Layout | Nodes | Edges | Overlaps | Crossings | Edge->Card | Size (W×H) | Fit%@1280×800 | Vis@100% | BFS med/p95 ms | Layout med/p95 ms |")
 print("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
@@ -884,17 +746,6 @@ for sc in scenarios {
             metrics.bfsMedianMs, metrics.bfsP95Ms, metrics.layoutMedianMs, metrics.layoutP95Ms
         )
         print(row)
-
-        if let base = sc.svgBaseName {
-            let outFile = "\(svgOutDir)/\(base)-\(v.slug).svg"
-            try renderSVG(
-                title: "\(sc.name) — \(v.label)",
-                subtitle: "Netlas Relation Graph Prototype",
-                result: layoutResult,
-                metrics: metrics,
-                outputPath: outFile
-            )
-        }
     }
 }
 
@@ -905,6 +756,5 @@ print(String(
 ))
 print("Archived Filter Checks: Hub-2Hop hiddenArchivedCount = \(hiddenCheckHub.hiddenArchivedCount), 3YearChain-2Hop hiddenArchivedCount = \(hiddenCheckChain.hiddenArchivedCount)")
 print("Search Rank-1 Checks: 2023 docket -> \(docketHits[0].title) (\(docketHits[0].matchReason)); Link note -> \(linkNoteHits[0].title) (\(linkNoteHits[0].matchReason))")
-print("Aggregate Totals across 4 scenarios: Radial [crossings=\(totalRadialCrossings), edge->card=\(totalRadialCollisions)] vs Flow [crossings=\(totalFlowCrossings), edge->card=\(totalFlowCollisions)]")
-print("SVGs written to: \(svgOutDir)")
+print("Aggregate Totals across 5 scenarios: Radial [crossings=\(totalRadialCrossings), edge->card=\(totalRadialCollisions)] vs Flow [crossings=\(totalFlowCrossings), edge->card=\(totalFlowCollisions)]")
 print("✅ ALL BENCHMARKS AND ASSERTIONS PASSED")

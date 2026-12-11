@@ -3280,6 +3280,348 @@ if FileManager.default.fileExists(atPath: s33RealPath),
     print("SKIP  33.5 真实台账文件不存在或无法读取")
 }
 
+// 34. v0.4.1：台账检索、批内去重预览与 109 案规模体验
+var s34SearchProject = Project(name: "台账检索案", color: .blue)
+s34SearchProject.customFields = [
+    Project.ledgerKeyArchiveNumber: "LEDGER-ARCH-991",
+    Project.ledgerKeyRegistrationUnit: "二分公司",
+    Project.ledgerKeyCauseOfAction: "建设工程施工合同纠纷",
+    Project.ledgerKeyCaseStage: "一审",
+]
+let s34SearchData = AppData(projects: [s34SearchProject], nodes: [])
+
+let s34ArchiveHits = RelationGraphEngine.search(
+    query: "LEDGER-ARCH-991",
+    data: s34SearchData,
+    includeArchived: true
+)
+check("34.1a 档案号检索命中与副标题",
+      s34ArchiveHits.first?.focus == .project(s34SearchProject.id)
+      && s34ArchiveHits.first?.matchReason == "匹配档案号"
+      && s34ArchiveHits.first?.subtitle.contains("档案号 LEDGER-ARCH-991") == true)
+
+let s34UnitHits = RelationGraphEngine.search(
+    query: "二分公司",
+    data: s34SearchData,
+    includeArchived: true
+)
+check("34.1b 登记单位检索命中",
+      s34UnitHits.first?.focus == .project(s34SearchProject.id)
+      && s34UnitHits.first?.matchReason == "匹配登记单位")
+
+let s34CauseHits = RelationGraphEngine.search(
+    query: "建设工程施工合同纠纷",
+    data: s34SearchData,
+    includeArchived: true
+)
+check("34.1c 案由检索命中",
+      s34CauseHits.first?.focus == .project(s34SearchProject.id)
+      && s34CauseHits.first?.matchReason == "匹配案由")
+
+let s34StageHits = RelationGraphEngine.search(
+    query: "一审",
+    data: s34SearchData,
+    includeArchived: true
+)
+check("34.1d 案件阶段检索命中",
+      s34StageHits.first?.focus == .project(s34SearchProject.id)
+      && s34StageHits.first?.matchReason == "匹配阶段")
+
+let s34DuplicateBook = XlsxWriter.makeMultiSheetXLSX(sheets: [
+    XlsxSheetSpec(
+        name: CaseLedgerCodec.primarySheetName,
+        headers: CaseLedgerCodec.headers,
+        rows: [
+            s33LedgerRow([
+                0: .integer(1),
+                1: .text("二分公司"),
+                4: .text("DUP-2026-001"),
+                5: .text("苏州工业设备安装集团有限公司"),
+                6: .text("苏州第一建设有限公司"),
+                12: .text("建设工程施工合同纠纷"),
+            ]),
+            s33LedgerRow([
+                0: .integer(2),
+                4: .text("DUP-2026-001"),
+                5: .text("苏州工业设备安装集团有限公司"),
+                6: .text("无锡第二建设有限公司"),
+                12: .text("建设工程施工合同纠纷"),
+            ]),
+        ],
+        columnWidths: CaseLedgerCodec.columnWidths
+    ),
+    XlsxSheetSpec(
+        name: CaseLedgerCodec.bankruptcySheetName,
+        headers: CaseLedgerCodec.headers,
+        rows: [],
+        columnWidths: CaseLedgerCodec.columnWidths
+    ),
+])
+let s34DuplicateWorkbook = try! XlsxReader.read(data: s34DuplicateBook)
+var s34DuplicateOptions = CaseLedgerImportOptions()
+s34DuplicateOptions.mode = .mergeByKey
+s34DuplicateOptions.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+s34DuplicateOptions.createInitialNodeWhenEmpty = false
+s34DuplicateOptions.referenceDate = anchorNow
+let s34DuplicatePlan = CaseLedgerCodec.planImport(
+    workbook: s34DuplicateWorkbook,
+    fileName: "s34-duplicate.xlsx",
+    existingData: AppData.empty(template: .general),
+    options: s34DuplicateOptions
+)
+check("34.2a 同批次重复档案号标记为合并且 KPI 计数准确",
+      s34DuplicatePlan.rows.count == 2
+      && s34DuplicatePlan.rows[0].mergesIntoEarlierBatchRow == false
+      && s34DuplicatePlan.rows[1].mergesIntoEarlierBatchRow == true
+      && s34DuplicatePlan.rows.allSatisfy { $0.matchedExistingProjectID == nil }
+      && s34DuplicatePlan.newProjectCount == 1
+      && s34DuplicatePlan.updatedProjectCount == 1)
+
+let s34DuplicateStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s34-duplicate.json")),
+    useSeedOnly: true,
+    initialDataOverride: AppData.empty(template: .general)
+)
+let s34DuplicateResult = s34DuplicateStore.applyCaseLedgerImport(s34DuplicatePlan)
+check("34.2b 应用结果与预览 1 新建 / 1 更新一致",
+      s34DuplicateResult.createdProjects == 1
+      && s34DuplicateResult.updatedProjects == 1
+      && s34DuplicateStore.data.projects.count == 1)
+
+var s34ActiveProject = Project(name: "在办台账案件", color: .blue, caseNumber: "ACT-001")
+s34ActiveProject.customFields = [Project.ledgerKeyArchiveNumber: "ACT-ARCH-1"]
+var s34ArchivedProject = Project(name: "归档台账案件", color: .purple, caseNumber: "ARC-001", isArchived: true)
+s34ArchivedProject.customFields = [Project.ledgerKeyArchiveNumber: "ARC-ARCH-1"]
+let s34ScopeStore = AppStore(
+    store: JSONFileStore(fileURL: tmp.appendingPathComponent("s34-scope.json")),
+    useSeedOnly: true,
+    initialDataOverride: AppData(projects: [s34ActiveProject, s34ArchivedProject], nodes: [])
+)
+
+func s34DataRowCount(_ data: Data) -> Int {
+    guard let workbook = try? XlsxReader.read(data: data) else { return -1 }
+    return workbook.sheets.reduce(0) { total, sheet in
+        total + max(0, sheet.rows.count - 1)
+    }
+}
+
+let s34AllLedgerRows = s34DataRowCount(CaseLedgerCodec.exportXLSX(data: s34ScopeStore.data))
+let s34ActiveLedgerRows = s34DataRowCount(
+    CaseLedgerCodec.exportXLSX(data: s34ScopeStore.data, projects: s34ScopeStore.activeProjects)
+)
+check("34.3 全量导出含在办与归档，仅导出在办严格 1 行",
+      s34ScopeStore.activeProjects.count == 1
+      && s34AllLedgerRows == 2
+      && s34ActiveLedgerRows == 1)
+
+let s34RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+if FileManager.default.fileExists(atPath: s34RealPath),
+   let s34RealData = try? Data(contentsOf: URL(fileURLWithPath: s34RealPath)),
+   let s34RealWorkbook = try? XlsxReader.read(data: s34RealData) {
+    var s34RealOptions = CaseLedgerImportOptions()
+    s34RealOptions.mode = .mergeByKey
+    s34RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s34RealWorkbook) ?? ""
+    s34RealOptions.referenceDate = Date()
+    let s34RealStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s34-real-ledger.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    let s34RealPlan = CaseLedgerCodec.planImport(
+        workbook: s34RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: s34RealStore.data,
+        options: s34RealOptions
+    )
+    _ = s34RealStore.applyCaseLedgerImport(s34RealPlan)
+    let s34RealOverdue = s34RealStore.overdueNodes(now: Date())
+    check("34.4 真实 109 案导入后无历史节点误报逾期",
+          s34RealStore.data.projects.count >= 105
+          && s34RealOverdue.isEmpty)
+} else {
+    print("SKIP  34.4 真实台账文件不存在或无法读取")
+}
+
+// 35. v0.4.1 P0：Hub 团阻断、O(1) 边合并、子图预算与 109 案实账防卡死
+let s35HubPersonID = UUID()
+let s35BaoFengID = UUID()
+let s35ConflictPersonID = UUID()
+var s35Persons: [Person] = [
+    Person(id: s35HubPersonID, name: "苏州工业设备安装集团有限公司", kind: .legalEntity),
+    Person(id: s35BaoFengID, name: "包锋"),
+    Person(id: s35ConflictPersonID, name: "冲突当事人"),
+]
+var s35Projects: [Project] = []
+var s35ProjectIDs: [UUID] = []
+for index in 0..<50 {
+    let projectID = UUID()
+    let fillerPersonID = UUID()
+    s35ProjectIDs.append(projectID)
+    s35Persons.append(Person(id: fillerPersonID, name: "对方\(index)"))
+    var parties: [PartyReference] = [
+        PartyReference(personId: s35HubPersonID, role: .plaintiff, side: .ours),
+        PartyReference(personId: fillerPersonID, role: .defendant, side: .opposing),
+    ]
+    if index <= 2 {
+        parties.append(PartyReference(personId: s35BaoFengID, role: .defendant, side: .opposing))
+    }
+    if index == 0 {
+        parties.append(PartyReference(personId: s35ConflictPersonID, role: .thirdParty, side: .ours))
+    }
+    if index == 1 {
+        parties.append(PartyReference(personId: s35ConflictPersonID, role: .defendant, side: .opposing))
+    }
+    s35Projects.append(Project(
+        id: projectID,
+        name: "Hub 压力案\(index)",
+        color: .blue,
+        parties: parties
+    ))
+}
+let s35StressData = AppData(
+    schemaVersion: AppData.currentSchemaVersion,
+    projects: s35Projects,
+    nodes: [],
+    persons: s35Persons
+)
+
+let s35CaseStart = DispatchTime.now()
+let s35CaseGraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .project(s35ProjectIDs[0]),
+        includeArchived: true,
+        includePartyLinks: true
+    ),
+    data: s35StressData,
+    now: anchorNow
+)
+let s35CaseMS = Double(
+    DispatchTime.now().uptimeNanoseconds - s35CaseStart.uptimeNanoseconds
+) / 1_000_000
+let s35HubEdgeCount = s35StressData.projects.reduce(0) { total, project in
+    total + (project.parties.contains { $0.personId == s35HubPersonID } ? 1 : 0)
+}
+let s35ConflictEdge = s35CaseGraph.edges.contains { edge in
+    let unorderedPair = Set([edge.sourceID, edge.targetID])
+    return unorderedPair == Set([s35ProjectIDs[0], s35ProjectIDs[1]])
+        && edge.kind == .conflict
+        && edge.isConflictHighlight
+}
+let s35BaoFengEdge = s35CaseGraph.edges.contains {
+    $0.label.contains("共享当事人：包锋")
+}
+check("35.1a 50 案同一 hub 我方主体不再生成 C(50,2)=1225 条团边",
+      s35HubEdgeCount == 50
+      && s35CaseGraph.edges.count <= 20
+      && s35CaseGraph.edges.count < 1225
+      && s35CaseMS < 150)
+check("35.1b Hub 过滤后真实共享当事人（包锋）与真实利害冲突边仍保留",
+      s35BaoFengEdge && s35ConflictEdge)
+
+let s35PersonStart = DispatchTime.now()
+let s35PersonGraph = RelationGraphEngine.extract(
+    query: RelationQuery(
+        focus: .person(s35HubPersonID),
+        includeArchived: true
+    ),
+    data: s35StressData,
+    now: anchorNow
+)
+let s35PersonMS = Double(
+    DispatchTime.now().uptimeNanoseconds - s35PersonStart.uptimeNanoseconds
+) / 1_000_000
+check("35.1c 50 案 hub 人员视角快速截断到 60 项以内",
+      s35PersonMS < 150
+      && s35PersonGraph.items.count <= RelationGraphEngine.maxSubgraphItems
+      && s35PersonGraph.items.contains { $0.id == s35HubPersonID }
+      && s35PersonGraph.truncatedItemCount > 0)
+
+let s35RealPath = "/Users/char/Desktop/案件台账 (2)(1).xlsx"
+if FileManager.default.fileExists(atPath: s35RealPath),
+   let s35RealData = try? Data(contentsOf: URL(fileURLWithPath: s35RealPath)),
+   let s35RealWorkbook = try? XlsxReader.read(data: s35RealData) {
+    var s35RealOptions = CaseLedgerImportOptions()
+    s35RealOptions.mode = .mergeByKey
+    s35RealOptions.ourEntityKeyword = CaseLedgerCodec.detectDefaultOurEntity(in: s35RealWorkbook) ?? ""
+    s35RealOptions.referenceDate = Date()
+    let s35RealStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s35-real-graph.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    let s35RealPlan = CaseLedgerCodec.planImport(
+        workbook: s35RealWorkbook,
+        fileName: "案件台账 (2)(1).xlsx",
+        existingData: s35RealStore.data,
+        options: s35RealOptions
+    )
+    _ = s35RealStore.applyCaseLedgerImport(s35RealPlan)
+    let s35RealData = s35RealStore.data
+    let s35RealHub = s35RealData.persons.first {
+        $0.name.contains("苏州工业设备安装集团有限公司")
+    }
+    let s35RealCounterparties = s35RealData.persons.filter {
+        $0.name.contains("包锋") || $0.name.contains("刘志丹")
+    }
+    let s35RealCenter = s35RealData.projects.first { project in
+        project.parties.contains { reference in
+            s35RealCounterparties.contains { $0.id == reference.personId }
+        }
+    }
+
+    if let s35RealCenter {
+        let s35RealCaseStart = DispatchTime.now()
+        let s35RealCaseGraph = RelationGraphEngine.extract(
+            query: RelationQuery(
+                focus: .project(s35RealCenter.id),
+                includeArchived: true,
+                includePartyLinks: true
+            ),
+            data: s35RealData,
+            now: Date()
+        )
+        let s35RealCaseMS = Double(
+            DispatchTime.now().uptimeNanoseconds - s35RealCaseStart.uptimeNanoseconds
+        ) / 1_000_000
+        let s35RealSharedEdge = s35RealCaseGraph.edges.contains {
+            $0.label.contains("共享当事人：包锋")
+                || $0.label.contains("共享当事人：刘志丹")
+        }
+        check("35.2a 真实 109 案案件视角 <200ms 且控制在 60 项 / 180 边内",
+              s35RealCaseMS < 200
+              && s35RealCaseGraph.items.count <= RelationGraphEngine.maxSubgraphItems
+              && s35RealCaseGraph.edges.count <= RelationGraphEngine.maxSubgraphEdges)
+        check("35.2b 真实 109 案截断后仍保留包锋/刘志丹共享当事人跨案边",
+              s35RealSharedEdge)
+    } else {
+        check("35.2a 真实 109 案案件视角 <200ms 且控制在 60 项 / 180 边内", false)
+        check("35.2b 真实 109 案截断后仍保留包锋/刘志丹共享当事人跨案边", false)
+    }
+
+    if let s35RealHub {
+        let s35RealPersonStart = DispatchTime.now()
+        let s35RealPersonGraph = RelationGraphEngine.extract(
+            query: RelationQuery(
+                focus: .person(s35RealHub.id),
+                includeArchived: true
+            ),
+            data: s35RealData,
+            now: Date()
+        )
+        let s35RealPersonMS = Double(
+            DispatchTime.now().uptimeNanoseconds - s35RealPersonStart.uptimeNanoseconds
+        ) / 1_000_000
+        check("35.2c 真实 103 案 hub 原则上人员视角 <200ms、≤60 项且报告截断",
+              s35RealPersonMS < 200
+              && s35RealPersonGraph.items.count <= RelationGraphEngine.maxSubgraphItems
+              && s35RealPersonGraph.truncatedItemCount > 0)
+    } else {
+        check("35.2c 真实 103 案 hub 原则上人员视角 <200ms、≤60 项且报告截断", false)
+    }
+} else {
+    print("SKIP  35.2 真实台账文件不存在或无法读取")
+}
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")

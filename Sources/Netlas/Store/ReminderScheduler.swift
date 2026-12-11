@@ -179,7 +179,8 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
         NSApp.dockTile.badgeLabel = urgentCount > 0 ? "\(urgentCount)" : nil
 
         let activeProjectsByID = Dictionary(
-            uniqueKeysWithValues: projects.filter { !$0.isArchived }.map { ($0.id, $0) }
+            projects.filter { !$0.isArchived }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
         let briefingHour = dailyBriefingHour
         let briefingMinute = dailyBriefingMinute
@@ -189,28 +190,6 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
             guard !node.status.isTerminal,
                   let project = activeProjectsByID[node.projectID] else { continue }
             for rule in node.reminders where !rule.isDismissed {
-                let effective = rule.effectiveUrgency(
-                    for: node,
-                    siblingRules: node.reminders,
-                    now: now,
-                    morningHour: briefingHour,
-                    morningMinute: briefingMinute,
-                    calendar: calendar
-                )
-                let escalation = rule.escalationState(
-                    for: node,
-                    siblingRules: node.reminders,
-                    now: now,
-                    morningHour: briefingHour,
-                    morningMinute: briefingMinute,
-                    calendar: calendar
-                )
-                if case .allDayMorning = rule.schedule,
-                   effective == .standard,
-                   rule.snoozedUntil == nil,
-                   dailyBriefingEnabled {
-                    continue
-                }
                 let triggerDate = rule.triggerDate(
                     for: node,
                     morningHour: briefingHour,
@@ -218,6 +197,23 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
                     calendar: calendar
                 )
                 guard triggerDate > now else { continue }
+
+                let resolved = rule.resolvedUrgency(
+                    for: node,
+                    siblingRules: node.reminders,
+                    now: now,
+                    morningHour: briefingHour,
+                    morningMinute: briefingMinute,
+                    calendar: calendar
+                )
+                let escalation = resolved.state
+                let effective = resolved.urgency
+                if case .allDayMorning = rule.schedule,
+                   effective == .standard,
+                   rule.snoozedUntil == nil,
+                   dailyBriefingEnabled {
+                    continue
+                }
 
                 let isAlarm = effective == .alarm
                 let subtitle: String
@@ -245,42 +241,23 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
 
         var digestCandidates: [ScheduledItem] = []
         if dailyBriefingEnabled {
-            let startToday = calendar.startOfDay(for: now)
-            for offset in 0...7 {
-                guard let dayStart = calendar.date(byAdding: .day, value: offset, to: startToday),
-                      let digestDate = calendar.date(
-                          bySettingHour: briefingHour,
-                          minute: briefingMinute,
-                          second: 0,
-                          of: dayStart
-                      ),
-                      digestDate > now else { continue }
-
-                var summaries: [String] = []
-                for node in nodes {
-                    guard !node.status.isTerminal,
-                          activeProjectsByID[node.projectID] != nil else { continue }
-                    let allDayDue = node.reminders.contains { rule in
-                        guard !rule.isDismissed, rule.snoozedUntil == nil else { return false }
-                        if case .allDayMorning = rule.schedule { return true }
-                        return false
-                    }
-                    let deadlineDue = calendar.isDate(node.end, inSameDayAs: dayStart)
-                    guard allDayDue || deadlineDue else { continue }
-                    let projectName = activeProjectsByID[node.projectID]?.name ?? ""
-                    summaries.append("\(projectName) · \(node.title)")
-                }
-                guard !summaries.isEmpty else { continue }
-
-                let body = summaries.prefix(3).joined(separator: "；")
-                    + (summaries.count > 3 ? " 等 \(summaries.count) 项" : "")
+            for entry in Self.dailyBriefingEntries(
+                nodes: nodes,
+                projects: projects,
+                briefingHour: briefingHour,
+                briefingMinute: briefingMinute,
+                now: now,
+                calendar: calendar
+            ) {
+                let body = entry.summaries.prefix(3).joined(separator: "；")
+                    + (entry.summaries.count > 3 ? " 等 \(entry.summaries.count) 项" : "")
                 digestCandidates.append(
                     ScheduledItem(
-                        identifier: "\(Self.digestPrefix)\(Self.dayKey.string(from: dayStart))",
-                        title: "Netlas 今日期限晨报（共 \(summaries.count) 项）",
+                        identifier: "\(Self.digestPrefix)\(Self.dayKey.string(from: entry.dayStart))",
+                        title: "Netlas 今日期限晨报（共 \(entry.summaries.count) 项）",
                         subtitle: "每日 \(String(format: "%02d:%02d", briefingHour, briefingMinute)) 汇总",
                         body: body,
-                        triggerDate: digestDate,
+                        triggerDate: entry.triggerDate,
                         isAlarm: false,
                         nodeID: nil,
                         ruleID: nil
@@ -340,6 +317,66 @@ final class ReminderScheduler: NSObject, ObservableObject, UNUserNotificationCen
                 try? await center.add(request)
             }
         }
+    }
+
+    /// 纯计算未来 8 天晨报条目（便于无 UI 测试验证 `.allDayMorning` 不跨天重复）。
+    nonisolated static func dailyBriefingEntries(
+        nodes: [Node],
+        projects: [Project],
+        briefingHour: Int,
+        briefingMinute: Int,
+        now: Date,
+        calendar: Calendar = .current
+    ) -> [(dayStart: Date, triggerDate: Date, summaries: [String])] {
+        let startToday = calendar.startOfDay(for: now)
+        var candidateDays: [(dayStart: Date, triggerDate: Date)] = []
+        candidateDays.reserveCapacity(8)
+        for offset in 0...7 {
+            guard let dayStart = calendar.date(byAdding: .day, value: offset, to: startToday),
+                  let digestDate = calendar.date(
+                      bySettingHour: briefingHour,
+                      minute: briefingMinute,
+                      second: 0,
+                      of: dayStart
+                  ),
+                  digestDate > now else { continue }
+            candidateDays.append((dayStart: dayStart, triggerDate: digestDate))
+        }
+        guard let firstDayStart = candidateDays.first?.dayStart,
+              let lastDayStart = candidateDays.last?.dayStart,
+              let windowEndExclusive = calendar.date(byAdding: .day, value: 1, to: lastDayStart) else {
+            return []
+        }
+
+        let activeProjectsByID = Dictionary(
+            projects.filter { !$0.isArchived }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard !activeProjectsByID.isEmpty else { return [] }
+
+        var summariesByDayStart: [Date: [String]] = [:]
+        for node in nodes {
+            guard !node.status.isTerminal,
+                  node.end >= firstDayStart,
+                  node.end < windowEndExclusive,
+                  let project = activeProjectsByID[node.projectID] else { continue }
+            let endDay = calendar.startOfDay(for: node.end)
+            summariesByDayStart[endDay, default: []].append("\(project.name) · \(node.title)")
+        }
+
+        var entries: [(dayStart: Date, triggerDate: Date, summaries: [String])] = []
+        entries.reserveCapacity(candidateDays.count)
+        for candidate in candidateDays {
+            guard let summaries = summariesByDayStart[candidate.dayStart], !summaries.isEmpty else {
+                continue
+            }
+            entries.append((
+                dayStart: candidate.dayStart,
+                triggerDate: candidate.triggerDate,
+                summaries: summaries
+            ))
+        }
+        return entries
     }
 
     // MARK: - 测试通道

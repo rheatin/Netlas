@@ -26,19 +26,11 @@ enum ExportService {
         return formatter
     }()
 
-    private static let stampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        return formatter
-    }()
-
     // MARK: - Pure ICS generation
 
     static func generateICS(nodes: [Node], projects: [Project]) -> String {
-        let projectByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
-        let now = stampFormatter.string(from: Date())
+        let projectByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let now = dateTimeFormatter.string(from: Date())
         let included = nodes
             .filter {
                 !$0.status.isTerminal
@@ -104,12 +96,47 @@ enum ExportService {
     // MARK: - AppKit panels
 
     @MainActor
-    static func exportBackupJSON(_ data: AppData) -> URL? {
+    private static func presentSavePanel(
+        title: String,
+        defaultFileName: String,
+        allowedTypes: [UTType]
+    ) -> URL? {
         let panel = NSSavePanel()
-        panel.title = "导出 Netlas JSON 备份"
-        panel.nameFieldStringValue = "Netlas-备份-\(dateOnlyFormatter.string(from: Date())).json"
-        panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        panel.title = title
+        panel.nameFieldStringValue = defaultFileName
+        if !allowedTypes.isEmpty {
+            panel.allowedContentTypes = allowedTypes
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    @MainActor
+    private static func presentOpenPanel(
+        title: String,
+        allowedTypes: [UTType]
+    ) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if !allowedTypes.isEmpty {
+            panel.allowedContentTypes = allowedTypes
+        }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private static func fileTypes(extension ext: String) -> [UTType] {
+        UTType(filenameExtension: ext).map { [$0] } ?? []
+    }
+
+    @MainActor
+    static func exportBackupJSON(_ data: AppData) -> URL? {
+        guard let url = presentSavePanel(
+            title: "导出 Netlas JSON 备份",
+            defaultFileName: "Netlas-备份-\(dateOnlyFormatter.string(from: Date())).json",
+            allowedTypes: [.json]
+        ) else { return nil }
 
         do {
             let encoder = JSONEncoder()
@@ -122,29 +149,44 @@ enum ExportService {
         }
     }
 
+    enum BackupImportError: Error, LocalizedError, Equatable {
+        case newerSchemaVersion(Int)
+
+        var errorDescription: String? {
+            switch self {
+            case .newerSchemaVersion(let version):
+                return "备份文件由更新版本的 Netlas (v\(version)) 创建，请先更新应用后再恢复。"
+            }
+        }
+    }
+
+    /// 纯 JSON 备份解码入口：拒绝 schemaVersion > currentSchemaVersion，防止未来字段被静默剥离。
+    static func decodeBackupJSON(from rawData: Data) throws -> AppData {
+        let decoded = try AppData.decodeWithMeta(from: rawData)
+        if decoded.sourceVersion > AppData.currentSchemaVersion {
+            throw BackupImportError.newerSchemaVersion(decoded.sourceVersion)
+        }
+        return decoded.data
+    }
+
     @MainActor
-    static func importBackupJSON() -> AppData? {
-        let panel = NSOpenPanel()
-        panel.title = "从 JSON 备份恢复 Netlas"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? AppData.decode(from: data)
+    static func importBackupJSON() throws -> AppData? {
+        guard let url = presentOpenPanel(
+            title: "从 JSON 备份恢复 Netlas",
+            allowedTypes: [.json]
+        ) else { return nil }
+        let data = try Data(contentsOf: url)
+        return try decodeBackupJSON(from: data)
     }
 
     /// 列表导出为真正的 .xlsx（字节由 NodeListExport 组装），走系统保存面板。
     @MainActor
     static func exportNodeListXLSX(_ xlsx: Data) -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "导出列表为 Excel"
-        panel.nameFieldStringValue = "Netlas-列表-\(dateOnlyFormatter.string(from: Date())).xlsx"
-        if let xlsxType = UTType(filenameExtension: "xlsx") {
-            panel.allowedContentTypes = [xlsxType]
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = presentSavePanel(
+            title: "导出列表为 Excel",
+            defaultFileName: "Netlas-列表-\(dateOnlyFormatter.string(from: Date())).xlsx",
+            allowedTypes: fileTypes(extension: "xlsx")
+        ) else { return nil }
         do {
             try xlsx.write(to: url, options: [.atomic])
             return url
@@ -156,16 +198,10 @@ enum ExportService {
     /// 导入案件台账：只接受 .xlsx，读取后交给导入预览 sheet。
     @MainActor
     static func pickExcelForImport() -> (url: URL, data: Data)? {
-        let panel = NSOpenPanel()
-        panel.title = "导入案件台账 (.xlsx)"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if let xlsxType = UTType(filenameExtension: "xlsx") {
-            panel.allowedContentTypes = [xlsxType]
-        }
-        guard panel.runModal() == .OK,
-              let url = panel.url,
+        guard let url = presentOpenPanel(
+            title: "导入案件台账 (.xlsx)",
+            allowedTypes: fileTypes(extension: "xlsx")
+        ),
               let data = try? Data(contentsOf: url) else { return nil }
         return (url, data)
     }
@@ -173,13 +209,11 @@ enum ExportService {
     /// 导出 16 列案件台账（双工作表）。
     @MainActor
     static func exportCaseLedgerXLSX(_ xlsx: Data) -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "导出案件台账 (.xlsx)"
-        panel.nameFieldStringValue = "案件台账-\(dateOnlyFormatter.string(from: Date())).xlsx"
-        if let xlsxType = UTType(filenameExtension: "xlsx") {
-            panel.allowedContentTypes = [xlsxType]
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = presentSavePanel(
+            title: "导出案件台账 (.xlsx)",
+            defaultFileName: "案件台账-\(dateOnlyFormatter.string(from: Date())).xlsx",
+            allowedTypes: fileTypes(extension: "xlsx")
+        ) else { return nil }
         do {
             try xlsx.write(to: url, options: [.atomic])
             return url
@@ -190,13 +224,11 @@ enum ExportService {
 
     @MainActor
     static func exportDeadlinesICS(nodes: [Node], projects: [Project]) -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "导出重要期限到日历"
-        panel.nameFieldStringValue = "Netlas-重要期限.ics"
-        if let icsType = UTType(filenameExtension: "ics") {
-            panel.allowedContentTypes = [icsType]
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        guard let url = presentSavePanel(
+            title: "导出重要期限到日历",
+            defaultFileName: "Netlas-重要期限.ics",
+            allowedTypes: fileTypes(extension: "ics")
+        ) else { return nil }
         let ics = generateICS(nodes: nodes, projects: projects)
         do {
             try ics.data(using: .utf8)?.write(to: url, options: [.atomic])

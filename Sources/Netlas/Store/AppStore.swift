@@ -41,7 +41,7 @@ struct CaseLedgerImportResult: Equatable {
 }
 
 /// 应用状态中心：持有全部数据，是视图的单一事实源。
-/// 视图只通过这里读写数据；持久化走 DataStore 协议。
+/// 视图只通过这里读写数据；持久化走 JSONFileStore。
 @MainActor
 @Observable
 final class AppStore {
@@ -54,8 +54,6 @@ final class AppStore {
     var selectedPersonID: UUID?
     /// 待确认删除的节点 id（由菜单/右键菜单发起，ContentView 弹确认框）。
     var pendingDeleteNodeID: UUID?
-    /// 待确认载入律师示例数据（由菜单发起，ContentView 弹确认框）。
-    var pendingResetToSeed: Bool = false
     /// 是否显示已归档案件/项目。
     var showArchivedProjects: Bool = false
     /// 正在编辑的案件/项目 id（供项目编辑 sheet 使用）。
@@ -105,7 +103,7 @@ final class AppStore {
     /// 当前触发的应用内闹钟（需用户确认或推迟）。
     private(set) var activeAlarms: [ActiveAlarmItem] = []
 
-    @ObservationIgnored private let store: DataStore
+    @ObservationIgnored private let store: JSONFileStore
     @ObservationIgnored private let useSeedOnly: Bool
     let reminderScheduler = ReminderScheduler()
     let calendarSync = CalendarSyncService()
@@ -123,15 +121,73 @@ final class AppStore {
 
     // MARK: - O(1) 索引缓存（按 dataRevision 懒刷新）
 
+    private struct OrderedNodePair: Hashable {
+        let first: UUID
+        let second: UUID
+
+        @inline(__always)
+        init(_ a: UUID, _ b: UUID) {
+            if uuidLessThan(a, b) {
+                self.first = a
+                self.second = b
+            } else {
+                self.first = b
+                self.second = a
+            }
+        }
+    }
+
     @ObservationIgnored private var indexCacheRevision: UInt64 = .max
     @ObservationIgnored private var nodeByIDCache: [UUID: Node] = [:]
     @ObservationIgnored private var projectByIDCache: [UUID: Project] = [:]
     @ObservationIgnored private var personByIDCache: [UUID: Person] = [:]
+    @ObservationIgnored private var personNameMapCache: [UUID: String] = [:]
     @ObservationIgnored private var linksByNodeIDCache: [UUID: [NodeLink]] = [:]
     @ObservationIgnored private var childrenByParentIDCache: [UUID: [Node]] = [:]
     @ObservationIgnored private var referenceCountByPersonIDCache: [UUID: Int] = [:]
+    @ObservationIgnored private var participationsByPersonIDCache: [UUID: [(project: Project, reference: PartyReference)]] = [:]
     @ObservationIgnored private var adjacencyCache: [UUID: [UUID]] = [:]
     @ObservationIgnored private var nodesByProjectIDCache: [UUID: [Node]] = [:]
+    @ObservationIgnored private var conflictLinkPairsCache: Set<OrderedNodePair> = []
+    @ObservationIgnored private var conflictLinkNodeIDsCache: Set<UUID> = []
+
+    private static let timedConflictReasons: [String] = (0...120).map { minutes in
+        minutes == 0
+            ? "同一时刻两场定时日程冲突"
+            : "同一天两场定时日程仅相隔 \(minutes) 分钟"
+    }
+    private static let statutoryBothReason = "跨项目同日两项硬死线撞期"
+    private static let statutoryMixedReason = "跨项目同日重要日程与死线重叠"
+    private static let upperHexBytes: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    @inline(__always)
+    private static func writeUUIDHex(_ uuid: UUID, to dst: UnsafeMutablePointer<UInt8>) {
+        let hex = upperHexBytes
+        let b = uuid.uuid
+        @inline(__always)
+        func put(_ byte: UInt8, at offset: Int) {
+            dst[offset] = hex[Int(byte >> 4)]
+            dst[offset + 1] = hex[Int(byte & 0x0F)]
+        }
+        put(b.0, at: 0); put(b.1, at: 2); put(b.2, at: 4); put(b.3, at: 6)
+        dst[8] = 0x2D
+        put(b.4, at: 9); put(b.5, at: 11)
+        dst[13] = 0x2D
+        put(b.6, at: 14); put(b.7, at: 16)
+        dst[18] = 0x2D
+        put(b.8, at: 19); put(b.9, at: 21)
+        dst[23] = 0x2D
+        put(b.10, at: 24); put(b.11, at: 26); put(b.12, at: 28)
+        put(b.13, at: 30); put(b.14, at: 32); put(b.15, at: 34)
+    }
+
+    // MARK: - 排期冲突派生缓存（按 dataRevision + showArchivedProjects + dayBucket 懒刷新）
+
+    @ObservationIgnored private var scheduleConflictCacheRevision: UInt64 = .max
+    @ObservationIgnored private var scheduleConflictCacheShowArchived = false
+    @ObservationIgnored private var scheduleConflictCacheDayBucket: Int64 = .min
+    @ObservationIgnored private var scheduleConflictCacheCalendar: Calendar?
+    @ObservationIgnored private var scheduleConflictCacheValue: [ScheduleConflict] = []
 
     // MARK: - 利害冲突派生缓存（按 dataRevision + includeArchived 懒刷新）
 
@@ -151,7 +207,7 @@ final class AppStore {
     @ObservationIgnored private var saveGeneration: UInt64 = 0
 
     init(
-        store: DataStore = JSONFileStore(),
+        store: JSONFileStore = JSONFileStore(),
         useSeedOnly: Bool = false,
         initialDataOverride: AppData? = nil
     ) {
@@ -280,15 +336,34 @@ final class AppStore {
     }
 
     private func validateSelections() {
+        ensureIndexCache()
         if let selectedNodeID, node(with: selectedNodeID) == nil { self.selectedNodeID = nil }
         if let selectedProjectID, project(with: selectedProjectID) == nil { self.selectedProjectID = nil }
         if let selectedPersonID, person(id: selectedPersonID) == nil { self.selectedPersonID = nil }
+        if let pendingDeleteNodeID, node(with: pendingDeleteNodeID) == nil { self.pendingDeleteNodeID = nil }
         if let focusedProjectID, project(with: focusedProjectID) == nil { self.focusedProjectID = nil }
         if let focusedCaseGroupID,
            !data.savedCaseGroups.contains(where: { $0.id == focusedCaseGroupID }) {
             self.focusedCaseGroupID = nil
         }
         if let editingProjectID, project(with: editingProjectID) == nil { self.editingProjectID = nil }
+        if !caseFilter.selectedProjectIDs.isEmpty {
+            caseFilter.selectedProjectIDs = caseFilter.selectedProjectIDs.filter {
+                guard let project = project(with: $0) else { return false }
+                return !project.isArchived
+            }
+        }
+        if !activeAlarms.isEmpty {
+            activeAlarms.removeAll { alarm in
+                guard let node = node(with: alarm.nodeID),
+                      !node.status.isTerminal,
+                      let project = project(with: node.projectID),
+                      !project.isArchived else {
+                    return true
+                }
+                return !node.reminders.contains { $0.id == alarm.ruleID && !$0.isDismissed }
+            }
+        }
         switch relationFocus {
         case .some(.node(let id)) where node(with: id) == nil:
             relationFocus = nil
@@ -321,7 +396,8 @@ final class AppStore {
             // 案件集只收在办案件：即使开启「显示归档」，组内已归档成员也不进入右侧作用域，
             // 与侧栏案件集行与计数保持一致。
             let activeByID = Dictionary(
-                uniqueKeysWithValues: data.projects.filter { !$0.isArchived }.map { ($0.id, $0) }
+                data.projects.filter { !$0.isArchived }.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
             )
             let groupProjects = group.projectIDs.compactMap { activeByID[$0] }
             guard caseFilter.isActive else { return groupProjects }
@@ -333,8 +409,22 @@ final class AppStore {
 
     /// 侧栏聚焦筛选后的节点列表（供时间轴、列表与聚焦态提醒总览使用）。
     var scopedNodes: [Node] {
+        if let fid = focusedProjectID, project(with: fid) != nil {
+            ensureIndexCache()
+            return nodesByProjectIDCache[fid] ?? []
+        }
         let ids = Set(scopedProjects.map(\.id))
         return data.nodes.filter { ids.contains($0.projectID) }
+    }
+
+    /// O(1) 视图作用域哈希（供甘特图 / 网络图 LayoutMemo 按 revision 键缓存）。
+    var layoutScopeHash: Int {
+        var hasher = Hasher()
+        hasher.combine(focusedProjectID)
+        hasher.combine(focusedCaseGroupID)
+        hasher.combine(showArchivedProjects)
+        hasher.combine(caseFilter)
+        return hasher.finalize()
     }
 
     /// 清空侧栏筛选，恢复全部在办案件。
@@ -346,11 +436,6 @@ final class AppStore {
     var activeCaseGroup: SavedCaseGroup? {
         guard let focusedCaseGroupID else { return nil }
         return data.savedCaseGroups.first { $0.id == focusedCaseGroupID }
-    }
-
-    /// 是否处于任一案件范围（单案、案件集或侧栏筛选）。
-    var hasCaseScope: Bool {
-        focusedProjectID != nil || activeCaseGroup != nil || caseFilter.isActive
     }
 
     /// 勾选或取消勾选一个案件。勾选立即退出单案聚焦，让右侧显示勾选集合。
@@ -468,16 +553,6 @@ final class AppStore {
         save()
     }
 
-    /// 右侧视图统一使用的范围摘要（单案聚焦时由各视图展示自己的聚焦提示）。
-    var activeScopeSummary: String? {
-        guard focusedProjectID == nil else { return nil }
-        if let group = activeCaseGroup {
-            return "案件集：\(group.name)"
-        }
-        guard caseFilter.isActive else { return nil }
-        return caseFilter.summaryText
-    }
-
     static let canonicalStageCategories: [String] = [
         "一审", "二审", "执行", "仲裁", "债权申报", "破产", "诉前调",
     ]
@@ -539,30 +614,21 @@ final class AppStore {
         func matches(_ value: String?) -> Bool {
             value?.localizedCaseInsensitiveContains(query) == true
         }
-        if matches(project.name)
-            || matches(project.caseNumber)
-            || matches(project.court)
-            || matches(project.ledgerArchiveNumber)
-            || matches(project.ledgerRegistrationUnit)
-            || matches(project.ledgerCauseOfAction)
-            || matches(project.ledgerCaseStage)
-            || matches(project.ledgerProjectContact)
-            || matches(project.ledgerLawyerContact) {
-            return true
-        }
+        let directFields: [String?] = [
+            project.name, project.caseNumber, project.court,
+            project.ledgerArchiveNumber, project.ledgerRegistrationUnit,
+            project.ledgerCauseOfAction, project.ledgerCaseStage,
+            project.ledgerProjectContact, project.ledgerLawyerContact,
+        ]
+        if directFields.contains(where: matches) { return true }
         for reference in project.parties {
             if matches(personByIDCache[reference.personId]?.name)
                 || matches(reference.role?.label)
-                || matches(reference.side?.label) {
-                return true
-            }
+                || matches(reference.side?.label) { return true }
         }
-        if project.parties.isEmpty {
-            if matches(project.clientName)
-                || matches(project.partyRole?.label)
-                || matches(project.partySide?.label) {
-                return true
-            }
+        if project.parties.isEmpty,
+           [project.clientName, project.partyRole?.label, project.partySide?.label].contains(where: matches) {
+            return true
         }
         return false
     }
@@ -601,15 +667,24 @@ final class AppStore {
         guard let fid = focusedProjectID, let focused = project(with: fid) else {
             return (scopedProjects, scopedNodes)
         }
-        let ownNodes = data.nodes.filter { $0.projectID == fid }
-        let ownIDs = Set(ownNodes.map(\.id))
+        ensureIndexCache()
+        let ownNodes = nodesByProjectIDCache[fid] ?? []
+        var ownIDs = Set<UUID>()
+        ownIDs.reserveCapacity(ownNodes.count)
+        for node in ownNodes { ownIDs.insert(node.id) }
+
         var partnerNodeIDs: Set<UUID> = []
-        for link in data.links {
-            if ownIDs.contains(link.sourceNodeID) && !ownIDs.contains(link.targetNodeID) {
-                partnerNodeIDs.insert(link.targetNodeID)
-            } else if ownIDs.contains(link.targetNodeID) && !ownIDs.contains(link.sourceNodeID) {
-                partnerNodeIDs.insert(link.sourceNodeID)
+        for node in ownNodes {
+            for link in linksByNodeIDCache[node.id] ?? [] {
+                if ownIDs.contains(link.sourceNodeID) && !ownIDs.contains(link.targetNodeID) {
+                    partnerNodeIDs.insert(link.targetNodeID)
+                } else if ownIDs.contains(link.targetNodeID) && !ownIDs.contains(link.sourceNodeID) {
+                    partnerNodeIDs.insert(link.sourceNodeID)
+                }
             }
+        }
+        guard !partnerNodeIDs.isEmpty else {
+            return ([focused], ownNodes)
         }
         let partnerNodes = data.nodes.filter { partnerNodeIDs.contains($0.id) }
         let allNodes = ownNodes + partnerNodes
@@ -660,36 +735,65 @@ final class AppStore {
         var projectByID: [UUID: Project] = [:]
         projectByID.reserveCapacity(data.projects.count)
         var referenceCountByPersonID: [UUID: Int] = [:]
+        var participationsByPersonID: [UUID: [(project: Project, reference: PartyReference)]] = [:]
+        participationsByPersonID.reserveCapacity(data.persons.count)
         for project in data.projects {
             projectByID[project.id] = project
-            for reference in project.parties {
-                referenceCountByPersonID[reference.personId, default: 0] += 1
+            if project.parties.count <= 1 {
+                if let reference = project.parties.first {
+                    referenceCountByPersonID[reference.personId, default: 0] += 1
+                    participationsByPersonID[reference.personId, default: []].append((project, reference))
+                }
+            } else {
+                var seenInProject: Set<UUID> = []
+                for reference in project.parties {
+                    referenceCountByPersonID[reference.personId, default: 0] += 1
+                    if seenInProject.insert(reference.personId).inserted {
+                        participationsByPersonID[reference.personId, default: []].append((project, reference))
+                    }
+                }
             }
         }
 
         var personByID: [UUID: Person] = [:]
         personByID.reserveCapacity(data.persons.count)
+        var personNameMap: [UUID: String] = [:]
+        personNameMap.reserveCapacity(data.persons.count)
         for person in data.persons {
-            personByID[person.id] = person
+            if personByID[person.id] == nil {
+                personByID[person.id] = person
+                personNameMap[person.id] = person.name
+            }
         }
 
         var linksByNodeID: [UUID: [NodeLink]] = [:]
         linksByNodeID.reserveCapacity(data.nodes.count)
+        var conflictLinkPairs: Set<OrderedNodePair> = []
+        var conflictLinkNodeIDs: Set<UUID> = []
         for link in data.links {
             linksByNodeID[link.sourceNodeID, default: []].append(link)
             linksByNodeID[link.targetNodeID, default: []].append(link)
             adjacency[link.sourceNodeID, default: []].append(link.targetNodeID)
             adjacency[link.targetNodeID, default: []].append(link.sourceNodeID)
+            if link.kind == .conflict {
+                conflictLinkPairs.insert(OrderedNodePair(link.sourceNodeID, link.targetNodeID))
+                conflictLinkNodeIDs.insert(link.sourceNodeID)
+                conflictLinkNodeIDs.insert(link.targetNodeID)
+            }
         }
 
         nodeByIDCache = nodeByID
         projectByIDCache = projectByID
         personByIDCache = personByID
+        personNameMapCache = personNameMap
         linksByNodeIDCache = linksByNodeID
         childrenByParentIDCache = childrenByParentID
         referenceCountByPersonIDCache = referenceCountByPersonID
+        participationsByPersonIDCache = participationsByPersonID
         adjacencyCache = adjacency
         nodesByProjectIDCache = nodesByProjectID
+        conflictLinkPairsCache = conflictLinkPairs
+        conflictLinkNodeIDsCache = conflictLinkNodeIDs
         indexCacheRevision = dataRevision
     }
 
@@ -716,53 +820,43 @@ final class AppStore {
         return linksByNodeIDCache[nodeID] ?? []
     }
 
-    /// 该节点所有先决依赖的上游源节点 id 列表。
-    func dependencySourceIDs(of nodeID: UUID) -> [UUID] {
-        links(to: nodeID)
-            .filter { $0.kind == .dependency }
-            .map(\.sourceNodeID)
-    }
-
-    /// 依赖于该节点的下游节点（反向先决依赖，Inspector「被依赖」区用）。
-    func dependents(of nodeID: UUID) -> [Node] {
-        let targetIDs = Set(
-            links(from: nodeID)
-                .filter { $0.kind == .dependency }
-                .map(\.targetNodeID)
-        )
-        ensureIndexCache()
-        return data.nodes.filter { targetIDs.contains($0.id) }
-    }
-
     /// 是否允许建立从 `sourceID` 到 `targetID`、类型为 `kind` 的关联：
     /// 禁止自连、禁止完全重复 `(source, target, kind)`；仅当 `kind.enforcesAcyclic` 时校验无环。
-    func canLink(from sourceID: UUID, to targetID: UUID, kind: LinkKind) -> Bool {
+    func canLink(
+        from sourceID: UUID,
+        to targetID: UUID,
+        kind: LinkKind,
+        ignoringLinkID: UUID? = nil
+    ) -> Bool {
         guard sourceID != targetID else { return false }
-        let duplicate = data.links.contains {
-            $0.sourceNodeID == sourceID && $0.targetNodeID == targetID && $0.kind == kind
+        ensureIndexCache()
+        let duplicate = (linksByNodeIDCache[sourceID] ?? []).contains {
+            $0.id != ignoringLinkID
+                && $0.sourceNodeID == sourceID
+                && $0.targetNodeID == targetID
+                && $0.kind == kind
         }
         guard !duplicate else { return false }
         guard kind.enforcesAcyclic else { return true }
 
-        return !wouldCreateDependencyCycle(from: sourceID, to: targetID, ignoringLinkID: nil)
-    }
-
-    /// 兼容辅助：`nodeID` 是否可先决依赖于 `sourceID`（即建立 `sourceID -> nodeID` 的 `.dependency` 连线）。
-    func canDepend(nodeID: UUID, on sourceID: UUID) -> Bool {
-        canLink(from: sourceID, to: nodeID, kind: .dependency)
+        return !wouldCreateDependencyCycle(from: sourceID, to: targetID, ignoringLinkID: ignoringLinkID)
     }
 
     private func wouldCreateDependencyCycle(from sourceID: UUID, to targetID: UUID, ignoringLinkID: UUID?) -> Bool {
-        // 若从 targetID 沿现有 .dependency 有向边能到达 sourceID，则新增 sourceID -> targetID 会成环。
+        // 若从 targetID 沿现有 .dependency 有向边与父子边（parent -> child）能到达 sourceID，则新增 sourceID -> targetID 会成环。
+        ensureIndexCache()
         var visited: Set<UUID> = []
         var stack = [targetID]
         while let current = stack.popLast() {
             if current == sourceID { return true }
             guard visited.insert(current).inserted else { continue }
-            let nextIDs = links(from: current)
-                .filter { $0.id != ignoringLinkID && $0.kind == .dependency }
-                .map(\.targetNodeID)
-            stack.append(contentsOf: nextIDs)
+            for link in linksByNodeIDCache[current] ?? []
+            where link.sourceNodeID == current && link.id != ignoringLinkID && link.kind == .dependency {
+                stack.append(link.targetNodeID)
+            }
+            for child in childrenByParentIDCache[current] ?? [] {
+                stack.append(child.id)
+            }
         }
         return false
     }
@@ -853,82 +947,300 @@ final class AppStore {
             + dueReminders(withinDays: 0, now: now).count
     }
 
-    /// 自动排期冲突检测：按截止日分桶后逐日两两比较，200+ 节点仍保持线性级开销。
+    /// 自动排期冲突检测：预索引冲突边 + 整数日桶 + 零 String 比较，按 `(dataRevision, showArchivedProjects, dayBucket)` 缓存。
     func scheduleConflicts(calendar: Calendar = .current) -> [ScheduleConflict] {
-        let activeNodes = visibleNodes.filter { !$0.status.isTerminal }
-        var buckets: [Date: [Node]] = [:]
-        for node in activeNodes {
-            buckets[calendar.startOfDay(for: node.end), default: []].append(node)
+        let dayBucket = CalendarDayIndex.dayOrdinal(for: Date(), calendar: calendar)
+        if scheduleConflictCacheRevision == dataRevision,
+           scheduleConflictCacheShowArchived == showArchivedProjects,
+           scheduleConflictCacheDayBucket == dayBucket,
+           scheduleConflictCacheCalendar == calendar {
+            return scheduleConflictCacheValue
         }
 
-        var conflicts: [ScheduleConflict] = []
-        for (dayStart, nodesInDay) in buckets {
-            let ordered = nodesInDay.sorted { lhs, rhs in
-                if lhs.end != rhs.end { return lhs.end < rhs.end }
-                return lhs.id.uuidString < rhs.id.uuidString
+        let computed = computeScheduleConflicts(calendar: calendar)
+        scheduleConflictCacheRevision = dataRevision
+        scheduleConflictCacheShowArchived = showArchivedProjects
+        scheduleConflictCacheDayBucket = dayBucket
+        scheduleConflictCacheCalendar = calendar
+        scheduleConflictCacheValue = computed
+        return computed
+    }
+
+    private func computeScheduleConflicts(calendar: Calendar) -> [ScheduleConflict] {
+        ensureIndexCache()
+
+        @inline(__always)
+        func uuidKey(_ id: UUID) -> (UInt64, UInt64) {
+            let b = id.uuid
+            let hi = (UInt64(b.0) << 56) | (UInt64(b.1) << 48) | (UInt64(b.2) << 40) | (UInt64(b.3) << 32)
+                | (UInt64(b.4) << 24) | (UInt64(b.5) << 16) | (UInt64(b.6) << 8) | UInt64(b.7)
+            let lo = (UInt64(b.8) << 56) | (UInt64(b.9) << 48) | (UInt64(b.10) << 40) | (UInt64(b.11) << 32)
+                | (UInt64(b.12) << 24) | (UInt64(b.13) << 16) | (UInt64(b.14) << 8) | UInt64(b.15)
+            return (hi, lo)
+        }
+
+        struct ConflictCandidate {
+            let id: UUID
+            let keyHi: UInt64
+            let keyLo: UInt64
+            let projectID: UUID
+            let endTime: TimeInterval
+            let includesTime: Bool
+            let isStatutory: Bool
+        }
+
+        var candidates: [ConflictCandidate] = []
+        candidates.reserveCapacity(data.nodes.count)
+        var minEnd = Date.distantFuture
+        var maxEnd = Date.distantPast
+        for node in data.nodes where !node.status.isTerminal {
+            guard let project = projectByIDCache[node.projectID],
+                  showArchivedProjects || !project.isArchived else { continue }
+            let key = uuidKey(node.id)
+            candidates.append(ConflictCandidate(
+                id: node.id,
+                keyHi: key.0,
+                keyLo: key.1,
+                projectID: node.projectID,
+                endTime: node.end.timeIntervalSinceReferenceDate,
+                includesTime: node.includesTime,
+                isStatutory: node.deadlineKind == .statutory
+            ))
+            if node.end < minEnd { minEnd = node.end }
+            if node.end > maxEnd { maxEnd = node.end }
+        }
+        guard candidates.count > 1 else { return [] }
+
+        let dayIndex = CalendarDayIndex(
+            calendar: calendar,
+            origin: calendar.startOfDay(for: minEnd),
+            spanMin: minEnd,
+            spanMax: maxEnd
+        )
+
+        // 单节点日只记单个下标，零数组分配；只有同日 ≥2 个节点时才建碰撞桶。
+        var firstByDay: [Int64: Int] = [:]
+        firstByDay.reserveCapacity(candidates.count)
+        var multiBuckets: [Int64: [Int]] = [:]
+        for idx in 0..<candidates.count {
+            let day = dayIndex.unixDay(for: Date(timeIntervalSinceReferenceDate: candidates[idx].endTime))
+            if let existing = firstByDay[day] {
+                if existing >= 0 {
+                    multiBuckets[day] = [existing, idx]
+                    firstByDay[day] = -1
+                } else {
+                    multiBuckets[day]!.append(idx)
+                }
+            } else {
+                firstByDay[day] = idx
             }
-            guard ordered.count > 1 else { continue }
+        }
+        guard !multiBuckets.isEmpty else { return [] }
 
-            for firstIndex in 0..<(ordered.count - 1) {
-                for secondIndex in (firstIndex + 1)..<ordered.count {
-                    let first = ordered[firstIndex]
-                    let second = ordered[secondIndex]
-                    let gap = abs(second.end.timeIntervalSince(first.end))
+        // 只对进入多节点碰撞桶的候选节点分配稠密 UUID 序秩，使 RawConflict 排序零间接寻址。
+        var collidingCandidates: [Int] = []
+        for (_, indices) in multiBuckets {
+            collidingCandidates.append(contentsOf: indices)
+        }
+        collidingCandidates.sort { lhsIdx, rhsIdx in
+            let lhs = candidates[lhsIdx]
+            let rhs = candidates[rhsIdx]
+            if lhs.keyHi != rhs.keyHi { return lhs.keyHi < rhs.keyHi }
+            return lhs.keyLo < rhs.keyLo
+        }
+        var uuidRankByCandidate = [UInt32](repeating: 0, count: candidates.count)
+        for (rank, candIdx) in collidingCandidates.enumerated() {
+            uuidRankByCandidate[candIdx] = UInt32(rank)
+        }
 
-                    let severity: ConflictSeverity
-                    let reason: String
-                    if first.includesTime && second.includesTime && gap <= 7_200 {
-                        severity = .critical
-                        let gapMinutes = Int(round(gap / 60))
-                        reason = gapMinutes == 0
-                            ? "同一时刻两场定时日程冲突"
-                            : "同一天两场定时日程仅相隔 \(gapMinutes) 分钟"
-                    } else if first.projectID != second.projectID,
-                              (first.deadlineKind == .statutory || first.includesTime),
-                              (second.deadlineKind == .statutory || second.includesTime) {
-                        severity = .warning
-                        reason = (first.deadlineKind == .statutory && second.deadlineKind == .statutory)
-                            ? "跨项目同日两项硬死线撞期"
-                            : "跨项目同日重要日程与死线重叠"
+        struct RawConflict {
+            let severityRaw: UInt8
+            let conflictDateTime: TimeInterval
+            let pairRankKey: UInt64
+            let minIdx: Int32
+            let maxIdx: Int32
+            let nodeAIdx: Int32
+            let nodeBIdx: Int32
+            let gapMinutes: Int16
+            let flags: UInt8 // bit 0: bothStatutory, bit 1: hasLink
+        }
+
+        let conflictLinkPairs = conflictLinkPairsCache
+        let conflictLinkNodeIDs = conflictLinkNodeIDsCache
+        let hasAnyConflictLinks = !conflictLinkPairs.isEmpty
+        var rawConflicts: [RawConflict] = []
+
+        for (_, indices) in multiBuckets {
+            let ordered = indices.sorted { lhsIdx, rhsIdx in
+                let lhs = candidates[lhsIdx]
+                let rhs = candidates[rhsIdx]
+                if lhs.endTime != rhs.endTime { return lhs.endTime < rhs.endTime }
+                return uuidRankByCandidate[lhsIdx] < uuidRankByCandidate[rhsIdx]
+            }
+            var cachedDayStartTime: TimeInterval?
+            let count = ordered.count
+            var nodeHasLink = [Bool](repeating: false, count: count)
+            if hasAnyConflictLinks {
+                for i in 0..<count where conflictLinkNodeIDs.contains(candidates[ordered[i]].id) {
+                    nodeHasLink[i] = true
+                }
+            }
+
+            let maxPairs = count * (count - 1) / 2
+            if rawConflicts.capacity < rawConflicts.count + maxPairs {
+                rawConflicts.reserveCapacity(rawConflicts.count + maxPairs)
+            }
+
+            for firstPos in 0..<(count - 1) {
+                let firstIdx = ordered[firstPos]
+                let first = candidates[firstIdx]
+                let firstRank = uuidRankByCandidate[firstIdx]
+                let firstEligibleWarning = first.isStatutory || first.includesTime
+                let firstHasLink = nodeHasLink[firstPos]
+
+                for secondPos in (firstPos + 1)..<count {
+                    let secondIdx = ordered[secondPos]
+                    let second = candidates[secondIdx]
+                    let severityRaw: UInt8
+                    let gapMinutes: Int16
+                    var flags: UInt8 = 0
+
+                    if first.includesTime && second.includesTime {
+                        let gap = abs(second.endTime - first.endTime)
+                        if gap <= 7_200 {
+                            severityRaw = 0
+                            gapMinutes = Int16(round(gap / 60))
+                        } else if first.projectID != second.projectID {
+                            severityRaw = 1
+                            gapMinutes = -1
+                            if first.isStatutory && second.isStatutory { flags |= 1 }
+                        } else {
+                            continue
+                        }
+                    } else if firstEligibleWarning,
+                              first.projectID != second.projectID,
+                              (second.isStatutory || second.includesTime) {
+                        severityRaw = 1
+                        gapMinutes = -1
+                        if first.isStatutory && second.isStatutory { flags |= 1 }
                     } else {
                         continue
                     }
 
-                    let firstID = min(first.id.uuidString, second.id.uuidString)
-                    let secondID = max(first.id.uuidString, second.id.uuidString)
-                    let hasExistingConflictLink = data.links.contains { link in
-                        guard link.kind == .conflict else { return false }
-                        return (link.sourceNodeID == first.id && link.targetNodeID == second.id)
-                            || (link.sourceNodeID == second.id && link.targetNodeID == first.id)
+                    let secondRank = uuidRankByCandidate[secondIdx]
+                    let firstSmaller = firstRank < secondRank
+                    let minIdx = Int32(firstSmaller ? firstIdx : secondIdx)
+                    let maxIdx = Int32(firstSmaller ? secondIdx : firstIdx)
+                    let minRank = firstSmaller ? firstRank : secondRank
+                    let maxRank = firstSmaller ? secondRank : firstRank
+                    let pairRankKey = (UInt64(minRank) << 32) | UInt64(maxRank)
+
+                    let conflictDateTime: TimeInterval
+                    if first.includesTime {
+                        conflictDateTime = first.endTime
+                    } else {
+                        if cachedDayStartTime == nil {
+                            cachedDayStartTime = calendar
+                                .startOfDay(for: Date(timeIntervalSinceReferenceDate: first.endTime))
+                                .timeIntervalSinceReferenceDate
+                        }
+                        conflictDateTime = cachedDayStartTime!
                     }
-                    conflicts.append(
-                        ScheduleConflict(
-                            id: "\(firstID)-\(secondID)",
-                            nodeAID: first.id,
-                            nodeBID: second.id,
-                            severity: severity,
-                            conflictDate: first.includesTime ? first.end : dayStart,
-                            reason: reason,
-                            hasExistingConflictLink: hasExistingConflictLink
-                        )
-                    )
+                    if firstHasLink && nodeHasLink[secondPos] {
+                        let pair = OrderedNodePair(first.id, second.id)
+                        if conflictLinkPairs.contains(pair) {
+                            flags |= 2
+                        }
+                    }
+                    rawConflicts.append(RawConflict(
+                        severityRaw: severityRaw,
+                        conflictDateTime: conflictDateTime,
+                        pairRankKey: pairRankKey,
+                        minIdx: minIdx,
+                        maxIdx: maxIdx,
+                        nodeAIdx: Int32(firstIdx),
+                        nodeBIdx: Int32(secondIdx),
+                        gapMinutes: gapMinutes,
+                        flags: flags
+                    ))
                 }
             }
         }
 
-        return conflicts.sorted { lhs, rhs in
-            if lhs.severity != rhs.severity { return lhs.severity < rhs.severity }
-            if lhs.conflictDate != rhs.conflictDate { return lhs.conflictDate < rhs.conflictDate }
-            return lhs.id < rhs.id
+        guard !rawConflicts.isEmpty else { return [] }
+        rawConflicts.sort { lhs, rhs in
+            if lhs.severityRaw != rhs.severityRaw { return lhs.severityRaw < rhs.severityRaw }
+            if lhs.conflictDateTime != rhs.conflictDateTime { return lhs.conflictDateTime < rhs.conflictDateTime }
+            return lhs.pairRankKey < rhs.pairRankKey
         }
+
+        // 只为真正参与冲突的节点一次性预格式化 36 字节 ASCII UUID
+        var hexSlotByCandidate = [Int32](repeating: -1, count: candidates.count)
+        var uniqueColliding: [Int] = []
+        uniqueColliding.reserveCapacity(collidingCandidates.count)
+        for item in rawConflicts {
+            let a = Int(item.minIdx)
+            if hexSlotByCandidate[a] < 0 {
+                hexSlotByCandidate[a] = Int32(uniqueColliding.count)
+                uniqueColliding.append(a)
+            }
+            let b = Int(item.maxIdx)
+            if hexSlotByCandidate[b] < 0 {
+                hexSlotByCandidate[b] = Int32(uniqueColliding.count)
+                uniqueColliding.append(b)
+            }
+        }
+        var hexTable = [UInt8](repeating: 0, count: uniqueColliding.count * 36)
+        hexTable.withUnsafeMutableBufferPointer { buf in
+            let base = buf.baseAddress!
+            for (slot, candIdx) in uniqueColliding.enumerated() {
+                Self.writeUUIDHex(candidates[candIdx].id, to: base + slot * 36)
+            }
+        }
+
+        var result: [ScheduleConflict] = []
+        result.reserveCapacity(rawConflicts.count)
+        let timedReasons = Self.timedConflictReasons
+        hexTable.withUnsafeBufferPointer { hexBuf in
+            let hexBase = hexBuf.baseAddress!
+            for item in rawConflicts {
+                let slotA = Int(hexSlotByCandidate[Int(item.minIdx)]) * 36
+                let slotB = Int(hexSlotByCandidate[Int(item.maxIdx)]) * 36
+                let idString = String(unsafeUninitializedCapacity: 73) { dst in
+                    let p = dst.baseAddress!
+                    p.initialize(from: hexBase + slotA, count: 36)
+                    p[36] = 0x2D
+                    (p + 37).initialize(from: hexBase + slotB, count: 36)
+                    return 73
+                }
+                let severity: ConflictSeverity = item.severityRaw == 0 ? .critical : .warning
+                let reason: String
+                if item.severityRaw == 0 {
+                    let mins = Int(item.gapMinutes)
+                    reason = (0...120).contains(mins)
+                        ? timedReasons[mins]
+                        : "同一天两场定时日程仅相隔 \(mins) 分钟"
+                } else {
+                    reason = (item.flags & 1) != 0 ? Self.statutoryBothReason : Self.statutoryMixedReason
+                }
+                result.append(ScheduleConflict(
+                    id: idString,
+                    nodeAID: candidates[Int(item.nodeAIdx)].id,
+                    nodeBID: candidates[Int(item.nodeBIdx)].id,
+                    severity: severity,
+                    conflictDate: Date(timeIntervalSinceReferenceDate: item.conflictDateTime),
+                    reason: reason,
+                    hasExistingConflictLink: (item.flags & 2) != 0
+                ))
+            }
+        }
+        return result
     }
 
     // MARK: - 持久化与演示数据重置
 
     func save() {
         flushPendingSave()
-        // 任何 save 路径都代表数据可能已改变；先自增再走种子/只读早退，保证内存态缓存也失效。
-        dataRevision &+= 1
         syncRemindersAndBadge()
         guard !useSeedOnly else { return }
         guard !isWriteProtectedForSafety else { return }
@@ -943,10 +1255,8 @@ final class AppStore {
     }
 
     /// 高频输入（Inspector 标题/备注、人员备注）用的防抖后台落盘：
-    /// 内存状态立即生效，磁盘写入在 0.25s 后于串行 I/O 队列执行。
+    /// 内存状态立即生效，磁盘写入与提醒/角标同步在 0.25s 防抖到期后执行，避免每次按键阻塞主线程。
     func saveDebounced(delay: TimeInterval = 0.25) {
-        dataRevision &+= 1
-        syncRemindersAndBadge()
         guard !useSeedOnly, !isWriteProtectedForSafety else { return }
 
         hasPendingDebouncedSave = true
@@ -1019,7 +1329,7 @@ final class AppStore {
 
     /// 把同步服务回写的事件标识落进节点并直接落盘（不走 save()，避免递归同步）。
     private func applyCalendarIdentifiers(_ changes: [UUID: String?]) {
-        guard !changes.isEmpty else { return }
+        guard !changes.isEmpty, !useSeedOnly, !isWriteProtectedForSafety else { return }
         isApplyingCalendarIdentifiers = true
         defer { isApplyingCalendarIdentifiers = false }
         var touched = false
@@ -1031,7 +1341,7 @@ final class AppStore {
             }
         }
         guard touched else { return }
-        dataRevision &+= 1
+        guard !useSeedOnly, !isWriteProtectedForSafety else { return }
         try? saveQueue.sync { try store.save(data) }
     }
 
@@ -1060,6 +1370,15 @@ final class AppStore {
         calendarSyncedCount = calendarSync.syncedEventCount
     }
 
+    /// 是否因加载了更高版本 schema 文件而处于只读保护（此时禁止工作区重置/导入覆盖原文件）。
+    private var isNewerSchemaProtected: Bool {
+        isWriteProtectedForSafety && data.schemaVersion > AppData.currentSchemaVersion
+    }
+
+    func reportError(_ message: String) {
+        lastError = message
+    }
+
     func unlockSafetyWriteProtection() {
         isWriteProtectedForSafety = false
         safetyBannerMessage = nil
@@ -1072,35 +1391,19 @@ final class AppStore {
         NSWorkspace.shared.open(url)
     }
 
-    func loadLegalSeed() {
-        flushPendingSave()
-        recordUndoSnapshot()
-        unlockSafetyWriteProtection()
-        data = AppData.seed()
-        selectedNodeID = nil
-        selectedProjectID = nil
-        focusedProjectID = nil
-        focusedCaseGroupID = nil
-        resetCaseFilter()
-        relationFocus = nil
-        editingProjectID = nil
-        pendingDeleteNodeID = nil
-        didFallbackToSeed = false
-        save()
-    }
-
-    func loadSeed() {
-        loadLegalSeed()
-    }
-
     /// 清空当前工作区回到全新空白欢迎页（保留所选行业模板，且支持 ⌘Z 撤销）。
     func resetToEmptyWorkspace() {
+        if isNewerSchemaProtected {
+            lastError = "当前数据为更新版本 (v\(data.schemaVersion)) 只读保护状态，请先更新 Netlas 后再操作。"
+            return
+        }
         flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
         data = AppData.empty(template: data.workspaceTemplate)
         selectedNodeID = nil
         selectedProjectID = nil
+        selectedPersonID = nil
         focusedProjectID = nil
         focusedCaseGroupID = nil
         resetCaseFilter()
@@ -1108,6 +1411,7 @@ final class AppStore {
         editingProjectID = nil
         pendingDeleteNodeID = nil
         didFallbackToSeed = false
+        validateSelections()
         save()
     }
 
@@ -1118,60 +1422,6 @@ final class AppStore {
         recordUndoSnapshot()
         data.workspaceTemplate = template
         save()
-    }
-
-    func applyWorkspaceTemplate(_ template: WorkspaceTemplate) {
-        setWorkspaceTemplate(template)
-    }
-
-    @discardableResult
-    func createProjectWithBlueprint(
-        name: String,
-        color: ProjectColor,
-        customColorHex: String? = nil,
-        caseNumber: String? = nil,
-        clientName: String? = nil,
-        partyRole: PartyRole? = nil,
-        partySide: PartySide? = nil,
-        parties: [PartyReference] = [],
-        court: String? = nil,
-        blueprintID: String? = nil
-    ) -> Project {
-        var partyInputs = parties.map {
-            ProjectEditorPartyInput(
-                existingPersonID: $0.personId,
-                newPersonName: nil,
-                role: $0.role,
-                side: $0.side
-            )
-        }
-        // 兼容旧调用：只给了当事人姓名时，现场建 Person 并生成引用（不与库内同名者合并）。
-        if partyInputs.isEmpty, let clientName, !clientName.isEmpty {
-            partyInputs = [
-                ProjectEditorPartyInput(
-                    existingPersonID: nil,
-                    newPersonName: clientName,
-                    role: partyRole,
-                    side: partySide
-                )
-            ]
-        }
-        let input = ProjectEditorInput(
-            name: name,
-            color: color,
-            customColorHex: customColorHex,
-            caseNumber: caseNumber,
-            court: court,
-            parties: partyInputs,
-            blueprintID: blueprintID,
-            folderPath: nil,
-            folderBookmarkData: nil,
-            isArchived: false
-        )
-        guard let project = saveProjectFromEditor(existingProjectID: nil, input: input) else {
-            preconditionFailure("createProjectWithBlueprint requires a non-empty name")
-        }
-        return project
     }
 
     /// 项目编辑器唯一保存入口：创建/编辑、内联人员、流程模板、卷宗绑定与最近用色
@@ -1193,19 +1443,19 @@ final class AppStore {
 
         recordUndoSnapshot()
         let references = resolveEditorParties(input.parties)
-        let customHex = input.color == .custom ? normalizedEditorHex(input.customColorHex) : nil
+        let customHex = input.color == .custom ? input.customColorHex.trimmedNonEmpty : nil
 
         if let index = targetIndex {
             var project = data.projects[index]
             project.name = trimmedName
             project.color = input.color
             project.customColorHex = customHex
-            project.caseNumber = normalizedEditorOptional(input.caseNumber)
+            project.caseNumber = input.caseNumber.trimmedNonEmpty
             project.parties = references
             project.clientName = nil
             project.partyRole = nil
             project.partySide = nil
-            project.court = normalizedEditorOptional(input.court)
+            project.court = input.court.trimmedNonEmpty
             project.isArchived = input.isArchived
             project.folderPath = input.folderPath
             project.folderBookmarkData = input.folderBookmarkData
@@ -1213,6 +1463,11 @@ final class AppStore {
                 project.applyLedgerFieldValues(ledgerFields)
             }
             data.projects[index] = project
+            if project.isArchived {
+                caseFilter.selectedProjectIDs.remove(project.id)
+                let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == project.id }.map(\.id))
+                activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
+            }
             recordEditorCustomColor(customHex)
             save()
             return project
@@ -1222,9 +1477,9 @@ final class AppStore {
             name: trimmedName,
             color: input.color,
             customColorHex: customHex,
-            caseNumber: normalizedEditorOptional(input.caseNumber),
+            caseNumber: input.caseNumber.trimmedNonEmpty,
             parties: references,
-            court: normalizedEditorOptional(input.court),
+            court: input.court.trimmedNonEmpty,
             isArchived: input.isArchived,
             folderPath: input.folderPath,
             folderBookmarkData: input.folderBookmarkData
@@ -1275,19 +1530,11 @@ final class AppStore {
         }
     }
 
-    private func normalizedEditorOptional(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private func normalizedEditorHex(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     func loadDemoDataForCurrentTemplate() {
+        if isNewerSchemaProtected {
+            lastError = "当前数据为更新版本 (v\(data.schemaVersion)) 只读保护状态，请先更新 Netlas 后再操作。"
+            return
+        }
         flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
@@ -1321,6 +1568,7 @@ final class AppStore {
         }
         selectedNodeID = nil
         selectedProjectID = nil
+        selectedPersonID = nil
         focusedProjectID = nil
         focusedCaseGroupID = nil
         resetCaseFilter()
@@ -1328,16 +1576,26 @@ final class AppStore {
         editingProjectID = nil
         pendingDeleteNodeID = nil
         didFallbackToSeed = false
+        validateSelections()
         save()
     }
 
     func importBackup(_ imported: AppData) {
+        if isNewerSchemaProtected {
+            lastError = "当前数据为更新版本 (v\(data.schemaVersion)) 只读保护状态，请先更新 Netlas 后再导入备份。"
+            return
+        }
+        if imported.schemaVersion > AppData.currentSchemaVersion {
+            lastError = "备份文件由更新版本的 Netlas (v\(imported.schemaVersion)) 创建，请先更新应用后再恢复。"
+            return
+        }
         flushPendingSave()
         recordUndoSnapshot()
         unlockSafetyWriteProtection()
-        data = imported
+        data = imported.sanitized()
         selectedNodeID = nil
         selectedProjectID = nil
+        selectedPersonID = nil
         focusedProjectID = nil
         focusedCaseGroupID = nil
         resetCaseFilter()
@@ -1345,6 +1603,7 @@ final class AppStore {
         editingProjectID = nil
         pendingDeleteNodeID = nil
         didFallbackToSeed = false
+        validateSelections()
         save()
     }
 
@@ -1364,15 +1623,8 @@ final class AppStore {
         return ExportService.exportCaseLedgerXLSX(xlsx)
     }
 
-    nonisolated static let builtInDemoProjectNames = AppData.builtInDemoProjectNames
-
     var hasBuiltInDemoProjects: Bool {
-        data.projects.contains { Self.builtInDemoProjectNames.contains($0.name) }
-    }
-
-    /// 纯函数：移除内置示范案件及其专属节点、连线、提醒、人员与人员关系。
-    nonisolated static func dataByRemovingBuiltInDemoProjects(_ data: AppData) -> AppData {
-        AppData.dataByRemovingBuiltInDemoProjects(data)
+        data.projects.contains { AppData.builtInDemoProjectNames.contains($0.name) }
     }
 
     @discardableResult
@@ -1390,7 +1642,7 @@ final class AppStore {
         var next = data
         var didMutate = false
         if plan.options.replaceDemoData {
-            let cleaned = Self.dataByRemovingBuiltInDemoProjects(next)
+            let cleaned = AppData.dataByRemovingBuiltInDemoProjects(next)
             if cleaned.projects.count != next.projects.count
                 || cleaned.nodes.count != next.nodes.count
                 || cleaned.persons.count != next.persons.count {
@@ -1515,8 +1767,8 @@ final class AppStore {
             didMutate = true
         }
 
-        func ledgerValues(for row: CaseLedgerParsedRow) -> [String: String] {
-            [
+        func ledgerValues(for row: CaseLedgerParsedRow, preserveMissingExtraNote: Bool) -> [String: String] {
+            var values: [String: String] = [
                 Project.ledgerKeyRegistrationUnit: row.registrationUnit ?? "",
                 Project.ledgerKeyProjectContact: row.projectContact ?? "",
                 Project.ledgerKeyRegistrationDate: row.registrationDate ?? "",
@@ -1527,8 +1779,13 @@ final class AppStore {
                 Project.ledgerKeyCaseSummary: row.caseSummary ?? "",
                 Project.ledgerKeyLawyerContact: row.lawyerContact ?? "",
                 Project.ledgerKeySheetName: row.sheetName,
-                Project.ledgerKeyExtraNote: row.extraNote ?? "",
             ]
+            if let extraNote = row.extraNote {
+                values[Project.ledgerKeyExtraNote] = extraNote
+            } else if !preserveMissingExtraNote {
+                values[Project.ledgerKeyExtraNote] = ""
+            }
+            return values
         }
 
         func localMatch(_ row: CaseLedgerParsedRow) -> UUID? {
@@ -1549,7 +1806,6 @@ final class AppStore {
                 ? (row.matchedExistingProjectID ?? localMatch(row))
                 : nil
             let projectReferences = references(for: row)
-            let values = ledgerValues(for: row)
 
             if let matchedID,
                let index = next.projects.firstIndex(where: { $0.id == matchedID }) {
@@ -1569,7 +1825,7 @@ final class AppStore {
                 if currentName.isEmpty || (existingNameCounts[currentName] ?? 0) > 1 {
                     project.name = row.caseName
                 }
-                project.applyLedgerFieldValues(values)
+                project.applyLedgerFieldValues(ledgerValues(for: row, preserveMissingExtraNote: true))
                 if project != original {
                     didMutate = true
                 }
@@ -1589,7 +1845,7 @@ final class AppStore {
                     court: row.court,
                     isArchived: row.isArchived
                 )
-                project.applyLedgerFieldValues(values)
+                project.applyLedgerFieldValues(ledgerValues(for: row, preserveMissingExtraNote: false))
                 next.projects.append(project)
                 createdProjects += 1
                 didMutate = true
@@ -1620,6 +1876,7 @@ final class AppStore {
             selectedNodeID = nil
             selectedProjectID = nil
         }
+        validateSelections()
         save()
         return result
     }
@@ -1634,8 +1891,17 @@ final class AppStore {
 
     private func ledgerNodeKey(_ node: Node, calendar: Calendar) -> String {
         let title = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if node.includesTime {
+            let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: node.start)
+            let stamp = String(
+                format: "%04d-%02d-%02d-%02d-%02d",
+                comps.year ?? 0, comps.month ?? 0, comps.day ?? 0,
+                comps.hour ?? 0, comps.minute ?? 0
+            )
+            return "\(title)|\(stamp)|true"
+        }
         let day = calendar.startOfDay(for: node.start)
-        return "\(title)|\(Int(day.timeIntervalSince1970))|\(node.includesTime)"
+        return "\(title)|\(Int(day.timeIntervalSince1970))|false"
     }
 
     private func ledgerFirstLine(_ raw: String?) -> String? {
@@ -1713,7 +1979,40 @@ final class AppStore {
         recordUndoSnapshot(coalescingKey: "node-\(node.id.uuidString)")
         let oldNode = data.nodes[index]
         var fixed = node
+
+        let fallbackEpoch = Date(timeIntervalSinceReferenceDate: 0)
+        if !fixed.start.timeIntervalSinceReferenceDate.isFinite {
+            if oldNode.start.timeIntervalSinceReferenceDate.isFinite {
+                fixed.start = oldNode.start
+            } else if fixed.end.timeIntervalSinceReferenceDate.isFinite {
+                fixed.start = fixed.end
+            } else {
+                fixed.start = fallbackEpoch
+            }
+        }
+        if !fixed.end.timeIntervalSinceReferenceDate.isFinite {
+            fixed.end = oldNode.end.timeIntervalSinceReferenceDate.isFinite ? oldNode.end : fixed.start
+        }
         if fixed.end < fixed.start { fixed.end = fixed.start }
+        if fixed.kind == .milestone { fixed.end = fixed.start }
+        if let progress = fixed.progress, !progress.isFinite { fixed.progress = nil }
+
+        if let candidateParentID = fixed.parentID {
+            let validParent: Bool
+            if candidateParentID == fixed.id {
+                validParent = false
+            } else if let parentNode = self.node(with: candidateParentID),
+                      parentNode.projectID == fixed.projectID,
+                      !wouldCreateDependencyCycle(from: candidateParentID, to: fixed.id, ignoringLinkID: nil) {
+                validParent = true
+            } else {
+                validParent = false
+            }
+            if !validParent {
+                fixed.parentID = nil
+            }
+        }
+
         if reminderScheduler.autoStatutorySafetyNet,
            oldNode.deadlineKind != .statutory,
            fixed.deadlineKind == .statutory,
@@ -1721,6 +2020,18 @@ final class AppStore {
             fixed.reminders = ReminderRule.statutorySafetyLadder()
         }
         data.nodes[index] = fixed
+
+        if fixed.projectID != oldNode.projectID {
+            for childIndex in data.nodes.indices
+            where data.nodes[childIndex].parentID == fixed.id
+                && data.nodes[childIndex].projectID != fixed.projectID {
+                data.nodes[childIndex].parentID = nil
+            }
+        }
+
+        if fixed.status.isTerminal {
+            activeAlarms.removeAll { $0.nodeID == fixed.id }
+        }
 
         // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
         if oldNode.status != .done && fixed.status == .done {
@@ -1742,6 +2053,8 @@ final class AppStore {
 
     /// 甘特拖拽改期的原子入口：里程碑归并为单日，无变化不落撤销帧。
     func rescheduleNode(_ id: UUID, start: Date, end: Date) {
+        guard start.timeIntervalSinceReferenceDate.isFinite,
+              end.timeIntervalSinceReferenceDate.isFinite else { return }
         guard let index = data.nodes.firstIndex(where: { $0.id == id }) else { return }
         let existing = data.nodes[index]
         let normalizedEnd = existing.isMilestone ? start : max(start, end)
@@ -1804,12 +2117,19 @@ final class AppStore {
         data.links.removeAll {
             targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
         }
+        let remainingLinkIDs = Set(data.links.map(\.id))
         data.triggeredAlerts.removeAll {
-            targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
+            targetIDs.contains($0.sourceNodeID)
+                || targetIDs.contains($0.targetNodeID)
+                || !remainingLinkIDs.contains($0.linkID)
         }
         if let selectedNodeID, targetIDs.contains(selectedNodeID) {
             self.selectedNodeID = nil
         }
+        if let pendingDeleteNodeID, targetIDs.contains(pendingDeleteNodeID) {
+            self.pendingDeleteNodeID = nil
+        }
+        activeAlarms.removeAll { targetIDs.contains($0.nodeID) }
         if case .node(let focusedNodeID) = relationFocus, targetIDs.contains(focusedNodeID) {
             relationFocus = nil
         }
@@ -1845,16 +2165,25 @@ final class AppStore {
         }
     }
 
-    /// 新建节点。若当前有选中节点，默认将其设为新节点的先决依赖（写入 data.links）。
+    /// 新建节点。若当前无任何项目或显式传入的 projectID 不存在，返回 nil 且不写入孤儿节点。
+    /// 若当前有选中节点，默认将其设为新节点的先决依赖（写入 data.links）。
     @discardableResult
-    func addNode(title: String = "新节点", projectID: UUID? = nil) -> Node {
+    func addNode(title: String = "新节点", projectID: UUID? = nil) -> Node? {
+        let resolvedProjectID: UUID?
+        if let projectID {
+            resolvedProjectID = project(with: projectID) != nil ? projectID : nil
+        } else {
+            let candidates: [UUID?] = [
+                focusedProjectID,
+                selectedProjectID,
+                activeProjects.first?.id,
+                data.projects.first?.id,
+            ]
+            resolvedProjectID = candidates.compactMap { $0 }.first { project(with: $0) != nil }
+        }
+        guard let pid = resolvedProjectID else { return nil }
+
         recordUndoSnapshot()
-        let pid = projectID
-            ?? focusedProjectID
-            ?? selectedProjectID
-            ?? activeProjects.first?.id
-            ?? data.projects.first?.id
-            ?? AppData.huashengProjectID
         let today = Calendar.current.startOfDay(for: Date())
         let node = Node(
             title: title,
@@ -1888,8 +2217,15 @@ final class AppStore {
             data.nodes[i].parentID = nil
         }
         data.links.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
-        data.triggeredAlerts.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+        let remainingLinkIDs = Set(data.links.map(\.id))
+        data.triggeredAlerts.removeAll {
+            $0.sourceNodeID == nodeID
+                || $0.targetNodeID == nodeID
+                || !remainingLinkIDs.contains($0.linkID)
+        }
         if selectedNodeID == nodeID { selectedNodeID = nil }
+        if pendingDeleteNodeID == nodeID { pendingDeleteNodeID = nil }
+        activeAlarms.removeAll { $0.nodeID == nodeID }
         if case .node(let focusedNodeID) = relationFocus, focusedNodeID == nodeID {
             relationFocus = nil
         }
@@ -1977,7 +2313,7 @@ final class AppStore {
         data.nodes[nodeIndex].documentLinks.append(
             DocumentLink(
                 name: trimmedName,
-                note: normalizedEditorOptional(note),
+                note: note.trimmedNonEmpty,
                 urlString: trimmedURL
             )
         )
@@ -1996,7 +2332,7 @@ final class AppStore {
         recordUndoSnapshot(coalescingKey: "doclink-\(link.id.uuidString)")
         var updated = link
         updated.name = trimmedName
-        updated.note = normalizedEditorOptional(updated.note)
+        updated.note = updated.note.trimmedNonEmpty
         updated.urlString = trimmedURL
         data.nodes[nodeIndex].documentLinks[linkIndex] = updated
         save()
@@ -2029,70 +2365,12 @@ final class AppStore {
         save()
     }
 
-    /// 解析文档；若 Bookmark 过期则自动持久化刷新后的书签与最新路径。
-    @discardableResult
-    func refreshStaleBookmarkIfNeeded(nodeID: UUID, attachmentID: UUID) -> URL? {
-        guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
-              let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachmentID })
-        else { return nil }
-
-        let attachment = data.nodes[nodeIndex].attachments[attachmentIndex]
-        switch DocumentStoreService.resolve(attachment) {
-        case .available(let url):
-            return url
-        case .stale(let url, let refreshedBookmark):
-            recordUndoSnapshot()
-            data.nodes[nodeIndex].attachments[attachmentIndex].lastKnownPath = url.path
-            if let refreshedBookmark {
-                data.nodes[nodeIndex].attachments[attachmentIndex].bookmarkData = refreshedBookmark
-            }
-            save()
-            return url
-        case .missing:
-            return nil
-        }
-    }
-
-    // MARK: - 案件/项目变更
-
-    @discardableResult
-    func addProject(
-        name: String,
-        color: ProjectColor,
-        customColorHex: String? = nil,
-        caseNumber: String? = nil,
-        clientName: String? = nil,
-        court: String? = nil
-    ) -> Project {
-        recordUndoSnapshot()
-        let project = Project(
-            id: UUID(),
-            name: name,
-            color: color,
-            customColorHex: customColorHex,
-            caseNumber: caseNumber,
-            clientName: clientName,
-            court: court,
-            isArchived: false
-        )
-        data.projects.append(project)
-        selectedProjectID = project.id
-        save()
-        return project
-    }
-
-    func updateProject(_ project: Project) {
-        guard let index = data.projects.firstIndex(where: { $0.id == project.id }) else { return }
-        recordUndoSnapshot(coalescingKey: "project-\(project.id.uuidString)")
-        data.projects[index] = project
-        save()
-    }
-
     // MARK: - 人员库（Person / 当事人引用 / 人员关系）
 
     /// 人员 id → 姓名，供各视图把当事人引用解析为文本。
     var personNameMap: [UUID: String] {
-        Dictionary(uniqueKeysWithValues: data.persons.map { ($0.id, $0.name) })
+        ensureIndexCache()
+        return personNameMapCache
     }
 
     func person(id: UUID) -> Person? {
@@ -2102,19 +2380,13 @@ final class AppStore {
 
     /// 某人参与的全部案件（项目 + 该案的引用），按项目顺序。
     func participations(forPerson id: UUID) -> [(project: Project, reference: PartyReference)] {
-        data.projects.compactMap { project in
-            guard let reference = project.parties.first(where: { $0.personId == id }) else { return nil }
-            return (project, reference)
-        }
+        ensureIndexCache()
+        return participationsByPersonIDCache[id] ?? []
     }
 
     func referenceCount(forPerson id: UUID) -> Int {
         ensureIndexCache()
         return referenceCountByPersonIDCache[id] ?? 0
-    }
-
-    func caseCount(forPerson id: UUID) -> Int {
-        referenceCount(forPerson: id)
     }
 
     // MARK: - 利害冲突（纯派生 + O(1) 缓存读取）
@@ -2165,7 +2437,16 @@ final class AppStore {
 
     /// 视图统一入口：项目的当事人展示文本（人员库解析）。
     func partyDisplayText(for project: Project) -> String? {
-        project.partyDisplayText(personNames: personNameMap)
+        ensureIndexCache()
+        if let primary = project.primaryParty,
+           let name = personByIDCache[primary.personId]?.name,
+           !name.isEmpty {
+            if let role = primary.role {
+                return "\(role.label) \(name)"
+            }
+            return name
+        }
+        return project.clientDisplayText
     }
 
     @discardableResult
@@ -2200,14 +2481,6 @@ final class AppStore {
         save()
     }
 
-    /// 整体替换某项目的当事人引用列表（编辑器保存路径）。
-    func setParties(projectId: UUID, parties: [PartyReference]) {
-        guard let index = data.projects.firstIndex(where: { $0.id == projectId }) else { return }
-        recordUndoSnapshot(coalescingKey: "parties-\(projectId.uuidString)")
-        data.projects[index].parties = parties
-        save()
-    }
-
     /// 涉及某人的全部关系（出入两个方向）。
     func relations(forPerson id: UUID) -> [PersonRelation] {
         data.personRelations.filter { $0.fromId == id || $0.toId == id }
@@ -2232,34 +2505,14 @@ final class AppStore {
         save()
     }
 
-    /// 记录最近使用的自定义标识颜色（取色区「最近用过」的数据源）；无变化时不落盘。
-    func recordRecentCustomColor(_ hex: String) {
-        let updated = RecentCustomColors.recording(hex, into: data.recentCustomColors)
-        guard updated != data.recentCustomColors else { return }
-        data.recentCustomColors = updated
-        save()
-    }
-
-    func setProjectFolder(projectID: UUID, folderURL: URL?) {
-        guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
-        recordUndoSnapshot()
-        if let folderURL {
-            let bookmark = DocumentStoreService.makeFolderBookmark(for: folderURL)
-            data.projects[index].folderPath = bookmark.path
-            data.projects[index].folderBookmarkData = bookmark.bookmarkData
-        } else {
-            data.projects[index].folderPath = nil
-            data.projects[index].folderBookmarkData = nil
-        }
-        save()
-    }
-
     func toggleArchiveProject(_ projectID: UUID) {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
         recordUndoSnapshot()
         data.projects[index].isArchived.toggle()
         if data.projects[index].isArchived {
             caseFilter.selectedProjectIDs.remove(projectID)
+            let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
+            activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
         }
         save()
     }
@@ -2282,6 +2535,9 @@ final class AppStore {
                 || removedNodeIDs.contains($0.targetNodeID)
                 || !remainingLinkIDs.contains($0.linkID)
         }
+        for i in data.savedCaseGroups.indices {
+            data.savedCaseGroups[i].projectIDs.removeAll { $0 == projectID }
+        }
         data.projects.removeAll { $0.id == projectID }
         caseFilter.selectedProjectIDs.remove(projectID)
         if selectedProjectID == projectID { selectedProjectID = nil }
@@ -2289,6 +2545,10 @@ final class AppStore {
         if let selectedNodeID, removedNodeIDs.contains(selectedNodeID) {
             self.selectedNodeID = nil
         }
+        if let pendingDeleteNodeID, removedNodeIDs.contains(pendingDeleteNodeID) {
+            self.pendingDeleteNodeID = nil
+        }
+        activeAlarms.removeAll { removedNodeIDs.contains($0.nodeID) }
         switch relationFocus {
         case .some(.node(let nodeID)) where removedNodeIDs.contains(nodeID):
             relationFocus = nil
@@ -2328,7 +2588,8 @@ final class AppStore {
     func updateLink(_ link: NodeLink) {
         guard let index = data.links.firstIndex(where: { $0.id == link.id }) else { return }
         guard link.sourceNodeID != link.targetNodeID else { return }
-        let duplicate = data.links.contains {
+        ensureIndexCache()
+        let duplicate = (linksByNodeIDCache[link.sourceNodeID] ?? []).contains {
             $0.id != link.id
                 && $0.sourceNodeID == link.sourceNodeID
                 && $0.targetNodeID == link.targetNodeID
@@ -2349,17 +2610,6 @@ final class AppStore {
         data.links.removeAll { $0.id == linkID }
         data.triggeredAlerts.removeAll { $0.linkID == linkID }
         save()
-    }
-
-    /// 快捷切换先决依赖（`nodeID` 依赖 `targetID`，对应边 `targetID -> nodeID`）。
-    func toggleDependency(nodeID: UUID, targetID: UUID) {
-        if let existing = data.links.first(where: {
-            $0.sourceNodeID == targetID && $0.targetNodeID == nodeID && $0.kind == .dependency
-        }) {
-            deleteLink(existing.id)
-        } else {
-            _ = addLink(sourceID: targetID, targetID: nodeID, kind: .dependency)
-        }
     }
 
     func resolveAlert(_ alertID: UUID) {
@@ -2388,20 +2638,6 @@ final class AppStore {
     func deleteChecklistItem(nodeID: UUID, itemID: UUID) {
         guard var node = node(with: nodeID) else { return }
         node.checklist.removeAll { $0.id == itemID }
-        updateNode(node)
-    }
-
-    func applyReminderPreset(nodeID: UUID, preset: ReminderPreset) {
-        guard var node = node(with: nodeID) else { return }
-        let newRules = preset.makeRules()
-        for rule in newRules {
-            let exists = node.reminders.contains {
-                $0.schedule == rule.schedule && $0.message == rule.message
-            }
-            if !exists {
-                node.reminders.append(rule)
-            }
-        }
         updateNode(node)
     }
 
@@ -2455,7 +2691,7 @@ final class AppStore {
         node.reminders[ruleIndex].snoozedUntil = date
         node.reminders[ruleIndex].isDismissed = false
         updateNode(node)
-        activeAlarms.removeAll { $0.ruleID == ruleID }
+        activeAlarms.removeAll { $0.nodeID == nodeID && $0.ruleID == ruleID }
     }
 
     func snoozeReminder(
@@ -2487,8 +2723,18 @@ final class AppStore {
     func acknowledgeAlarm(nodeID: UUID, ruleID: UUID?) {
         if let ruleID {
             acknowledgedAlarmKeys.insert(
-                alarmKey(ruleID: ruleID, triggerDate: alarmTriggerDate(nodeID: nodeID, ruleID: ruleID))
+                alarmKey(
+                    nodeID: nodeID,
+                    ruleID: ruleID,
+                    triggerDate: alarmTriggerDate(nodeID: nodeID, ruleID: ruleID)
+                )
             )
+        } else {
+            for alarm in activeAlarms where alarm.nodeID == nodeID {
+                acknowledgedAlarmKeys.insert(
+                    alarmKey(nodeID: alarm.nodeID, ruleID: alarm.ruleID, triggerDate: alarm.triggerDate)
+                )
+            }
         }
         activeAlarms.removeAll { alarm in
             alarm.nodeID == nodeID && (ruleID == nil || alarm.ruleID == ruleID)
@@ -2503,31 +2749,25 @@ final class AppStore {
         var due: [ActiveAlarmItem] = []
 
         for node in data.nodes where !node.status.isTerminal {
-            guard let project = project(with: node.projectID) else { continue }
+            guard let project = project(with: node.projectID), !project.isArchived else { continue }
             for rule in node.reminders where !rule.isDismissed {
-                let effective = rule.effectiveUrgency(
-                    for: node,
-                    siblingRules: node.reminders,
-                    now: now,
-                    morningHour: morningHour,
-                    morningMinute: morningMinute
-                )
-                guard effective == .alarm else { continue }
                 let triggerDate = rule.triggerDate(
                     for: node,
                     morningHour: morningHour,
                     morningMinute: morningMinute
                 )
                 guard triggerDate <= now, triggerDate >= windowStart else { continue }
-                let key = alarmKey(ruleID: rule.id, triggerDate: triggerDate)
-                guard !acknowledgedAlarmKeys.contains(key) else { continue }
-                let escalation = rule.escalationState(
+                let resolved = rule.resolvedUrgency(
                     for: node,
                     siblingRules: node.reminders,
                     now: now,
                     morningHour: morningHour,
                     morningMinute: morningMinute
                 )
+                guard resolved.urgency == .alarm else { continue }
+                let escalation = resolved.state
+                let key = alarmKey(nodeID: node.id, ruleID: rule.id, triggerDate: triggerDate)
+                guard !acknowledgedAlarmKeys.contains(key) else { continue }
                 due.append(
                     ActiveAlarmItem(
                         nodeID: node.id,
@@ -2598,8 +2838,8 @@ final class AppStore {
         )
     }
 
-    private func alarmKey(ruleID: UUID, triggerDate: Date) -> String {
-        "\(ruleID.uuidString)-\(Int(triggerDate.timeIntervalSince1970))"
+    private func alarmKey(nodeID: UUID, ruleID: UUID, triggerDate: Date) -> String {
+        "\(nodeID.uuidString)-\(ruleID.uuidString)-\(Int(triggerDate.timeIntervalSince1970))"
     }
 
     // MARK: - Private helpers

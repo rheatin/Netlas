@@ -1,10 +1,36 @@
 import Foundation
 
+/// 详细加载结果：区分空文件、普通加载、旧版迁移与未来版本只读保护。
+enum LoadOutcome {
+    case empty
+    case loaded(AppData)
+    case migrated(AppData, fromVersion: Int, backupURL: URL?)
+    case newerSchema(AppData, fileVersion: Int, backupURL: URL?)
+}
+
 /// JSON 文件实现：~/Library/Application Support/Netlas/data.json
 /// 所有安全快照写入同级 `Backups/`，绝不静默覆盖用户唯一数据文件。
-struct JSONFileStore: DataStore {
+struct JSONFileStore {
+    private final class DailyBackupCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastDailyBackupDay: String?
+
+        func needsBackup(for day: String) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return lastDailyBackupDay != day
+        }
+
+        func markCompleted(for day: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            lastDailyBackupDay = day
+        }
+    }
+
     let fileURL: URL
     let backupsDirectoryURL: URL
+    private let dailyBackupCache = DailyBackupCache()
 
     init(fileURL: URL? = nil) {
         if let fileURL {
@@ -56,7 +82,6 @@ struct JSONFileStore: DataStore {
     func save(_ data: AppData) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let encoded = try encoder.encode(data)
         try FileManager.default.createDirectory(
             at: fileURL.deletingLastPathComponent(),
@@ -92,10 +117,12 @@ struct JSONFileStore: DataStore {
     }
 
     func writeDailyRollingBackupIfNeeded(_ encoded: Data, maxSnapshots: Int = 10) {
+        let day = Self.currentDayStamp()
+        guard dailyBackupCache.needsBackup(for: day) else { return }
+
         let fileManager = FileManager.default
         do {
             try fileManager.createDirectory(at: backupsDirectoryURL, withIntermediateDirectories: true)
-            let day = Self.dayFormatter.string(from: Date())
             let dailyURL = backupsDirectoryURL.appendingPathComponent("data-daily-\(day).json")
             if !fileManager.fileExists(atPath: dailyURL.path) {
                 try encoded.write(to: dailyURL, options: [.atomic])
@@ -114,6 +141,7 @@ struct JSONFileStore: DataStore {
                     try? fileManager.removeItem(at: oldURL)
                 }
             }
+            dailyBackupCache.markCompleted(for: day)
         } catch {
             // 每日快照失败不应阻断主数据保存。
         }
@@ -132,10 +160,11 @@ struct JSONFileStore: DataStore {
         return formatter
     }()
 
-    private static let dayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd"
-        return formatter
-    }()
+    private static func currentDayStamp() -> String {
+        let ordinal = CalendarDayIndex.dayOrdinal(for: Date())
+        let c = CalendarDayIndex.civilDate(fromUnixDay: ordinal)
+        let mm = c.month < 10 ? "0\(c.month)" : "\(c.month)"
+        let dd = c.day < 10 ? "0\(c.day)" : "\(c.day)"
+        return "\(c.year)\(mm)\(dd)"
+    }
 }

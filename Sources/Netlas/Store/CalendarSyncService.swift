@@ -70,11 +70,16 @@ final class CalendarSyncService {
         }
     }
 
+    /// 向标识变更表写入「清空事件标识」：Swift `[UUID: String?]` 直接下标赋 `nil` 会删键，必须用 `updateValue(nil, forKey:)`。
+    static func markIdentifierCleared(_ nodeID: UUID, in changes: inout [UUID: String?]) {
+        changes.updateValue(nil, forKey: nodeID)
+    }
+
     // MARK: - 队列内执行
 
     private func performReconcile(nodes: [Node], projects: [Project]) -> Outcome {
         var outcome = Outcome()
-        let projectByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        let projectByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         guard let calendar = ensureCalendar() else {
             outcome.error = lastError
@@ -101,7 +106,7 @@ final class CalendarSyncService {
                     errors.append("删除日历事件失败：\(error.localizedDescription)")
                 }
             }
-            outcome.identifierChanges.updateValue(nil, forKey: nodeID)
+            Self.markIdentifierCleared(nodeID, in: &outcome.identifierChanges)
         }
 
         // 删除：仍在库里但已不符合同步条件的节点（完成/未触发/归档），即便快照丢失也要清事件。
@@ -116,7 +121,7 @@ final class CalendarSyncService {
                     errors.append("删除日历事件失败：\(error.localizedDescription)")
                 }
             }
-            outcome.identifierChanges[node.id] = nil
+            Self.markIdentifierCleared(node.id, in: &outcome.identifierChanges)
         }
 
         // 冷启动孤儿扫描：窗口内带节点标记的事件，孤儿删除、合格事件回收复用，避免重复创建。
@@ -144,7 +149,7 @@ final class CalendarSyncService {
                     do {
                         try eventStore.remove(event, span: .thisEvent)
                         removedEventIdentifiers.insert(identifier)
-                        outcome.identifierChanges[nodeID] = nil
+                        Self.markIdentifierCleared(nodeID, in: &outcome.identifierChanges)
                     } catch {
                         errors.append("清理孤儿日历事件失败：\(error.localizedDescription)")
                     }

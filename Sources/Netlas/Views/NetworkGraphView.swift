@@ -1124,47 +1124,66 @@ private struct NetworkFloatingLaneHeaders: View {
 
     var body: some View {
         let visible = scrollModel.visibleRect
+        // 视口顶端所在的泳道：它自己的标题一旦滚出视口，就把胶囊钉在顶部，
+        // 这样纵向滚在高泳道中间也不会忘记自己正在看哪个案件。
+        let topLaneIndex = layout.laneRects.indices.first {
+            visible.minY < layout.laneRects[$0].maxY
+        }
+        // 时间轴刻度带还在视口内时钉在它下方，滚过之后贴到顶。
+        let pinY = max(6, NetworkLayout.axisHeight - visible.minY + 6)
+
         ZStack(alignment: .topLeading) {
-            if visible.width > 0, visible.minX > 12 {
+            if visible.width > 0 {
                 ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
                     if let projectIndex = layout.laneProjectIndices[safe: index],
                        let project = projects[safe: projectIndex] {
                         let screenY = rect.minY - visible.minY
-                        if screenY < viewportHeight + 40,
-                           screenY + rect.height > -40 {
-                            HStack(spacing: 5) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(project.displayColor)
-                                    .frame(width: 3, height: 14)
-                                Text(project.name)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: 210, alignment: .leading)
-                                Text("\(nodesByProject[project.id]?.count ?? 0)")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4.5)
-                            .background(
-                                Color(nsColor: .windowBackgroundColor).opacity(0.94),
-                                in: Capsule()
-                            )
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(project.displayColor.opacity(0.42), lineWidth: 1)
-                            }
-                            .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                            .offset(x: 8, y: max(6, screenY + 6))
+                        let headerAbove = index == topLaneIndex && screenY < -2
+                        // 横向滚动后原始泳道头会离开视口，这时每条泳道各挂一枚浮动胶囊。
+                        let floatingUnderScroll = visible.minX > 12
+                            && screenY < viewportHeight + 40
+                            && screenY + rect.height > -40
+                        if headerAbove || floatingUnderScroll {
+                            pill(project: project)
+                                .offset(x: 8, y: headerAbove ? pinY : max(6, screenY + 6))
                         }
                     }
                 }
             }
         }
+        // 铺满视口：否则这个 ZStack 会收缩成胶囊大小，被父级 ZStack(.bottomLeading)
+        // 锚到左下角，浮动标签就永远落在屏幕外。
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
+    }
+
+    private func pill(project: Project) -> some View {
+        HStack(spacing: 5) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(project.displayColor)
+                .frame(width: 3, height: 14)
+            Text(project.name)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 210, alignment: .leading)
+            Text("\(nodesByProject[project.id]?.count ?? 0)")
+                .font(.system(size: 9.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .background(
+            Color(nsColor: .windowBackgroundColor).opacity(0.94),
+            in: Capsule()
+        )
+        .overlay {
+            Capsule()
+                .strokeBorder(project.displayColor.opacity(0.42), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
     }
 }
 

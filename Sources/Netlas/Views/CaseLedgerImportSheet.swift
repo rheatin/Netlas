@@ -13,7 +13,9 @@ struct CaseLedgerImportSheet: View {
     @State private var importMode: CaseLedgerImportMode = .mergeByKey
     @State private var createInitialNodeWhenEmpty = true
     @State private var plan: CaseLedgerImportPlan?
+    @State private var previewReferenceDate = Date()
     @State private var didInitialize = false
+    @State private var isInitialLoadInProgress = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,9 +52,9 @@ struct CaseLedgerImportSheet: View {
         .frame(width: 680)
         .frame(minHeight: 520, maxHeight: 760)
         .onAppear(perform: loadWorkbook)
-        .onChange(of: ourEntityKeyword) { _, _ in recomputePlan() }
-        .onChange(of: importMode) { _, _ in recomputePlan() }
-        .onChange(of: createInitialNodeWhenEmpty) { _, _ in recomputePlan() }
+        .onChange(of: ourEntityKeyword) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: importMode) { _, _ in recomputePlanAfterInitialization() }
+        .onChange(of: createInitialNodeWhenEmpty) { _, _ in recomputePlanAfterInitialization() }
     }
 
     private var header: some View {
@@ -207,9 +209,11 @@ struct CaseLedgerImportSheet: View {
                     Text(row.archiveNumber ?? "无档案号")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
+                    let merges = row.matchedExistingProjectID != nil
+                        || row.mergesIntoEarlierBatchRow
                     badge(
-                        row.matchedExistingProjectID == nil ? "新建" : "更新",
-                        tint: row.matchedExistingProjectID == nil ? .blue : .purple
+                        merges ? "合并" : "新建",
+                        tint: merges ? .orange : .blue
                     )
                 }
                 Text(row.caseName)
@@ -310,7 +314,7 @@ struct CaseLedgerImportSheet: View {
 
     private func loadWorkbook() {
         guard !didInitialize else { return }
-        didInitialize = true
+        isInitialLoadInProgress = true
         do {
             let parsed = try XlsxReader.read(data: payload.data)
             workbook = parsed
@@ -325,6 +329,15 @@ struct CaseLedgerImportSheet: View {
                 parseError = error.localizedDescription
             }
         }
+        didInitialize = true
+        DispatchQueue.main.async {
+            isInitialLoadInProgress = false
+        }
+    }
+
+    private func recomputePlanAfterInitialization() {
+        guard didInitialize, !isInitialLoadInProgress else { return }
+        recomputePlan()
     }
 
     private func recomputePlan() {
@@ -333,7 +346,7 @@ struct CaseLedgerImportSheet: View {
         options.mode = importMode
         options.ourEntityKeyword = ourEntityKeyword
         options.createInitialNodeWhenEmpty = createInitialNodeWhenEmpty
-        options.referenceDate = Date()
+        options.referenceDate = previewReferenceDate
         plan = CaseLedgerCodec.planImport(
             workbook: workbook,
             fileName: payload.fileName,

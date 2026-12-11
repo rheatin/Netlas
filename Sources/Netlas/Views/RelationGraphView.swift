@@ -268,6 +268,11 @@ struct RelationGraphView: View {
             if lhsConflicts != rhsConflicts { return lhsConflicts > rhsConflicts }
             let lhsCases = store.caseCount(forPerson: lhs.id)
             let rhsCases = store.caseCount(forPerson: rhs.id)
+            if lhsConflicts == 0, rhsConflicts == 0 {
+                let lhsBridge = lhsCases >= 2 && lhsCases <= RelationGraphEngine.maxPartyCliqueProjects
+                let rhsBridge = rhsCases >= 2 && rhsCases <= RelationGraphEngine.maxPartyCliqueProjects
+                if lhsBridge != rhsBridge { return lhsBridge }
+            }
             if lhsCases != rhsCases { return lhsCases > rhsCases }
             if lhs.name != rhs.name { return lhs.name < rhs.name }
             return lhs.id.uuidString < rhs.id.uuidString
@@ -642,6 +647,17 @@ struct RelationGraphView: View {
                         .offset(x: store.selectedNodeID != nil ? -348 : 0)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if let currentSubgraph, currentSubgraph.truncatedItemCount > 0 {
+                        truncationBanner(
+                            itemCount: currentSubgraph.items.count,
+                            truncatedCount: currentSubgraph.truncatedItemCount
+                        )
+                        .padding(.leading, 12)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .onAppear {
                     if store.relationFocus == nil, let focus = defaultFocus {
                         store.relationFocus = focus
@@ -781,6 +797,22 @@ struct RelationGraphView: View {
                 layout: layout
             )
         )
+    }
+
+    private func truncationBanner(itemCount: Int, truncatedCount: Int) -> some View {
+        Label(
+            "已精选展示 \(itemCount) 项（另省略 \(truncatedCount) 项，可用 ⌘K 精准定位）",
+            systemImage: "line.3.horizontal.decrease.circle"
+        )
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.75)
+        }
+        .allowsHitTesting(false)
     }
 
     private func magnifyGesture(

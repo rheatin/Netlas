@@ -149,127 +149,34 @@ struct GanttView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.selectedNodeID = nil }
 
-                            // 静态背景单次 Canvas（周末带 / 日·周网格线 / 案件分组横带 / 今天列）
-                            Canvas { context, _ in
-                                let height = layout.size.height
-                                for range in layout.weekendRanges {
-                                    context.fill(
-                                        Path(CGRect(
-                                            x: GanttLayout.headerWidth + range.lowerBound, y: 0,
-                                            width: range.upperBound - range.lowerBound, height: height
-                                        )),
-                                        with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-                                    )
-                                }
-                                if pxPerDay >= 16 {
-                                    var dayX = GanttLayout.headerWidth
-                                    while dayX < layout.size.width {
-                                        var line = Path()
-                                        line.move(to: CGPoint(x: dayX, y: 0))
-                                        line.addLine(to: CGPoint(x: dayX, y: height))
-                                        context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
-                                        dayX += pxPerDay
-                                    }
-                                }
-                                for mark in layout.weekMarks {
-                                    var line = Path()
-                                    line.move(to: CGPoint(x: GanttLayout.headerWidth + mark.x, y: 0))
-                                    line.addLine(to: CGPoint(x: GanttLayout.headerWidth + mark.x, y: height))
-                                    context.stroke(line, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
-                                }
-                                // 案件分组头横贯时间轴的柔和色带与上下分隔线
-                                let timelineBandWidth = max(0, canvasWidth - GanttLayout.headerWidth)
-                                for group in layout.groups {
-                                    let bandRect = CGRect(
-                                        x: GanttLayout.headerWidth,
-                                        y: group.headerY,
-                                        width: timelineBandWidth,
-                                        height: GanttLayout.groupHeaderHeight
-                                    )
-                                    context.fill(
-                                        Path(bandRect),
-                                        with: .color(group.project.displayColor.opacity(groupBandOpacity))
-                                    )
-                                    var topLine = Path()
-                                    topLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.minY + 0.5))
-                                    topLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.minY + 0.5))
-                                    context.stroke(topLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
+                            // 视口尺寸背景 Canvas（周末带 / 日·周网格线 / 分组横带 / 今天列）
+                            GanttViewportBackgroundCanvas(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                viewport: proxy.size,
+                                canvasWidth: canvasWidth,
+                                pxPerDay: pxPerDay,
+                                groupBandOpacity: groupBandOpacity
+                            )
 
-                                    var bottomLine = Path()
-                                    bottomLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.maxY - 0.5))
-                                    bottomLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.maxY - 0.5))
-                                    context.stroke(bottomLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
-                                }
-                                if let todayX = layout.todayX {
-                                    context.fill(
-                                        Path(CGRect(
-                                            x: GanttLayout.headerWidth + todayX, y: 0,
-                                            width: pxPerDay, height: height
-                                        )),
-                                        with: .color(.red.opacity(0.06))
-                                    )
-                                    var line = Path()
-                                    line.move(to: CGPoint(x: GanttLayout.headerWidth + todayX, y: 0))
-                                    line.addLine(to: CGPoint(x: GanttLayout.headerWidth + todayX, y: height))
-                                    context.stroke(line, with: .color(.red), lineWidth: 1.5)
-                                }
-                            }
-                            .frame(width: canvasWidth, height: layout.size.height)
-                            .allowsHitTesting(false)
-
-                            // 线条层（单次 Canvas：4 类语义关联边 + 父级汇总括号 + 父子树形连接线）
-                            Canvas { context, _ in
-                                for edge in layout.edges {
-                                    let dimmed = !touchesSelection(edge: edge, related: related)
-                                    let style = edgeStrokeStyle(for: edge, nodeByID: nodeByID, now: now)
-                                    context.opacity = dimmed ? 0.2 : 1
-                                    context.stroke(edge.line, with: .color(style.color), style: style.stroke)
-                                    context.fill(edge.arrow, with: .color(style.color))
-                                }
-                                // 父级汇总括号
-                                for group in layout.groups {
-                                    for row in group.rows {
-                                        guard let span = row.summarySpan else { continue }
-                                        let dimmed = related.map { !$0.contains(row.node.id) } ?? false
-                                        context.opacity = dimmed ? 0.15 : 1
-                                        let bracketY = row.y - GanttLayout.rowHeight / 2 + 4
-                                        var bracket = Path()
-                                        bracket.move(to: CGPoint(x: span.lowerBound, y: bracketY + 5))
-                                        bracket.addLine(to: CGPoint(x: span.lowerBound, y: bracketY))
-                                        bracket.addLine(to: CGPoint(x: span.upperBound, y: bracketY))
-                                        bracket.addLine(to: CGPoint(x: span.upperBound, y: bracketY + 5))
-                                        context.stroke(
-                                            bracket,
-                                            with: .color(.primary.opacity(0.55)),
-                                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
-                                        )
+                            // 视口尺寸线条层（4 类语义关联边 + 父级汇总括号 + 父子树形连接线）
+                            GanttViewportLinesCanvas(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                viewport: proxy.size,
+                                canvasWidth: canvasWidth,
+                                nodeByID: nodeByID,
+                                related: related,
+                                now: now,
+                                projectColors: Dictionary(
+                                    uniqueKeysWithValues: scopedProjects.map {
+                                        ($0.id, $0.displayColor)
                                     }
+                                ),
+                                edgeStyle: { edge, nodes, date in
+                                    edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
                                 }
-                                // 父子树形连接线
-                                for link in layout.parentLinks {
-                                    let dimmed = related.map { !$0.contains(link.parentID) } ?? false
-                                    context.opacity = dimmed ? 0.15 : 1
-                                    let color = store.project(with: link.projectID)?.displayColor ?? .secondary
-                                    var tree = Path()
-                                    tree.move(to: CGPoint(x: link.x, y: link.topY))
-                                    tree.addLine(to: CGPoint(x: link.x, y: link.bottomY))
-                                    tree.move(to: CGPoint(x: link.x, y: link.topY))
-                                    tree.addLine(to: CGPoint(x: link.x + 10, y: link.topY))
-                                    for cy in link.childCenters {
-                                        tree.move(to: CGPoint(x: link.x, y: cy))
-                                        tree.addLine(to: CGPoint(x: link.x + 6, y: cy))
-                                    }
-                                    context.stroke(
-                                        tree,
-                                        with: .color(color),
-                                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
-                                    )
-                                }
-                                context.opacity = 1
-                            }
-                            .frame(width: layout.timelineWidth, height: layout.size.height)
-                            .offset(x: GanttLayout.headerWidth, y: 0)
-                            .allowsHitTesting(false)
+                            )
 
                             // 粘性左侧行头列：唯一读取 scrollModel.offset.x 的覆盖层。
                             GanttStickyLeftColumn(
@@ -418,11 +325,6 @@ struct GanttView: View {
     }
 
     // MARK: - 语义边样式（与 NetworkGraphView 一致）
-
-    private func touchesSelection(edge: NetworkLayout.Edge, related: Set<UUID>?) -> Bool {
-        guard let related else { return true }
-        return related.contains(edge.fromID) && related.contains(edge.toID)
-    }
 
     /// 每分钟量化一次：卡片等值比较不会被毫秒级 Date 击穿。
     private func minuteQuantizedNow() -> Date {
@@ -1186,5 +1088,250 @@ private struct GanttStickyCornerHeader: View {
             }
             .offset(x: scrollModel.offsetX, y: scrollModel.offsetY)
             .zIndex(4)
+    }
+}
+
+/// 视口尺寸背景 Canvas：只在本层读取滚动偏移，滚动时正文与 200 根条形不重建。
+/// 画布始终不超过窗口尺寸，避免 14,414 × 9,718 pt 文档触发 Metal 2D 纹理上限。
+private struct GanttViewportBackgroundCanvas: View {
+    let layout: GanttLayout.Result
+    let scrollModel: GanttScrollModel
+    let viewport: CGSize
+    let canvasWidth: CGFloat
+    let pxPerDay: CGFloat
+    let groupBandOpacity: Double
+
+    var body: some View {
+        let canvasW = max(1, min(canvasWidth, viewport.width))
+        let canvasH = max(1, min(layout.size.height, viewport.height))
+        let originX = max(0, min(scrollModel.offsetX, max(0, canvasWidth - canvasW)))
+        let originY = max(0, min(scrollModel.offsetY, max(0, layout.size.height - canvasH)))
+
+        Canvas { context, _ in
+            context.translateBy(x: -originX, y: -originY)
+            draw(
+                &context,
+                originX: originX,
+                originY: originY,
+                canvasW: canvasW,
+                canvasH: canvasH
+            )
+        }
+        .frame(width: canvasW, height: canvasH)
+        .offset(x: originX, y: originY)
+        .allowsHitTesting(false)
+    }
+
+    private func draw(
+        _ context: inout GraphicsContext,
+        originX: CGFloat,
+        originY: CGFloat,
+        canvasW: CGFloat,
+        canvasH: CGFloat
+    ) {
+        let height = layout.size.height
+        let minX = originX - 80
+        let maxX = originX + canvasW + 80
+        let minY = originY - 80
+        let maxY = originY + canvasH + 80
+
+        for range in layout.weekendRanges {
+            let x0 = GanttLayout.headerWidth + range.lowerBound
+            let x1 = GanttLayout.headerWidth + range.upperBound
+            guard x1 >= minX, x0 <= maxX else { continue }
+            let clippedX0 = max(x0, minX)
+            let clippedX1 = min(x1, maxX)
+            guard clippedX1 > clippedX0 else { continue }
+            context.fill(
+                Path(CGRect(x: clippedX0, y: 0, width: clippedX1 - clippedX0, height: height)),
+                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            )
+        }
+
+        if pxPerDay >= 16 {
+            let dayCount = max(0, Int(ceil(layout.timelineWidth / pxPerDay)))
+            let firstDay = max(0, Int(floor((minX - GanttLayout.headerWidth) / pxPerDay)))
+            let lastDay = min(dayCount, Int(ceil((maxX - GanttLayout.headerWidth) / pxPerDay)))
+            if firstDay <= lastDay {
+                for day in firstDay...lastDay {
+                    let x = GanttLayout.headerWidth + CGFloat(day) * pxPerDay
+                    guard x >= minX, x <= maxX else { continue }
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: 0))
+                    line.addLine(to: CGPoint(x: x, y: height))
+                    context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+                }
+            }
+        }
+
+        for mark in layout.weekMarks {
+            let x = GanttLayout.headerWidth + mark.x
+            guard x >= minX, x <= maxX else { continue }
+            var line = Path()
+            line.move(to: CGPoint(x: x, y: 0))
+            line.addLine(to: CGPoint(x: x, y: height))
+            context.stroke(line, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+        }
+
+        let bandMinX = max(GanttLayout.headerWidth, minX)
+        let bandMaxX = min(canvasWidth, maxX)
+        if bandMaxX > bandMinX {
+            for group in layout.groups {
+                guard group.headerY <= maxY, group.headerY + group.height >= minY else { continue }
+                let bandRect = CGRect(
+                    x: bandMinX,
+                    y: group.headerY,
+                    width: bandMaxX - bandMinX,
+                    height: GanttLayout.groupHeaderHeight
+                )
+                context.fill(
+                    Path(bandRect),
+                    with: .color(group.project.displayColor.opacity(groupBandOpacity))
+                )
+                var topLine = Path()
+                topLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.minY + 0.5))
+                topLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.minY + 0.5))
+                context.stroke(topLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
+
+                var bottomLine = Path()
+                bottomLine.move(to: CGPoint(x: bandRect.minX, y: bandRect.maxY - 0.5))
+                bottomLine.addLine(to: CGPoint(x: bandRect.maxX, y: bandRect.maxY - 0.5))
+                context.stroke(bottomLine, with: .color(.secondary.opacity(0.18)), lineWidth: 1)
+            }
+        }
+
+        if let todayX = layout.todayX {
+            let x = GanttLayout.headerWidth + todayX
+            guard x + pxPerDay >= minX, x <= maxX else { return }
+            context.fill(
+                Path(CGRect(x: x, y: 0, width: pxPerDay, height: height)),
+                with: .color(.red.opacity(0.06))
+            )
+            var line = Path()
+            line.move(to: CGPoint(x: x, y: 0))
+            line.addLine(to: CGPoint(x: x, y: height))
+            context.stroke(line, with: .color(.red), lineWidth: 1.5)
+        }
+    }
+}
+
+/// 视口尺寸线条 Canvas：滚动只重绘本层，条卡与正文保持零重建。
+private struct GanttViewportLinesCanvas: View {
+    let layout: GanttLayout.Result
+    let scrollModel: GanttScrollModel
+    let viewport: CGSize
+    let canvasWidth: CGFloat
+    let nodeByID: [UUID: Node]
+    let related: Set<UUID>?
+    let now: Date
+    let projectColors: [UUID: Color]
+    let edgeStyle: (NetworkLayout.Edge, [UUID: Node], Date) -> (color: Color, stroke: StrokeStyle)
+
+    var body: some View {
+        let canvasW = max(1, min(canvasWidth, viewport.width))
+        let canvasH = max(1, min(layout.size.height, viewport.height))
+        let originX = max(0, min(scrollModel.offsetX, max(0, canvasWidth - canvasW)))
+        let originY = max(0, min(scrollModel.offsetY, max(0, layout.size.height - canvasH)))
+
+        Canvas { context, _ in
+            context.translateBy(x: GanttLayout.headerWidth - originX, y: -originY)
+            draw(
+                &context,
+                originX: originX,
+                originY: originY,
+                canvasW: canvasW,
+                canvasH: canvasH
+            )
+        }
+        .frame(width: canvasW, height: canvasH)
+        .offset(x: originX, y: originY)
+        .allowsHitTesting(false)
+    }
+
+    private func draw(
+        _ context: inout GraphicsContext,
+        originX: CGFloat,
+        originY: CGFloat,
+        canvasW: CGFloat,
+        canvasH: CGFloat
+    ) {
+        let visible = CGRect(
+            x: originX,
+            y: originY,
+            width: canvasW,
+            height: canvasH
+        ).insetBy(dx: -120, dy: -120)
+
+        for edge in layout.edges {
+            let documentBounds = edge.line.boundingRect
+                .offsetBy(dx: GanttLayout.headerWidth, dy: 0)
+            guard documentBounds.intersects(visible) else { continue }
+            let dimmed = !touchesSelection(edge: edge)
+            let style = edgeStyle(edge, nodeByID, now)
+            context.opacity = dimmed ? 0.2 : 1
+            context.stroke(edge.line, with: .color(style.color), style: style.stroke)
+            context.fill(edge.arrow, with: .color(style.color))
+        }
+
+        for group in layout.groups {
+            for row in group.rows {
+                guard let span = row.summarySpan else { continue }
+                let bracketY = row.y - GanttLayout.rowHeight / 2 + 4
+                let bounds = CGRect(
+                    x: GanttLayout.headerWidth + span.lowerBound,
+                    y: bracketY,
+                    width: max(0, span.upperBound - span.lowerBound),
+                    height: 5
+                )
+                guard bounds.intersects(visible) else { continue }
+                let dimmed = related.map { !$0.contains(row.node.id) } ?? false
+                context.opacity = dimmed ? 0.15 : 1
+                var bracket = Path()
+                bracket.move(to: CGPoint(x: span.lowerBound, y: bracketY + 5))
+                bracket.addLine(to: CGPoint(x: span.lowerBound, y: bracketY))
+                bracket.addLine(to: CGPoint(x: span.upperBound, y: bracketY))
+                bracket.addLine(to: CGPoint(x: span.upperBound, y: bracketY + 5))
+                context.stroke(
+                    bracket,
+                    with: .color(.primary.opacity(0.55)),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+
+        for link in layout.parentLinks {
+            let y0 = min(link.topY, link.bottomY, link.childCenters.min() ?? link.bottomY)
+            let y1 = max(link.topY, link.bottomY, link.childCenters.max() ?? link.bottomY)
+            let bounds = CGRect(
+                x: GanttLayout.headerWidth + link.x,
+                y: y0,
+                width: 10,
+                height: max(0, y1 - y0)
+            )
+            guard bounds.intersects(visible) else { continue }
+            let dimmed = related.map { !$0.contains(link.parentID) } ?? false
+            context.opacity = dimmed ? 0.15 : 1
+            let color = projectColors[link.projectID] ?? .secondary
+            var tree = Path()
+            tree.move(to: CGPoint(x: link.x, y: link.topY))
+            tree.addLine(to: CGPoint(x: link.x, y: link.bottomY))
+            tree.move(to: CGPoint(x: link.x, y: link.topY))
+            tree.addLine(to: CGPoint(x: link.x + 10, y: link.topY))
+            for cy in link.childCenters {
+                tree.move(to: CGPoint(x: link.x, y: cy))
+                tree.addLine(to: CGPoint(x: link.x + 6, y: cy))
+            }
+            context.stroke(
+                tree,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
+            )
+        }
+        context.opacity = 1
+    }
+
+    private func touchesSelection(edge: NetworkLayout.Edge) -> Bool {
+        guard let related else { return true }
+        return related.contains(edge.fromID) && related.contains(edge.toID)
     }
 }

@@ -61,14 +61,16 @@ struct SidebarView: View {
                     }
                 }
             } header: {
-                sectionCaption(store.vocabulary.activeProjectsTitle)
+                sectionCaption("\(store.vocabulary.activeProjectsTitle) (\(activeCases.count))")
             }
 
             if !archivedCases.isEmpty && (trimmedQuery.isEmpty || !visibleArchivedCases.isEmpty) {
                 Section {
                     DisclosureGroup(
                         "\(store.vocabulary.archivedProjectsTitle) (\(archivedCases.count))",
-                        isExpanded: $store.showArchivedProjects
+                        isExpanded: trimmedQuery.isEmpty
+                            ? $store.showArchivedProjects
+                            : Binding.constant(true)
                     ) {
                         ForEach(visibleArchivedCases) { project in
                             archivedCaseRow(project)
@@ -129,7 +131,7 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)或\(store.vocabulary.codeLabel)…",
+                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、档案号或单位…",
                 text: $searchText
             )
                 .textFieldStyle(.plain)
@@ -175,6 +177,35 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .contentShape(Rectangle())
+
+                Menu {
+                    Button {
+                        store.beginLedgerImportFromPanel()
+                    } label: {
+                        Label("导入案件台账 (.xlsx)…", systemImage: "square.and.arrow.down")
+                    }
+                    Divider()
+                    Button {
+                        _ = store.exportCaseLedgerToPanel()
+                    } label: {
+                        Label("导出全量案件台账 (.xlsx)…", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(store.data.projects.isEmpty)
+                    Button {
+                        _ = store.exportCaseLedgerToPanel(projects: store.activeProjects)
+                    } label: {
+                        Label("仅导出在办案件台账 (.xlsx)…", systemImage: "briefcase")
+                    }
+                    .disabled(store.activeProjects.isEmpty)
+                } label: {
+                    Label("台账", systemImage: "tablecells")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .help("导入或导出案件台账 (.xlsx)")
 
                 Spacer()
 
@@ -603,6 +634,12 @@ struct SidebarView: View {
             if let side = project.partySide, side.label.localizedCaseInsensitiveContains(q) { return true }
         }
         if let court = project.court, court.localizedCaseInsensitiveContains(q) { return true }
+        if let archive = project.ledgerArchiveNumber, archive.localizedCaseInsensitiveContains(q) { return true }
+        if let unit = project.ledgerRegistrationUnit, unit.localizedCaseInsensitiveContains(q) { return true }
+        if let cause = project.ledgerCauseOfAction, cause.localizedCaseInsensitiveContains(q) { return true }
+        if let stage = project.ledgerCaseStage, stage.localizedCaseInsensitiveContains(q) { return true }
+        if let contact = project.ledgerProjectContact, contact.localizedCaseInsensitiveContains(q) { return true }
+        if let lawyer = project.ledgerLawyerContact, lawyer.localizedCaseInsensitiveContains(q) { return true }
         return false
     }
 

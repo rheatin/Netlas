@@ -1,4 +1,20 @@
 import SwiftUI
+import Observation
+
+@MainActor
+@Observable
+final class NetworkScrollModel {
+    var visibleRect: CGRect = .zero
+
+    func update(to rect: CGRect) {
+        if abs(rect.minX - visibleRect.minX) > 0.5
+            || abs(rect.minY - visibleRect.minY) > 0.5
+            || abs(rect.width - visibleRect.width) > 0.5
+            || abs(rect.height - visibleRect.height) > 0.5 {
+            visibleRect = rect
+        }
+    }
+}
 
 /// 网络图（PERT）：混合布局（拓扑分层定列 + 时间主轴，见 NetworkLayout v2）；
 /// 泳道按案件/项目分，支持 4 类语义连线（先决依赖 / 共用证据 / 排期冲突 / 关联参考）
@@ -20,6 +36,7 @@ struct NetworkGraphView: View {
     private let basePxPerDay: CGFloat = 30
 
     @State private var layoutMemo = LayoutMemo<NetworkLayout.Result>()
+    @State private var scrollModel = NetworkScrollModel()
     /// 滚动偏移（引用盒，写入不触发重渲染）；手势锚点数学的读取源。
     @State private var offsetBox = OffsetBox()
     /// 待执行的锚点补偿（捏合/按钮缩放时设置，pxPerDay 变化后在 onChange 里用新布局执行）。
@@ -130,37 +147,19 @@ struct NetworkGraphView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.selectedNodeID = nil }
 
-                            backdrop(layout: layout)
-                                .allowsHitTesting(false)
-
-                            // 边线（单次 Canvas 批量绘制：4 类语义连线 + 父子/分支点线）
-                            Canvas { context, _ in
-                                for edge in layout.edges {
-                                    let dimmed = !(touchesSelection(edge: edge, related: related))
-                                    context.opacity = dimmed ? 0.14 : 1
-                                    switch edge.kind {
-                                    case .dependency:
-                                        let style = edgeStrokeStyle(for: edge, nodeByID: nodeByID, now: now)
-                                        context.stroke(edge.line, with: .color(style.color), style: style.stroke)
-                                        context.fill(edge.arrow, with: .color(style.color))
-                                    case .parentChild:
-                                        let color = parentColor(for: edge.fromID)
-                                        context.stroke(
-                                            edge.line,
-                                            with: .color(color),
-                                            style: StrokeStyle(
-                                                lineWidth: 2.6,
-                                                lineCap: .round,
-                                                dash: [0.1, 5.5]
-                                            )
-                                        )
-                                        context.fill(edge.arrow, with: .color(color))
-                                    }
-                                }
-                                context.opacity = 1
-                            }
-                            .frame(width: layout.size.width, height: layout.size.height)
-                            .allowsHitTesting(false)
+                            NetworkViewportCanvasLayer(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                viewport: proxy.size,
+                                pxPerDay: pxPerDay,
+                                nodeByID: nodeByID,
+                                related: related,
+                                now: now,
+                                edgeStyle: { edge, nodes, date in
+                                    edgeStrokeStyle(for: edge, nodeByID: nodes, now: date)
+                                },
+                                parentColor: { parentColor(for: $0) }
+                            )
 
                             // 今天徽标（单 View，浮在今天线上方）
                             if let todayX = layout.todayX {
@@ -236,10 +235,14 @@ struct NetworkGraphView: View {
                         )
                         .id("netlas-network-canvas")
                     }
-                    .onScrollGeometryChange(for: CGPoint.self) { geometry in
-                        CGPoint(x: max(0, geometry.visibleRect.minX), y: max(0, geometry.visibleRect.minY))
+                    .onScrollGeometryChange(for: CGRect.self) { geometry in
+                        geometry.visibleRect
                     } action: { _, newValue in
-                        offsetBox.offset = newValue
+                        scrollModel.update(to: newValue)
+                        offsetBox.offset = CGPoint(
+                            x: max(0, newValue.minX),
+                            y: max(0, newValue.minY)
+                        )
                     }
                     .simultaneousGesture(magnifyGesture(viewport: proxy.size))
 
@@ -494,66 +497,6 @@ struct NetworkGraphView: View {
         store.updateNode(created)
     }
 
-    // MARK: - 背景（单次 Canvas：轴带 / 泳道 / 网格线 / 刻度字 / 今天线）
-
-    private func backdrop(layout: NetworkLayout.Result) -> some View {
-        Canvas { context, _ in
-            let height = layout.size.height
-            // 时间轴底带
-            context.fill(
-                Path(CGRect(x: 0, y: 0, width: layout.size.width, height: NetworkLayout.axisHeight)),
-                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-            )
-            // 泳道交替底色 + 底分隔线
-            for (index, rect) in layout.laneRects.enumerated() {
-                if index % 2 == 0 {
-                    context.fill(Path(rect), with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.4)))
-                }
-                var divider = Path()
-                divider.move(to: CGPoint(x: rect.minX, y: rect.maxY))
-                divider.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-                context.stroke(divider, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
-            }
-            // 日网格线（刻度密时才画，避免低缩放糊成一片）
-            if pxPerDay >= 16 {
-                for x in layout.dayTicks {
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: NetworkLayout.axisHeight))
-                    line.addLine(to: CGPoint(x: x, y: height))
-                    context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
-                }
-            }
-            // 周网格线 + 刻度标签（低缩放时隔周抽稀标签）
-            let skipLabels = pxPerDay < 14
-            for (index, mark) in layout.axisMarks.enumerated() {
-                var line = Path()
-                line.move(to: CGPoint(x: mark.x, y: 0))
-                line.addLine(to: CGPoint(x: mark.x, y: height))
-                context.stroke(line, with: .color(.secondary.opacity(0.13)), lineWidth: 1)
-                let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
-                if (!skipLabels || index % 2 == 0) && !overlapsToday {
-                    context.draw(
-                        Text(mark.label).font(.caption).foregroundStyle(.secondary),
-                        at: CGPoint(x: mark.x + 5, y: 15), anchor: .leading
-                    )
-                }
-            }
-            // 轴带下沿线
-            var axisBottom = Path()
-            axisBottom.move(to: CGPoint(x: 0, y: NetworkLayout.axisHeight))
-            axisBottom.addLine(to: CGPoint(x: layout.size.width, y: NetworkLayout.axisHeight))
-            context.stroke(axisBottom, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
-            // 今天线
-            if let todayX = layout.todayX {
-                var line = Path()
-                line.move(to: CGPoint(x: todayX, y: 0))
-                line.addLine(to: CGPoint(x: todayX, y: height))
-                context.stroke(line, with: .color(.red.opacity(0.75)), lineWidth: 1.5)
-            }
-        }
-        .frame(width: layout.size.width, height: layout.size.height)
-    }
-
     // MARK: - 缩放（锚点补偿）
 
     private func magnifyGesture(viewport: CGSize) -> some Gesture {
@@ -661,6 +604,181 @@ struct NetworkGraphView: View {
               let project = store.project(with: parent.projectID)
         else { return .secondary }
         return project.displayColor
+    }
+}
+
+/// 视口尺寸 Canvas：只在本层读取 scrollModel，滚动时父视图与节点卡不重建。
+private struct NetworkViewportCanvasLayer: View {
+    let layout: NetworkLayout.Result
+    let scrollModel: NetworkScrollModel
+    let viewport: CGSize
+    let pxPerDay: CGFloat
+    let nodeByID: [UUID: Node]
+    let related: Set<UUID>?
+    let now: Date
+    let edgeStyle: (NetworkLayout.Edge, [UUID: Node], Date) -> (color: Color, stroke: StrokeStyle)
+    let parentColor: (UUID) -> Color
+
+    var body: some View {
+        let canvasW = max(1, min(layout.size.width, viewport.width))
+        let canvasH = max(1, min(layout.size.height, viewport.height))
+        let originX = max(0, min(scrollModel.visibleRect.minX, max(0, layout.size.width - canvasW)))
+        let originY = max(0, min(scrollModel.visibleRect.minY, max(0, layout.size.height - canvasH)))
+
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                drawBackdrop(
+                    &context,
+                    originX: originX,
+                    originY: originY,
+                    canvasW: canvasW,
+                    canvasH: canvasH
+                )
+            }
+            .frame(width: canvasW, height: canvasH)
+
+            Canvas { context, _ in
+                drawEdges(
+                    &context,
+                    originX: originX,
+                    originY: originY,
+                    canvasW: canvasW,
+                    canvasH: canvasH
+                )
+            }
+            .frame(width: canvasW, height: canvasH)
+        }
+        .frame(width: canvasW, height: canvasH, alignment: .topLeading)
+        .offset(x: originX, y: originY)
+        .allowsHitTesting(false)
+    }
+
+    private func drawBackdrop(
+        _ context: inout GraphicsContext,
+        originX: CGFloat,
+        originY: CGFloat,
+        canvasW: CGFloat,
+        canvasH: CGFloat
+    ) {
+        context.translateBy(x: -originX, y: -originY)
+        let minX = originX - 80
+        let maxX = originX + canvasW + 80
+        let minY = originY - 80
+        let maxY = originY + canvasH + 80
+        let height = layout.size.height
+
+        let bandX0 = max(0, minX)
+        let bandX1 = min(layout.size.width, maxX)
+        if bandX1 > bandX0 {
+            context.fill(
+                Path(CGRect(
+                    x: bandX0,
+                    y: 0,
+                    width: bandX1 - bandX0,
+                    height: NetworkLayout.axisHeight
+                )),
+                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+            )
+        }
+
+        for (index, rect) in layout.laneRects.enumerated() {
+            guard rect.minY <= maxY, rect.maxY >= minY else { continue }
+            let x0 = max(rect.minX, minX)
+            let x1 = min(rect.maxX, maxX)
+            guard x1 > x0 else { continue }
+            if index % 2 == 0 {
+                context.fill(
+                    Path(CGRect(x: x0, y: rect.minY, width: x1 - x0, height: rect.height)),
+                    with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                )
+            }
+            var divider = Path()
+            divider.move(to: CGPoint(x: x0, y: rect.maxY))
+            divider.addLine(to: CGPoint(x: x1, y: rect.maxY))
+            context.stroke(divider, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+        }
+
+        if pxPerDay >= 16 {
+            for x in layout.dayTicks where x >= minX && x <= maxX {
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: NetworkLayout.axisHeight))
+                line.addLine(to: CGPoint(x: x, y: height))
+                context.stroke(line, with: .color(.secondary.opacity(0.05)), lineWidth: 1)
+            }
+        }
+
+        let skipLabels = pxPerDay < 14
+        for (index, mark) in layout.axisMarks.enumerated() where mark.x >= minX && mark.x <= maxX {
+            var line = Path()
+            line.move(to: CGPoint(x: mark.x, y: 0))
+            line.addLine(to: CGPoint(x: mark.x, y: height))
+            context.stroke(line, with: .color(.secondary.opacity(0.13)), lineWidth: 1)
+            let overlapsToday = layout.todayX.map { (-58...58).contains(mark.x - $0) } ?? false
+            if (!skipLabels || index % 2 == 0) && !overlapsToday {
+                context.draw(
+                    Text(mark.label).font(.caption).foregroundStyle(.secondary),
+                    at: CGPoint(x: mark.x + 5, y: 15),
+                    anchor: .leading
+                )
+            }
+        }
+
+        if bandX1 > bandX0 {
+            var axisBottom = Path()
+            axisBottom.move(to: CGPoint(x: bandX0, y: NetworkLayout.axisHeight))
+            axisBottom.addLine(to: CGPoint(x: bandX1, y: NetworkLayout.axisHeight))
+            context.stroke(axisBottom, with: .color(.secondary.opacity(0.25)), lineWidth: 1)
+        }
+
+        if let todayX = layout.todayX, todayX >= minX, todayX <= maxX {
+            var line = Path()
+            line.move(to: CGPoint(x: todayX, y: 0))
+            line.addLine(to: CGPoint(x: todayX, y: height))
+            context.stroke(line, with: .color(.red.opacity(0.75)), lineWidth: 1.5)
+        }
+    }
+
+    private func drawEdges(
+        _ context: inout GraphicsContext,
+        originX: CGFloat,
+        originY: CGFloat,
+        canvasW: CGFloat,
+        canvasH: CGFloat
+    ) {
+        context.translateBy(x: -originX, y: -originY)
+        let visible = CGRect(
+            x: originX,
+            y: originY,
+            width: canvasW,
+            height: canvasH
+        ).insetBy(dx: -120, dy: -120)
+
+        for edge in layout.edges {
+            guard edge.line.boundingRect.intersects(visible) else { continue }
+            let dimmed = !(related.map {
+                $0.contains(edge.fromID) && $0.contains(edge.toID)
+            } ?? true)
+            context.opacity = dimmed ? 0.14 : 1
+            switch edge.kind {
+            case .dependency:
+                let style = edgeStyle(edge, nodeByID, now)
+                context.stroke(edge.line, with: .color(style.color), style: style.stroke)
+                context.fill(edge.arrow, with: .color(style.color))
+            case .parentChild:
+                let color = parentColor(edge.fromID)
+                context.stroke(
+                    edge.line,
+                    with: .color(color),
+                    style: StrokeStyle(
+                        lineWidth: 2.6,
+                        lineCap: .round,
+                        dash: [0.1, 5.5]
+                    )
+                )
+                context.fill(edge.arrow, with: .color(color))
+            }
+        }
+        context.opacity = 1
     }
 }
 

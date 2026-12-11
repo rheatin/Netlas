@@ -373,6 +373,37 @@ struct WorkspaceSettingsSheet: View {
     private var backupTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                settingsCard(title: "案件台账（Excel .xlsx）", systemImage: "tablecells") {
+                    Text("支持 16 列标准「诉讼登记 / 破产案件登记」台账双向读写，按档案号与案号自动合并去重，整批导入可 ⌘Z 撤销。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("导入案件台账 (.xlsx)…") {
+                            dismiss()
+                            DispatchQueue.main.async {
+                                store.beginLedgerImportFromPanel()
+                            }
+                        }
+                        Button("导出全量台账…") {
+                            if let url = store.exportCaseLedgerToPanel() {
+                                backupStatus = "已导出：\(url.lastPathComponent)"
+                            } else {
+                                backupStatus = "已取消导出"
+                            }
+                        }
+                        .disabled(store.data.projects.isEmpty)
+                        Button("仅导出在办…") {
+                            if let url = store.exportCaseLedgerToPanel(projects: store.activeProjects) {
+                                backupStatus = "已导出：\(url.lastPathComponent)"
+                            } else {
+                                backupStatus = "已取消导出"
+                            }
+                        }
+                        .disabled(store.activeProjects.isEmpty)
+                    }
+                }
+
                 settingsCard(title: "JSON 备份", systemImage: "externaldrive") {
                     Text("导出完整数据（含案件、节点、关联、提醒、文档书签与行业模板），或从备份恢复。")
                         .font(.system(size: 11))

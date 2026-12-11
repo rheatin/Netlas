@@ -486,23 +486,13 @@ struct NodeListView: View {
             .buttonStyle(.plain)
             .help(isMultiSelectMode ? "退出多选模式" : "批量改状态、顺延或删除节点")
 
-            Menu {
-                Button("导入案件台账 (.xlsx)…") {
-                    store.beginLedgerImportFromPanel()
-                }
-                Button("导出案件台账 (.xlsx)…") {
-                    _ = store.exportCaseLedgerToPanel(projects: store.scopedProjects)
-                }
-                Divider()
-                Button("导出当前节点明细 (.xlsx)…") {
-                    exportExcel(now: now)
-                }
-                .disabled(currentGroups(now: now).isEmpty)
+            Button {
+                exportExcel(now: now)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "tablecells")
                         .font(.system(size: 12))
-                    Text("Excel 台账")
+                    Text("导出列表")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .foregroundStyle(.primary)
@@ -510,9 +500,9 @@ struct NodeListView: View {
                 .padding(.vertical, 5)
                 .background(.regularMaterial, in: Capsule())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("导入或导出 16 列案件台账，也可导出当前节点明细")
+            .buttonStyle(.plain)
+            .disabled(currentGroups(now: now).isEmpty)
+            .help("将当前筛选与排序下的节点明细导出为 Excel (.xlsx)")
 
             if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
                 Button {
@@ -760,6 +750,9 @@ struct NodeListView: View {
                 || (project.caseNumber?.localizedCaseInsensitiveContains(query) ?? false)
                 || (project.court?.localizedCaseInsensitiveContains(query) ?? false)
                 || partySearchText(for: project).localizedCaseInsensitiveContains(query)
+                || (project.ledgerArchiveNumber?.localizedCaseInsensitiveContains(query) ?? false)
+                || (project.ledgerRegistrationUnit?.localizedCaseInsensitiveContains(query) ?? false)
+                || (project.ledgerCauseOfAction?.localizedCaseInsensitiveContains(query) ?? false)
         )
 
         let matched = store.nodes(in: project.id).filter { node in

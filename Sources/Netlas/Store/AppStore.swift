@@ -62,6 +62,8 @@ final class AppStore {
     var editingProjectID: UUID?
     /// 当前在侧栏聚焦的单个案件 id；nil 表示查看「全部在办案件」。
     var focusedProjectID: UUID?
+    /// 当前通过侧栏案件集导航进入的案件集合；nil 表示未进入案件集。
+    var focusedCaseGroupID: UUID?
     /// 侧栏统一筛选：驱动侧栏行集与全部右侧视图的数据范围。
     var caseFilter = SidebarCaseFilter()
     /// 关系图谱当前聚焦的节点或案件；nil 时由 RelationGraphView 自动解析。
@@ -72,6 +74,8 @@ final class AppStore {
     var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
     var showWorkspaceSettings: Bool = false
+    /// 首次启动的新手引导（也可从设置里重新打开）。
+    var showOnboardingSheet: Bool = false
     /// 待预览确认的案件台账导入文件（由打开面板后置位）。
     var pendingLedgerImport: PendingLedgerImport?
     /// 设置面板初始标签：0 行业模板 / 1 通知与闹钟 / 2 数据备份与导出 / 3 软件更新。
@@ -280,6 +284,10 @@ final class AppStore {
         if let selectedProjectID, project(with: selectedProjectID) == nil { self.selectedProjectID = nil }
         if let selectedPersonID, person(id: selectedPersonID) == nil { self.selectedPersonID = nil }
         if let focusedProjectID, project(with: focusedProjectID) == nil { self.focusedProjectID = nil }
+        if let focusedCaseGroupID,
+           !data.savedCaseGroups.contains(where: { $0.id == focusedCaseGroupID }) {
+            self.focusedCaseGroupID = nil
+        }
         if let editingProjectID, project(with: editingProjectID) == nil { self.editingProjectID = nil }
         switch relationFocus {
         case .some(.node(let id)) where node(with: id) == nil:
@@ -309,8 +317,18 @@ final class AppStore {
         if let fid = focusedProjectID, let focused = project(with: fid) {
             return [focused]
         }
+        if let group = activeCaseGroup {
+            // 案件集只收在办案件：即使开启「显示归档」，组内已归档成员也不进入右侧作用域，
+            // 与侧栏案件集行与计数保持一致。
+            let activeByID = Dictionary(
+                uniqueKeysWithValues: data.projects.filter { !$0.isArchived }.map { ($0.id, $0) }
+            )
+            let groupProjects = group.projectIDs.compactMap { activeByID[$0] }
+            guard caseFilter.isActive else { return groupProjects }
+            return groupProjects.filter { projectMatchesCaseFilter($0) }
+        }
         guard caseFilter.isActive else { return activeProjects }
-        return activeProjects.filter(projectMatchesCaseFilter)
+        return activeProjects.filter { projectMatchesCaseFilter($0) }
     }
 
     /// 侧栏聚焦筛选后的节点列表（供时间轴、列表与聚焦态提醒总览使用）。
@@ -324,9 +342,139 @@ final class AppStore {
         caseFilter = SidebarCaseFilter()
     }
 
-    /// 右侧视图统一使用的筛选摘要（单案聚焦时由各视图展示自己的聚焦提示）。
+    /// 当前案件集（仍存在于数据中的命名分组）。
+    var activeCaseGroup: SavedCaseGroup? {
+        guard let focusedCaseGroupID else { return nil }
+        return data.savedCaseGroups.first { $0.id == focusedCaseGroupID }
+    }
+
+    /// 是否处于任一案件范围（单案、案件集或侧栏筛选）。
+    var hasCaseScope: Bool {
+        focusedProjectID != nil || activeCaseGroup != nil || caseFilter.isActive
+    }
+
+    /// 勾选或取消勾选一个案件。勾选立即退出单案聚焦，让右侧显示勾选集合。
+    func toggleCaseSelection(_ projectID: UUID) {
+        guard project(with: projectID) != nil else { return }
+        if caseFilter.selectedProjectIDs.isEmpty,
+           let focusedID = focusedProjectID {
+            caseFilter.selectedProjectIDs.insert(focusedID)
+            focusedProjectID = nil
+            if !projectBelongsToActiveGroup(focusedID) {
+                focusedCaseGroupID = nil
+            }
+            if focusedID == projectID {
+                return
+            }
+        }
+        if caseFilter.selectedProjectIDs.contains(projectID) {
+            caseFilter.selectedProjectIDs.remove(projectID)
+        } else {
+            caseFilter.selectedProjectIDs.insert(projectID)
+            focusedProjectID = nil
+            if !projectBelongsToActiveGroup(projectID) {
+                focusedCaseGroupID = nil
+            }
+        }
+    }
+
+    /// 从单案聚焦进入多选时，把当前案件作为第一个勾选项，避免首个案件被丢掉。
+    func seedFocusedCaseIntoSelection() {
+        guard caseFilter.selectedProjectIDs.isEmpty,
+              let focusedProjectID,
+              project(with: focusedProjectID) != nil else {
+            return
+        }
+        caseFilter.selectedProjectIDs.insert(focusedProjectID)
+        self.focusedProjectID = nil
+        if !projectBelongsToActiveGroup(focusedProjectID) {
+            focusedCaseGroupID = nil
+        }
+    }
+
+    /// 只清空勾选集合，保留关键词、单位与阶段筛选。
+    func clearCaseSelection() {
+        caseFilter.selectedProjectIDs.removeAll()
+    }
+
+    /// 单案聚焦是更窄的临时状态，进入时清空其他多选案件。
+    func focusSingleCase(_ projectID: UUID) {
+        guard project(with: projectID) != nil else { return }
+        clearCaseSelection()
+        if !projectBelongsToActiveGroup(projectID) {
+            focusedCaseGroupID = nil
+        }
+        focusedProjectID = projectID
+    }
+
+    private func projectBelongsToActiveGroup(_ projectID: UUID) -> Bool {
+        activeCaseGroup?.projectIDs.contains(projectID) == true
+    }
+
+    /// 离开案件作用域：清空单案聚焦、案件集与多选批次，保留关键词等筛选条件。
+    func clearCaseFocus() {
+        focusedProjectID = nil
+        focusedCaseGroupID = nil
+        clearCaseSelection()
+    }
+
+    /// 将当前多选批次保存为可复用的案件集。
+    @discardableResult
+    func saveCaseSelectionGroup(name: String) -> SavedCaseGroup? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let selected = caseFilter.selectedProjectIDs
+        let orderedIDs = data.projects
+            .filter { selected.contains($0.id) && !$0.isArchived }
+            .map(\.id)
+        guard !orderedIDs.isEmpty else { return nil }
+
+        let group = SavedCaseGroup(name: trimmed, projectIDs: orderedIDs)
+        recordUndoSnapshot()
+        data.savedCaseGroups.append(group)
+        focusedCaseGroupID = nil
+        save()
+        return group
+    }
+
+    /// 进入案件集导航（等同打开文件夹）：清空筛选与多选，只显示组内仍在办的案件。
+    func applyCaseGroup(_ groupID: UUID) {
+        guard data.savedCaseGroups.contains(where: { $0.id == groupID }) else {
+            return
+        }
+        // 组内案件可能已全部归档或删除：此时仍然进入案件集，
+        // 侧栏范围条会显示「0 案」并保留「退出」，比点击无反应更容易理解。
+        focusedProjectID = nil
+        focusedCaseGroupID = groupID
+        // 进入案件集即重置范围：残留的 relationFocus 会指向组外案件/节点。
+        relationFocus = nil
+        caseFilter = SidebarCaseFilter()
+    }
+
+    func deleteCaseGroup(_ groupID: UUID) {
+        guard let group = data.savedCaseGroups.first(where: { $0.id == groupID }) else {
+            return
+        }
+        recordUndoSnapshot()
+        let isCurrentlyFocused = focusedCaseGroupID == groupID
+        let wasSelectedAsBatch = caseFilter.selectedProjectIDs == Set(group.projectIDs)
+        data.savedCaseGroups.removeAll { $0.id == groupID }
+        if isCurrentlyFocused {
+            focusedCaseGroupID = nil
+        }
+        if wasSelectedAsBatch {
+            clearCaseSelection()
+        }
+        save()
+    }
+
+    /// 右侧视图统一使用的范围摘要（单案聚焦时由各视图展示自己的聚焦提示）。
     var activeScopeSummary: String? {
-        guard focusedProjectID == nil, caseFilter.isActive else { return nil }
+        guard focusedProjectID == nil else { return nil }
+        if let group = activeCaseGroup {
+            return "案件集：\(group.name)"
+        }
+        guard caseFilter.isActive else { return nil }
         return caseFilter.summaryText
     }
 
@@ -355,9 +503,16 @@ final class AppStore {
     }
 
     /// 侧栏与右侧视图共用的唯一案件匹配实现。
-    func projectMatchesCaseFilter(_ project: Project) -> Bool {
+    func projectMatchesCaseFilter(
+        _ project: Project,
+        applyingSelection: Bool = true
+    ) -> Bool {
         guard caseFilter.isActive else { return true }
         ensureIndexCache()
+
+        if applyingSelection, !caseFilter.selectedProjectIDs.isEmpty {
+            guard caseFilter.selectedProjectIDs.contains(project.id) else { return false }
+        }
 
         if let unit = caseFilter.unit {
             let projectUnit = project.ledgerRegistrationUnit?
@@ -925,6 +1080,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        focusedCaseGroupID = nil
         resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
@@ -946,6 +1102,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        focusedCaseGroupID = nil
         resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
@@ -1165,6 +1322,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        focusedCaseGroupID = nil
         resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
@@ -1181,6 +1339,7 @@ final class AppStore {
         selectedNodeID = nil
         selectedProjectID = nil
         focusedProjectID = nil
+        focusedCaseGroupID = nil
         resetCaseFilter()
         relationFocus = nil
         editingProjectID = nil
@@ -1457,6 +1616,7 @@ final class AppStore {
         }
         if wasEmpty {
             focusedProjectID = nil
+            focusedCaseGroupID = nil
             selectedNodeID = nil
             selectedProjectID = nil
         }
@@ -2098,6 +2258,9 @@ final class AppStore {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
         recordUndoSnapshot()
         data.projects[index].isArchived.toggle()
+        if data.projects[index].isArchived {
+            caseFilter.selectedProjectIDs.remove(projectID)
+        }
         save()
     }
 
@@ -2120,6 +2283,7 @@ final class AppStore {
                 || !remainingLinkIDs.contains($0.linkID)
         }
         data.projects.removeAll { $0.id == projectID }
+        caseFilter.selectedProjectIDs.remove(projectID)
         if selectedProjectID == projectID { selectedProjectID = nil }
         if focusedProjectID == projectID { focusedProjectID = nil }
         if let selectedNodeID, removedNodeIDs.contains(selectedNodeID) {

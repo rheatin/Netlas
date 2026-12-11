@@ -57,6 +57,7 @@ struct DeadlineInboxView: View {
     private var populatedBody: some View {
         let now = minuteQuantizedNow()
         let focusedProject = store.focusedProjectID.flatMap { store.project(with: $0) }
+        let focusedGroup = store.activeCaseGroup
         let focusedID = focusedProject?.id
 
         let snapshot = snapshotMemo.resolve(
@@ -98,6 +99,8 @@ struct DeadlineInboxView: View {
 
                         if let focusedProject {
                             focusCaseBanner(focusedProject)
+                        } else if let focusedGroup {
+                            groupScopeBanner(focusedGroup, activeCaseCount: activeCaseCount)
                         } else if store.caseFilter.isActive {
                             sidebarFilterBanner(activeCaseCount: activeCaseCount)
                         }
@@ -122,12 +125,20 @@ struct DeadlineInboxView: View {
                         } description: {
                             Text(
                                 focusedProject.map { "「\($0.name)」当前在可控范围内。" }
-                                    ?? (store.caseFilter.isActive
-                                        ? "当前侧栏筛选下没有紧急事项。"
-                                        : "所有\(store.vocabulary.allProjectsTitle)均在可控范围内。")
+                                    ?? (focusedGroup != nil
+                                        ? "案件集「\(focusedGroup?.name ?? "")」当前没有紧急事项。"
+                                        : (store.caseFilter.isActive
+                                            ? "当前侧栏筛选下没有紧急事项。"
+                                            : "所有\(store.vocabulary.allProjectsTitle)均在可控范围内。"))
                             )
                         } actions: {
-                            if store.caseFilter.isActive && focusedProject == nil {
+                            if focusedGroup != nil {
+                                Button("退出案件集") {
+                                    store.clearCaseFocus()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            } else if store.caseFilter.isActive && focusedProject == nil {
                                 Button("清除侧栏筛选") {
                                     store.resetCaseFilter()
                                 }
@@ -210,6 +221,7 @@ struct DeadlineInboxView: View {
         var hasher = Hasher()
         hasher.combine(store.dataRevision)
         hasher.combine(focusedID)
+        hasher.combine(store.focusedCaseGroupID)
         hasher.combine(store.showArchivedProjects)
         hasher.combine(store.caseFilter)
         hasher.combine(Int(floor(now.timeIntervalSinceReferenceDate / 60)))
@@ -220,7 +232,7 @@ struct DeadlineInboxView: View {
         let scopedProjectIDs: Set<UUID>?
         if let focusedID {
             scopedProjectIDs = [focusedID]
-        } else if store.caseFilter.isActive {
+        } else if store.focusedCaseGroupID != nil || store.caseFilter.isActive {
             scopedProjectIDs = Set(store.scopedProjects.map(\.id))
         } else {
             scopedProjectIDs = nil
@@ -324,12 +336,15 @@ struct DeadlineInboxView: View {
     }
 
     private func focusCaseBanner(_ project: Project) -> some View {
-        HStack(spacing: 10) {
+        let group = store.activeCaseGroup
+        return HStack(spacing: 10) {
             Circle()
                 .fill(project.displayColor)
                 .frame(width: 8, height: 8)
 
-            Text("正在聚焦「\(project.name)」")
+            Text(group == nil
+                ? "正在聚焦「\(project.name)」"
+                : "案件集「\(group?.name ?? "")」· 正在查看「\(project.name)」")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -348,7 +363,9 @@ struct DeadlineInboxView: View {
                     store.focusedProjectID = nil
                 }
             } label: {
-                Text("查看全部\(store.vocabulary.projectNoun)")
+                Text(group == nil
+                    ? "查看全部\(store.vocabulary.projectNoun)"
+                    : "返回案件集")
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.bordered)
@@ -383,6 +400,37 @@ struct DeadlineInboxView: View {
                 store.resetCaseFilter()
             } label: {
                 Text("清除筛选")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.08), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
+        }
+    }
+
+    private func groupScopeBanner(_ group: SavedCaseGroup, activeCaseCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text("案件集「\(group.name)」 · 共 \(activeCaseCount) 件\(store.vocabulary.projectNoun)")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button {
+                store.clearCaseFocus()
+            } label: {
+                Text("退出案件集")
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(.bordered)

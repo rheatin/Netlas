@@ -6,35 +6,50 @@ import SwiftUI
 struct SidebarView: View {
     @Bindable var store: AppStore
     @Binding var currentView: AppView
+    @Environment(\.showOnboardingTour) private var showOnboardingTour
 
     @State private var lastNonInboxView: AppView = .network
     @FocusState private var isSearchFocused: Bool
     @State private var showNewProjectSheet = false
     @State private var pendingDeleteProject: Project?
-    @State private var groupByUnit = true
-    @State private var expandedUnits: Set<String> = []
-    @State private var collapsedUnits: Set<String> = []
-
-    private static let unassignedUnitLabel = "其他 / 未填单位"
+    @State private var isMultiSelectMode = false
+    @State private var showSaveGroupAlert = false
+    @State private var newGroupName = ""
 
     var body: some View {
         let now = minuteQuantizedNow()
         let activeCases = store.data.projects.filter { !$0.isArchived }
         let archivedCases = store.data.projects.filter(\.isArchived)
         let statsByProject = projectNodeStatsByID(now: now)
+        let focusedGroup = store.activeCaseGroup
 
         let availableUnits = unitItems(from: activeCases)
         let availableStages = store.availableCaseStages()
         let unassignedActiveCount = activeCases.filter {
             projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
         }.count
-        let visibleActiveCases = activeCases.filter(store.projectMatchesCaseFilter)
-        let visibleArchivedCases = archivedCases.filter(store.projectMatchesCaseFilter)
-        let visibleUnitGroups = unitGroups(from: visibleActiveCases)
-        let shouldGroupActive = groupByUnit
-            && store.caseFilter.unit == nil
-            && availableUnits.count >= 2
-            && activeCases.count >= 12
+        let visibleActiveCases: [Project] = {
+            if let focusedGroup {
+                let activeByID = Dictionary(uniqueKeysWithValues: activeCases.map { ($0.id, $0) })
+                return focusedGroup.projectIDs.compactMap { activeByID[$0] }.filter {
+                    store.projectMatchesCaseFilter($0, applyingSelection: false)
+                }
+            }
+            return activeCases.filter {
+                store.projectMatchesCaseFilter($0, applyingSelection: false)
+            }
+        }()
+        let visibleArchivedCases: [Project] = {
+            if let focusedGroup {
+                let archivedByID = Dictionary(uniqueKeysWithValues: archivedCases.map { ($0.id, $0) })
+                return focusedGroup.projectIDs.compactMap { archivedByID[$0] }.filter {
+                    store.projectMatchesCaseFilter($0, applyingSelection: false)
+                }
+            }
+            return archivedCases.filter {
+                store.projectMatchesCaseFilter($0, applyingSelection: false)
+            }
+        }()
         let urgentCount = store.urgentBadgeCount(now: now)
         let hasOverdue = !store.overdueNodes(now: now).isEmpty
 
@@ -49,12 +64,14 @@ struct SidebarView: View {
                     badgeEmphasis: true,
                     isSelected: currentView == .inbox && store.focusedProjectID == nil,
                     action: {
-                        store.focusedProjectID = nil
+                        store.clearCaseFocus()
+                        isMultiSelectMode = false
                         currentView = .inbox
                     }
                 )
                 .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
                 .listRowSeparator(.hidden)
+                .onboardingTourAnchor(.reminders)
 
                 SidebarNavRow(
                     icon: "square.stack.3d.up.fill",
@@ -65,9 +82,11 @@ struct SidebarView: View {
                     badgeEmphasis: false,
                     isSelected: currentView != .inbox
                         && currentView != .persons
-                        && store.focusedProjectID == nil,
+                        && store.focusedProjectID == nil
+                        && store.focusedCaseGroupID == nil,
                     action: {
-                        store.focusedProjectID = nil
+                        store.clearCaseFocus()
+                        isMultiSelectMode = false
                         if currentView == .inbox || currentView == .persons {
                             currentView = lastNonInboxView
                         }
@@ -75,6 +94,33 @@ struct SidebarView: View {
                 )
                 .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
                 .listRowSeparator(.hidden)
+
+                ForEach(store.data.savedCaseGroups) { group in
+                    SidebarNavRow(
+                        icon: "folder.fill",
+                        iconColor: .accentColor,
+                        title: group.name,
+                        badgeText: "\(savedGroupValidCount(group))",
+                        badgeColor: .secondary,
+                        badgeEmphasis: false,
+                        isSelected: isSavedGroupSelected(group),
+                        action: {
+                            store.applyCaseGroup(group.id)
+                            isMultiSelectMode = false
+                            if currentView == .inbox || currentView == .persons {
+                                currentView = lastNonInboxView
+                            }
+                        }
+                    )
+                    .contextMenu {
+                        Button("删除案件集", role: .destructive) {
+                            store.deleteCaseGroup(group.id)
+                            isMultiSelectMode = false
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
+                    .listRowSeparator(.hidden)
+                }
 
                 SidebarNavRow(
                     icon: "person.2.fill",
@@ -85,7 +131,8 @@ struct SidebarView: View {
                     badgeEmphasis: false,
                     isSelected: currentView == .persons && store.focusedProjectID == nil,
                     action: {
-                        store.focusedProjectID = nil
+                        store.clearCaseFocus()
+                        isMultiSelectMode = false
                         currentView = .persons
                     }
                 )
@@ -106,26 +153,6 @@ struct SidebarView: View {
                         .padding(.vertical, 6)
                         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
                         .listRowSeparator(.hidden)
-                } else if shouldGroupActive {
-                    ForEach(visibleUnitGroups) { group in
-                        DisclosureGroup(
-                            isExpanded: unitExpansionBinding(
-                                for: group.unit,
-                                defaultExpanded: visibleActiveCases.count <= 24
-                            )
-                        ) {
-                            ForEach(group.projects) { project in
-                                activeCaseRow(for: project, statsByProject: statsByProject)
-                            }
-                        } label: {
-                            Text("\(unitDisplayLabel(group.unit)) (\(group.projects.count))")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-                        .listRowSeparator(.hidden)
-                    }
                 } else {
                     ForEach(visibleActiveCases) { project in
                         activeCaseRow(for: project, statsByProject: statsByProject)
@@ -133,16 +160,15 @@ struct SidebarView: View {
                 }
             } header: {
                 activeSectionHeader(
-                    activeCount: activeCases.count,
-                    canGroup: availableUnits.count >= 2
+                    activeCount: focusedGroup == nil ? activeCases.count : visibleActiveCases.count
                 )
             }
 
             if !archivedCases.isEmpty && (store.caseFilter.isActive || !visibleArchivedCases.isEmpty) {
                 Section {
                     DisclosureGroup(
-                        "\(store.vocabulary.archivedProjectsTitle) (\(archivedCases.count))",
-                        isExpanded: store.caseFilter.isActive
+                        "\(store.vocabulary.archivedProjectsTitle) (\(focusedGroup == nil ? archivedCases.count : visibleArchivedCases.count))",
+                        isExpanded: store.caseFilter.hasFilterCriteria
                             ? Binding.constant(true)
                             : $store.showArchivedProjects
                     ) {
@@ -153,7 +179,8 @@ struct SidebarView: View {
                                 isSelected: store.focusedProjectID == project.id,
                                 projectNoun: store.vocabulary.projectNoun,
                                 onSelect: {
-                                    store.focusedProjectID = project.id
+                                    store.focusSingleCase(project.id)
+                                    isMultiSelectMode = false
                                     if currentView == .inbox || currentView == .persons {
                                         currentView = lastNonInboxView
                                     }
@@ -193,8 +220,21 @@ struct SidebarView: View {
                         availableStages: availableStages
                     )
                 }
-                if store.caseFilter.isActive {
+                if let focusedGroup {
+                    groupScopeBar(focusedGroup)
+                }
+                if store.caseFilter.isActive || isMultiSelectMode {
                     activeFilterSyncBar(activeCount: store.scopedProjects.count)
+                }
+                if !store.caseFilter.selectedProjectIDs.isEmpty {
+                    if let group = matchingSavedGroup {
+                        savedGroupIndicator(group)
+                    } else {
+                        saveCaseGroupButton
+                    }
+                } else if showOnboardingTour {
+                    saveCaseGroupButton
+                        .disabled(true)
                 }
             }
         }
@@ -207,12 +247,31 @@ struct SidebarView: View {
             }
         }
         .onChange(of: currentView) { _, newValue in
+            if newValue == .persons {
+                store.clearCaseFocus()
+                isMultiSelectMode = false
+            }
             if AppView.workspaceViews.contains(newValue) {
                 lastNonInboxView = newValue
             }
         }
         .sheet(isPresented: $showNewProjectSheet) {
             ProjectEditorSheet(store: store)
+        }
+        .alert("保存为案件集", isPresented: $showSaveGroupAlert) {
+            TextField("分组名称", text: $newGroupName)
+            Button("取消", role: .cancel) {
+                newGroupName = ""
+            }
+            Button("保存") {
+                _ = store.saveCaseSelectionGroup(name: newGroupName)
+                newGroupName = ""
+            }
+        } message: {
+            Text(
+                "将当前 \(store.caseFilter.selectedProjectIDs.count) 个案件"
+                    + "保存到「全部」下方的案件集。"
+            )
         }
         .confirmationDialog(
             "删除\(store.vocabulary.projectNoun)「\(pendingDeleteProject?.name ?? "")」？",
@@ -270,6 +329,8 @@ struct SidebarView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.65), in: Capsule())
+        // 锚点贴在内胶囊上：外扩的聚光框只包住搜索框，不会压到下一行筛选条。
+        .onboardingTourAnchor(.sidebarFilters)
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -382,20 +443,47 @@ struct SidebarView: View {
     }
 
     private func activeFilterSyncBar(activeCount: Int) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "arrow.right.circle.fill")
+        let selectedCount = store.caseFilter.selectedProjectIDs.count
+        return HStack(spacing: 5) {
+            Image(systemName: selectedCount > 0
+                ? "checkmark.square.fill"
+                : "arrow.right.circle.fill")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Color.accentColor)
 
-            Text("右侧已同步：\(activeCount) 件")
+            Text(selectedCount > 0
+                ? "已选 \(selectedCount) 案 · 右侧已同步"
+                : (isMultiSelectMode
+                    ? "多选模式：单击在办案件加入或移出聚焦"
+                    : "右侧已同步：\(activeCount) 件"))
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
 
+            if selectedCount > 0 {
+                Button("取消多选") {
+                    store.clearCaseSelection()
+                    isMultiSelectMode = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .help("取消多选案件，保留其他筛选条件")
+            } else {
+                Text(isMultiSelectMode ? "点「完成」退出" : "按住 ⌘ 点选，或点「多选」")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .help(isMultiSelectMode
+                        ? "单击案件加入或移出多选；点「完成」退出多选模式"
+                        : "按住 Command 键点案件即多选；也可点「多选」进入多选模式")
+            }
+
             Button("清除") {
                 store.resetCaseFilter()
+                isMultiSelectMode = false
             }
             .buttonStyle(.plain)
             .font(.system(size: 10.5, weight: .semibold))
@@ -406,20 +494,94 @@ struct SidebarView: View {
         .padding(.bottom, 6)
     }
 
+    private func groupScopeBar(_ group: SavedCaseGroup) -> some View {
+        let focusedCaseName = store.focusedProjectID
+            .flatMap { store.project(with: $0)?.name }
+        let scopeText = focusedCaseName.map {
+            "案件集：\(group.name) · \(savedGroupValidCount(group)) 案 · 查看「\($0)」"
+        } ?? "案件集：\(group.name) · \(savedGroupValidCount(group)) 案"
+        return HStack(spacing: 5) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text(scopeText)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button("退出") {
+                store.clearCaseFocus()
+                isMultiSelectMode = false
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .help("退出案件集，回到全部在办案件")
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+
+    private var saveCaseGroupButton: some View {
+        Button {
+            newGroupName = ""
+            showSaveGroupAlert = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("保存为案件集…")
+                    .font(.system(size: 10.5, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(
+                cornerRadius: 8,
+                style: .continuous
+            ))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+        .help("将当前多选案件保存为命名案件集")
+        .onboardingTourAnchor(.caseSets)
+    }
+
+    private func savedGroupIndicator(_ group: SavedCaseGroup) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+            Text("已保存为「\(group.name)」")
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(
+            cornerRadius: 8,
+            style: .continuous
+        ))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
+    }
+
+    private var matchingSavedGroup: SavedCaseGroup? {
+        let selected = store.caseFilter.selectedProjectIDs
+        guard !selected.isEmpty else { return nil }
+        return store.data.savedCaseGroups.first { Set($0.projectIDs) == selected }
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 8) {
-                Button {
-                    showNewProjectSheet = true
-                } label: {
-                    Label(store.vocabulary.newProjectTitle, systemImage: "plus")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-
                 Menu {
                     Button {
                         store.beginLedgerImportFromPanel()
@@ -448,6 +610,17 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize()
                 .help("导入或导出案件台账 (.xlsx)")
+                .onboardingTourAnchor(.ledger)
+
+                Button {
+                    showNewProjectSheet = true
+                } label: {
+                    Label(store.vocabulary.newProjectTitle, systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
 
                 Spacer()
 
@@ -461,6 +634,7 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("行业模板、备份与更新设置（⌘,）")
+                .onboardingTourAnchor(.settings)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -479,48 +653,57 @@ struct SidebarView: View {
             .padding(.top, 4)
     }
 
-    private func activeSectionHeader(activeCount: Int, canGroup: Bool) -> some View {
-        HStack(alignment: .center, spacing: 5) {
+    private func activeSectionHeader(activeCount: Int) -> some View {
+        let selectionCount = store.caseFilter.selectedProjectIDs.count
+        let isSelectionActive = isMultiSelectMode || selectionCount > 0
+        return HStack(alignment: .center, spacing: 5) {
             sectionCaption("\(store.vocabulary.activeProjectsTitle) (\(activeCount))")
             Spacer(minLength: 4)
-            if canGroup {
-                Button {
-                    groupByUnit.toggle()
-                } label: {
-                    Image(systemName: groupByUnit ? "folder" : "list.bullet")
-                        .font(.system(size: 11, weight: .medium))
+            Button {
+                if isMultiSelectMode {
+                    isMultiSelectMode = false
+                } else {
+                    isMultiSelectMode = true
+                    store.seedFocusedCaseIntoSelection()
                 }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .help(groupByUnit ? "按登记单位分组显示" : "平铺显示全部案件")
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: isSelectionActive
+                        ? "checkmark.circle.fill"
+                        : "checkmark.circle")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(
+                        isMultiSelectMode
+                            ? "完成"
+                            : (selectionCount > 0 ? "多选 (\(selectionCount))" : "多选")
+                    )
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .foregroundStyle(isSelectionActive ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    isSelectionActive
+                        ? Color.accentColor.opacity(0.12)
+                        : Color.primary.opacity(0.05),
+                    in: Capsule()
+                )
             }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help(isMultiSelectMode
+                ? "退出多选，单击案件恢复单案聚焦"
+                : (selectionCount > 0
+                    ? "已选 \(selectionCount) 案；点击继续多选，普通单击其他案件将只聚焦该案"
+                    : "按住 ⌘ 点案件直接多选；也可点此进入多选模式"))
         }
         .padding(.trailing, 8)
+        .onboardingTourAnchor(.multiSelect)
     }
 
     private var unitFilterLabel: String {
         guard let unit = store.caseFilter.unit else { return "全部单位" }
         return unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
-    }
-
-    private func unitExpansionBinding(for unit: String, defaultExpanded: Bool) -> Binding<Bool> {
-        Binding(
-            get: {
-                if store.caseFilter.isActive { return true }
-                if expandedUnits.contains(unit) { return true }
-                if collapsedUnits.contains(unit) { return false }
-                return defaultExpanded
-            },
-            set: { isExpanded in
-                if isExpanded {
-                    collapsedUnits.remove(unit)
-                    expandedUnits.insert(unit)
-                } else {
-                    expandedUnits.remove(unit)
-                    collapsedUnits.insert(unit)
-                }
-            }
-        )
     }
 
     private func activeCaseRow(
@@ -535,12 +718,18 @@ struct SidebarView: View {
             doneCount: stats.done,
             overdueCount: stats.overdue,
             isSelected: store.focusedProjectID == project.id,
+            isMultiSelected: store.caseFilter.selectedProjectIDs.contains(project.id),
+            isMultiSelectMode: isMultiSelectMode,
             projectNoun: store.vocabulary.projectNoun,
             onSelect: {
-                store.focusedProjectID = project.id
+                store.focusSingleCase(project.id)
+                isMultiSelectMode = false
                 if currentView == .inbox || currentView == .persons {
                     currentView = lastNonInboxView
                 }
+            },
+            onToggleSelection: {
+                store.toggleCaseSelection(project.id)
             },
             onCreateNode: {
                 _ = store.addNode(projectID: project.id)
@@ -568,8 +757,17 @@ struct SidebarView: View {
         return unit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : unit
     }
 
-    private func unitDisplayLabel(_ unit: String) -> String {
-        unit == SidebarCaseFilter.unassignedUnitKey ? Self.unassignedUnitLabel : unit
+    private func savedGroupValidCount(_ group: SavedCaseGroup) -> Int {
+        group.projectIDs.reduce(into: 0) { count, projectID in
+            guard let project = store.project(with: projectID), !project.isArchived else {
+                return
+            }
+            count += 1
+        }
+    }
+
+    private func isSavedGroupSelected(_ group: SavedCaseGroup) -> Bool {
+        store.focusedCaseGroupID == group.id
     }
 
     private func unitItems(from projects: [Project]) -> [SidebarUnitItem] {
@@ -589,20 +787,6 @@ struct SidebarView: View {
         if rhs.unit == SidebarCaseFilter.unassignedUnitKey { return true }
         if lhs.count != rhs.count { return lhs.count > rhs.count }
         return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
-    }
-
-    private func unitGroups(from projects: [Project]) -> [SidebarUnitGroup] {
-        let grouped = Dictionary(grouping: projects, by: projectUnitKey)
-        return grouped.map {
-            SidebarUnitGroup(unit: $0.key, projects: $0.value)
-        }.sorted { lhs, rhs in
-            if lhs.unit == SidebarCaseFilter.unassignedUnitKey { return false }
-            if rhs.unit == SidebarCaseFilter.unassignedUnitKey { return true }
-            if lhs.projects.count != rhs.projects.count {
-                return lhs.projects.count > rhs.projects.count
-            }
-            return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
-        }
     }
 
     // MARK: - Workspace Rows
@@ -642,7 +826,8 @@ struct SidebarView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
-            store.focusedProjectID = nil
+            store.clearCaseFocus()
+            isMultiSelectMode = false
             currentView = .inbox
         }
         .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
@@ -680,7 +865,8 @@ struct SidebarView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
-            store.focusedProjectID = nil
+            store.clearCaseFocus()
+            isMultiSelectMode = false
             currentView = .persons
         }
         .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
@@ -688,7 +874,10 @@ struct SidebarView: View {
     }
 
     private func allCasesNavRow(activeCaseCount: Int) -> some View {
-        let isSelected = currentView != .inbox && currentView != .persons && store.focusedProjectID == nil
+        let isSelected = currentView != .inbox
+            && currentView != .persons
+            && store.focusedProjectID == nil
+            && store.focusedCaseGroupID == nil
         let isHovered = false
 
         return HStack(spacing: 9) {
@@ -716,7 +905,8 @@ struct SidebarView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
-            store.focusedProjectID = nil
+            store.clearCaseFocus()
+            isMultiSelectMode = false
             if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
@@ -843,7 +1033,8 @@ struct SidebarView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture {
-            store.focusedProjectID = project.id
+            store.focusSingleCase(project.id)
+            isMultiSelectMode = false
             if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
@@ -909,7 +1100,8 @@ struct SidebarView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
-            store.focusedProjectID = project.id
+            store.focusSingleCase(project.id)
+            isMultiSelectMode = false
             if currentView == .inbox || currentView == .persons {
                 currentView = lastNonInboxView
             }
@@ -1009,12 +1201,6 @@ private struct SidebarUnitItem: Identifiable {
     var id: String { unit }
 }
 
-private struct SidebarUnitGroup: Identifiable {
-    let unit: String
-    let projects: [Project]
-    var id: String { unit }
-}
-
 private struct SidebarRowSelectionBackground: View {
     let isSelected: Bool
     let isHovered: Bool
@@ -1103,8 +1289,11 @@ private struct SidebarActiveCaseRow: View {
     let doneCount: Int
     let overdueCount: Int
     let isSelected: Bool
+    let isMultiSelected: Bool
+    let isMultiSelectMode: Bool
     let projectNoun: String
     let onSelect: () -> Void
+    let onToggleSelection: () -> Void
     let onCreateNode: () -> Void
     let onEdit: () -> Void
     let onFocusGraph: () -> Void
@@ -1144,6 +1333,14 @@ private struct SidebarActiveCaseRow: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+
+                    if isMultiSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .fixedSize()
+                            .help("已加入多选聚焦")
+                    }
 
                     Spacer(minLength: 4)
 
@@ -1229,15 +1426,29 @@ private struct SidebarActiveCaseRow: View {
         .padding(.vertical, 7)
         .background {
             SidebarRowSelectionBackground(
-                isSelected: isSelected,
+                isSelected: isSelected || isMultiSelected,
                 isHovered: isHovered,
                 cornerRadius: 10
             )
         }
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture(perform: onSelect)
+        .onTapGesture {
+            if isMultiSelectMode || NSEvent.modifierFlags.contains(.command) {
+                onToggleSelection()
+            } else {
+                onSelect()
+            }
+        }
         .onHover { isHovered = $0 }
+        .help(isMultiSelectMode
+            ? "单击加入或移出多选聚焦"
+            : "单击聚焦此案；开启多选后单击即可加选，按住 Command 也可多选")
         .contextMenu {
+            Button(
+                isMultiSelected ? "移出多选聚焦" : "加入多选聚焦",
+                action: onToggleSelection
+            )
+            Divider()
             Button("在关系图谱中查看", action: onFocusGraph)
             Button("新建节点", action: onCreateNode)
             Button("编辑\(projectNoun)信息", action: onEdit)

@@ -95,6 +95,7 @@ struct NodeListView: View {
         var hasher = Hasher()
         hasher.combine(store.dataRevision)
         hasher.combine(store.focusedProjectID)
+        hasher.combine(store.focusedCaseGroupID)
         hasher.combine(store.showArchivedProjects)
         hasher.combine(store.caseFilter)
         hasher.combine(trimmedQuery)
@@ -120,21 +121,30 @@ struct NodeListView: View {
             Divider()
 
             if store.scopedNodes.isEmpty {
+                let focusedGroup = store.activeCaseGroup
+                let isGrouped = store.focusedProjectID == nil && focusedGroup != nil
                 ContentUnavailableView {
                     Label(
-                        store.caseFilter.isActive
-                            ? "当前侧栏筛选下没有匹配节点"
-                            : "还没有节点",
+                        isGrouped
+                            ? "案件集「\(focusedGroup?.name ?? "")」暂无节点"
+                            : (store.caseFilter.isActive
+                                ? "当前侧栏筛选下没有匹配节点"
+                                : "还没有节点"),
                         systemImage: "list.bullet"
                     )
                 } description: {
                     Text(
-                        store.caseFilter.isActive
-                            ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
-                            : "新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。"
+                        isGrouped
+                            ? "组内案件可能已归档或尚无节点，可退出案件集查看全部案件。"
+                            : (store.caseFilter.isActive
+                                ? "清除侧栏筛选，或调整关键词、单位、阶段与仅待办条件。"
+                                : "新建一个节点，开始规划\(store.vocabulary.projectNoun)程序与期限。")
                     )
                 } actions: {
-                    if store.caseFilter.isActive {
+                    if isGrouped {
+                        Button("退出案件集") { store.clearCaseFocus() }
+                            .buttonStyle(.bordered)
+                    } else if store.caseFilter.isActive {
                         Button("清除侧栏筛选") { store.resetCaseFilter() }
                             .buttonStyle(.bordered)
                     }
@@ -541,6 +551,7 @@ struct NodeListView: View {
             .help("将当前筛选与排序下的节点明细导出为 Excel (.xlsx)")
 
             if let focusedID = store.focusedProjectID, let focusedProject = store.project(with: focusedID) {
+                let group = store.activeCaseGroup
                 Button {
                     withAnimation(.snappy(duration: 0.18)) {
                         store.focusedProjectID = nil
@@ -550,7 +561,9 @@ struct NodeListView: View {
                         Circle()
                             .fill(focusedProject.displayColor)
                             .frame(width: 6.5, height: 6.5)
-                        Text("查看全部\(store.vocabulary.projectNoun)")
+                        Text(group == nil
+                            ? "查看全部\(store.vocabulary.projectNoun)"
+                            : "返回案件集")
                             .font(.system(size: 12, weight: .medium))
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
@@ -566,7 +579,35 @@ struct NodeListView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("退出「\(focusedProject.name)」聚焦，显示\(store.vocabulary.allProjectsTitle)")
+                .help(group == nil
+                    ? "退出「\(focusedProject.name)」聚焦，显示\(store.vocabulary.allProjectsTitle)"
+                    : "返回案件集「\(group?.name ?? "")」总览")
+            } else if let group = store.activeCaseGroup {
+                Button {
+                    store.clearCaseFocus()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.accentColor)
+                        Text("案件集：\(group.name) · \(store.scopedProjects.count) 案")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("退出案件集，显示全部在办案件节点")
             } else if store.caseFilter.isActive {
                 Button {
                     store.resetCaseFilter()

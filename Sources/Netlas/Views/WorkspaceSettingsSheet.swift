@@ -99,6 +99,20 @@ struct WorkspaceSettingsSheet: View {
             Spacer()
             Button {
                 dismiss()
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(320))
+                    // 第一步高亮的是顶部视图切换器：先回到有该工具栏的工作视图，
+                    // 否则停在提醒总览/人员库时锚点不存在，只能退化成兜底卡片。
+                    store.requestedView = .network
+                    store.showOnboardingSheet = true
+                }
+            } label: {
+                Label("新手引导", systemImage: "sparkles")
+            }
+            .controlSize(.small)
+            .help("重新查看导入、案件集与四个视图的完整引导")
+            Button {
+                dismiss()
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 16))

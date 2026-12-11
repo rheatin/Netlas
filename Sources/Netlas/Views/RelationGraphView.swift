@@ -113,7 +113,8 @@ struct RelationGraphView: View {
     }
 
     private var defaultFocus: RelationFocus? {
-        let prefersScoped = store.focusedProjectID == nil && store.caseFilter.isActive
+        let prefersScoped = store.focusedProjectID == nil
+            && (store.activeCaseGroup != nil || store.caseFilter.isActive)
         if let selectedNodeID = store.selectedNodeID,
            store.node(with: selectedNodeID) != nil,
            !prefersScoped || store.scopedNodes.contains(where: { $0.id == selectedNodeID }) {
@@ -123,12 +124,10 @@ struct RelationGraphView: View {
             return .project(focusedProjectID)
         }
 
-        let nodePool = prefersScoped && !store.scopedNodes.isEmpty
-            ? store.scopedNodes
-            : store.data.nodes
-        let projectPool = prefersScoped && !store.scopedProjects.isEmpty
-            ? store.scopedProjects
-            : store.data.projects
+        // 案件集 / 侧栏筛选生效时严格使用范围内数据：范围为空则返回 nil，
+        // 由视图显示空态，绝不回退到组外全量数据。
+        let nodePool = prefersScoped ? store.scopedNodes : store.data.nodes
+        let projectPool = prefersScoped ? store.scopedProjects : store.data.projects
         let degrees = linkDegreeByNode()
         if let hub = nodePool.sorted(by: { lhs, rhs in
             let lhsDegree = degrees[lhs.id] ?? 0
@@ -145,8 +144,10 @@ struct RelationGraphView: View {
     }
 
     private var defaultProjectID: UUID? {
-        if store.focusedProjectID == nil && store.caseFilter.isActive {
-            return store.scopedProjects.first?.id ?? store.data.projects.first?.id
+        if store.focusedProjectID == nil
+            && (store.activeCaseGroup != nil || store.caseFilter.isActive) {
+            // 范围内为空时不给默认案件，避免把视图拉回组外全量数据。
+            return store.scopedProjects.first?.id
         }
         return store.data.projects.first?.id
     }

@@ -12,8 +12,11 @@ struct ContentView: View {
     @State private var lastInspectorNodeID: UUID?
     @State private var safetyBannerDismissed = false
     @State private var dismissedUpdateVersion: String?
+    @State private var showUpdateToast = false
+    @State private var onboardingAnchors: [String: CGRect] = [:]
     /// 窗口尺寸保存的防抖任务（拖动改尺寸时只在停稳后写一次，见 saveWindowSize）。
     @State private var windowSizeSaveTask: Task<Void, Never>?
+    @AppStorage(OnboardingTourStorage.versionKey) private var onboardingVersion = 0
     @AppStorage("netlas.windowWidth") private var storedWidth: Double = 1280
     @AppStorage("netlas.windowHeight") private var storedHeight: Double = 800
 
@@ -72,10 +75,6 @@ struct ContentView: View {
                             if let message = store.safetyBannerMessage, !safetyBannerDismissed {
                                 safetyBanner(message)
                             }
-                            if case .available(let info) = updater.state,
-                               dismissedUpdateVersion != info.version {
-                                updateAvailableBanner(info)
-                            }
                         }
                         .padding(.top, 8)
                         .padding(.horizontal, 12)
@@ -88,6 +87,7 @@ struct ContentView: View {
             .clipped()
         }
         .frame(minWidth: 1100, minHeight: 700)
+        .environment(\.showOnboardingTour, bindableStore.showOnboardingSheet)
         .onExitCommand {
             store.selectedNodeID = nil
         }
@@ -101,6 +101,7 @@ struct ContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .onboardingTourAnchor(.viewSwitcher)
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
@@ -110,6 +111,7 @@ struct ContentView: View {
                     Label("快速定位", systemImage: "magnifyingglass")
                 }
                 .help("快速定位（⌘K）")
+                .onboardingTourAnchor(.quickJump)
 
                 Menu {
                     ForEach(store.activeProjects) { project in
@@ -125,8 +127,10 @@ struct ContentView: View {
                     Label("新建", systemImage: "plus")
                 }
                 .help("新建（⌘N）")
+                .onboardingTourAnchor(.new)
 
                 InspectorToggleButton(store: store, lastInspectorNodeID: $lastInspectorNodeID)
+                    .onboardingTourAnchor(.inspector)
             }
         }
         .onChange(of: currentView) { _, newValue in
@@ -148,8 +152,13 @@ struct ContentView: View {
             applyDebugLaunchArgs()
             restoreWindowSize()
             updater.startAutoCheckTimer()
+            handleUpdateStateChange(updater.state)
             store.startAlarmTicker()
             PerfProbe.runIfRequested(store: store)
+            if onboardingVersion < 1, !shouldSkipOnboarding {
+                currentView = .network
+                store.showOnboardingSheet = true
+            }
             if let requestedView = store.requestedView {
                 currentView = requestedView
                 store.requestedView = nil
@@ -178,6 +187,9 @@ struct ContentView: View {
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
+        }
+        .onChange(of: updater.state) { _, newState in
+            handleUpdateStateChange(newState)
         }
         .confirmationDialog(
             "删除这个节点？",
@@ -240,7 +252,45 @@ struct ContentView: View {
                     .zIndex(10)
             }
         }
+        .overlay {
+            if bindableStore.showOnboardingSheet {
+                OnboardingTourView(
+                    store: store,
+                    anchors: onboardingAnchors,
+                    isPresented: $bindableStore.showOnboardingSheet
+                )
+                .transition(.opacity)
+                .zIndex(60)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if showUpdateToast,
+               case .available(let info) = updater.state,
+               dismissedUpdateVersion != info.version {
+                UpdateToast(
+                    info: info,
+                    onUpdate: {
+                        store.workspaceSettingsTab = 3
+                        store.showWorkspaceSettings = true
+                        showUpdateToast = false
+                    },
+                    onLater: {
+                        dismissedUpdateVersion = info.version
+                        showUpdateToast = false
+                    }
+                )
+                .padding(.horizontal, 24)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(40)
+            }
+        }
         .animation(.snappy(duration: 0.16), value: store.showQuickJump)
+        .animation(.snappy(duration: 0.18), value: bindableStore.showOnboardingSheet)
+        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: showUpdateToast)
+        .onPreferenceChange(OnboardingTourAnchorKey.self) { anchors in
+            onboardingAnchors = anchors
+        }
     }
 
     /// 视图注册唯一入口：新增视图在这里加一分支（见 AppView.swift）。
@@ -260,39 +310,6 @@ struct ContentView: View {
         case .persons:
             PersonLibraryView(store: store)
         }
-    }
-
-    private func updateAvailableBanner(_ info: ReleaseInfo) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.down.circle.fill")
-                .foregroundStyle(Color.accentColor)
-            Text("发现 Netlas 新版本 \(info.version)")
-                .font(.system(size: 12, weight: .medium))
-            Spacer()
-            Button("查看并更新") {
-                store.workspaceSettingsTab = 3
-                store.showWorkspaceSettings = true
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            Button {
-                dismissedUpdateVersion = info.version
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("稍后提醒")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 
     private func safetyBanner(_ message: String) -> some View {
@@ -338,6 +355,29 @@ struct ContentView: View {
                 .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    }
+
+    /// 截图/性能/种子数据模式不弹首次引导，避免污染自动化画面。
+    private var shouldSkipOnboarding: Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("-useSeed")
+            || args.contains("-skipOnboarding")
+            || args.contains("-initialView")
+            || args.contains("-windowSize")
+            || args.contains("-appearance")
+            || args.contains("-perfLedger")
+            || args.contains("-perfScroll")
+    }
+
+    private func handleUpdateStateChange(_ state: UpdateState) {
+        switch state {
+        case .available(let info):
+            if dismissedUpdateVersion != info.version {
+                showUpdateToast = true
+            }
+        default:
+            showUpdateToast = false
+        }
     }
 
     private var editingProjectBinding: Binding<Project?> {

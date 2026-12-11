@@ -104,9 +104,10 @@ struct NetlasApp: App {
                 Button("导入案件台账 (.xlsx)…") {
                     store.beginLedgerImportFromPanel()
                 }
-                Button("导出案件台账 (.xlsx)…") {
+                Button("导出全量案件台账 (.xlsx)…") {
                     _ = store.exportCaseLedgerToPanel()
                 }
+                .disabled(store.data.projects.isEmpty)
                 Divider()
                 Button("导出 JSON 备份…") {
                     _ = ExportService.exportBackupJSON(store.data)

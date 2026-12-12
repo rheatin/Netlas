@@ -373,6 +373,22 @@ enum StandardLedgerExporter {
             for handler in project.handlers {
                 guard let person = personByID[handler.personId] else { continue }
                 let sideLabel: String = handler.role == .opposingLawyer ? "对方" : "我方"
+                let baseNote = handler.note.trimmedNonEmpty ?? person.note.trimmedNonEmpty
+                let representedPrefix: String?
+                if handler.role != .internalContact,
+                   let repID = handler.representedPartyPersonId,
+                   let partyName = personByID[repID]?.name.trimmedNonEmpty {
+                    let candidate = "代理：\(partyName)"
+                    if let baseNote,
+                       baseNote.contains(candidate) || baseNote.hasPrefix("代理：") {
+                        representedPrefix = nil
+                    } else {
+                        representedPrefix = candidate
+                    }
+                } else {
+                    representedPrefix = nil
+                }
+                let combinedNote = [representedPrefix, baseNote].compactMap { $0 }.joined(separator: "；")
                 rows.append([
                     .text(archiveNo),
                     .text(project.name),
@@ -384,7 +400,7 @@ enum StandardLedgerExporter {
                     .text(person.aliases.joined(separator: "、")),
                     .text(person.lawFirm ?? ""),
                     .text(person.phone ?? ""),
-                    .text(handler.note.trimmedNonEmpty ?? person.note.trimmedNonEmpty ?? ""),
+                    .text(combinedNote),
                 ])
             }
         }

@@ -1718,15 +1718,7 @@ enum CaseLedgerCodec {
     }
 
     private static func inferPaymentDirection(from parties: [ParsedLedgerParty]) -> PaymentDirection? {
-        guard let ours = parties.first(where: { $0.side == .ours }) else { return nil }
-        switch ours.role {
-        case .plaintiff, .applicant, .enforcementApplicant:
-            return .receivable
-        case .defendant, .respondent, .enforcementDebtor:
-            return .payable
-        case .appellant, .appellee, .thirdParty:
-            return nil
-        }
+        CaseSideSync.inferredPaymentDirection(from: parties.map { ($0.role, $0.side) })
     }
 
     private static func stageProgressionRank(_ stage: ProceedingStage) -> Int {

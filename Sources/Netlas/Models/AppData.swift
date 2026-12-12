@@ -672,14 +672,38 @@ struct AppData: Codable, Equatable {
                     .compactMap(\.trimmedNonEmpty)
             }
 
-            // 6. 按 (personId, role) 去重经办人引用，人员库非空时裁剪悬空 personId
-            var seenHandlers: Set<HandlerKey> = []
-            result.projects[index].handlers = result.projects[index].handlers.filter { handler in
+            // 6. 按 (personId, role) 去重经办人引用，人员库非空时裁剪悬空 personId，
+            //    并清洗 representedPartyPersonId（内部联系人、不在本案 parties 中或跨阵营矛盾一律置空；去重时保留首个有效绑定）。
+            let partySideByPersonID: [UUID: PartySide?] = Dictionary(
+                uniqueKeysWithValues: result.projects[index].parties.map { ($0.personId, $0.side) }
+            )
+            var handlerIndexByKey: [HandlerKey: Int] = [:]
+            var cleanHandlers: [CaseHandlerReference] = []
+            cleanHandlers.reserveCapacity(result.projects[index].handlers.count)
+            for var handler in result.projects[index].handlers {
                 if hasPopulatedPersons && !validPersonIDs.contains(handler.personId) {
-                    return false
+                    continue
                 }
-                return seenHandlers.insert(HandlerKey(personId: handler.personId, role: handler.role)).inserted
+                if let repID = handler.representedPartyPersonId {
+                    let isCompatible = partySideByPersonID[repID].map {
+                        CaseSideSync.canRepresent(role: handler.role, partySide: $0)
+                    } ?? false
+                    if !isCompatible {
+                        handler.representedPartyPersonId = nil
+                    }
+                }
+                let key = HandlerKey(personId: handler.personId, role: handler.role)
+                if let existingIdx = handlerIndexByKey[key] {
+                    if cleanHandlers[existingIdx].representedPartyPersonId == nil,
+                       let repID = handler.representedPartyPersonId {
+                        cleanHandlers[existingIdx].representedPartyPersonId = repID
+                    }
+                } else {
+                    handlerIndexByKey[key] = cleanHandlers.count
+                    cleanHandlers.append(handler)
+                }
             }
+            result.projects[index].handlers = cleanHandlers
         }
 
         let fallbackEpoch = Date(timeIntervalSinceReferenceDate: 0)

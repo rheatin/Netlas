@@ -19,6 +19,10 @@ struct ProjectEditorHandlerInput {
     var newPersonLawFirm: String? = nil
     var role: CaseHandlerRole
     var note: String? = nil
+    /// 所代理的已有当事人 `Person.id`（仅代理律师角色有效）。
+    var representedPartyPersonId: UUID? = nil
+    /// 所代理的 `ProjectEditorInput.parties` 草稿下标（支持在同一撤销帧内绑定现场新建的当事人）。
+    var representedPartyDraftIndex: Int? = nil
 }
 
 /// 项目编辑器的一次原子提交：项目字段、内联新建人员、流程模板、卷宗绑定与最近用色
@@ -51,6 +55,8 @@ struct ProjectEditorInput {
     var financials: CaseFinancials? = nil
     var handlers: [CaseHandlerReference]? = nil
     var handlerInputs: [ProjectEditorHandlerInput]? = nil
+    /// 更新已有案件时，是否在同一撤销帧内同步翻转该案件全部带收付方向款项节点的方向（应收 ↔ 应付）。
+    var flipPaymentNodeDirections: Bool = false
 }
 
 struct PendingLedgerImport: Identifiable {
@@ -974,6 +980,14 @@ final class AppStore {
             .sorted { ($0.start, $0.title) < ($1.start, $1.title) }
     }
 
+    /// 返回指定案件下设置了收付方向（`paymentDirection != nil`）的款项节点数量。
+    func paymentDirectionNodeCount(in projectID: UUID) -> Int {
+        ensureIndexCache()
+        return (nodesByProjectIDCache[projectID] ?? []).reduce(0) { count, node in
+            count + (node.paymentDirection != nil ? 1 : 0)
+        }
+    }
+
     /// 按 `dataRevision` 懒重建全部 O(1) 索引；任何 `data` 变更都会让 revision 前进，
     /// 因此本方法返回后缓存永不陈旧。
     private func ensureIndexCache() {
@@ -1765,12 +1779,20 @@ final class AppStore {
         let resolvedFinancials = financials ?? input.financials
 
         recordUndoSnapshot()
-        let references = resolveEditorParties(input.parties)
+        let resolvedPartiesResult = resolveEditorParties(input.parties)
+        let references = resolvedPartiesResult.references
+        let partySideByPersonID: [UUID: PartySide?] = Dictionary(
+            uniqueKeysWithValues: references.map { ($0.personId, $0.side) }
+        )
         let resolvedHandlers: [CaseHandlerReference]?
         if let handlers {
             resolvedHandlers = handlers
         } else if let handlerInputs = input.handlerInputs {
-            resolvedHandlers = resolveEditorHandlers(handlerInputs)
+            resolvedHandlers = resolveEditorHandlers(
+                handlerInputs,
+                partyPersonIDByInputIndex: resolvedPartiesResult.personIDByInputIndex,
+                partySideByPersonID: partySideByPersonID
+            )
         } else {
             resolvedHandlers = input.handlers
         }
@@ -1863,14 +1885,49 @@ final class AppStore {
             if let resolvedFinancials {
                 project.financials = resolvedFinancials.sanitized()
             }
+            let projectPartySideByID: [UUID: PartySide?] = Dictionary(
+                project.parties.map { ($0.personId, $0.side) },
+                uniquingKeysWith: { first, _ in first }
+            )
             if let resolvedHandlers {
                 struct HandlerKey: Hashable { let personId: UUID; let role: CaseHandlerRole }
                 let validPersonIDs = Set(data.persons.map(\.id))
                 let hasPersons = !validPersonIDs.isEmpty
-                var seen: Set<HandlerKey> = []
-                project.handlers = resolvedHandlers.filter { handler in
-                    if hasPersons && !validPersonIDs.contains(handler.personId) { return false }
-                    return seen.insert(HandlerKey(personId: handler.personId, role: handler.role)).inserted
+                var indexByKey: [HandlerKey: Int] = [:]
+                var cleanHandlers: [CaseHandlerReference] = []
+                cleanHandlers.reserveCapacity(resolvedHandlers.count)
+                for var handler in resolvedHandlers {
+                    if hasPersons && !validPersonIDs.contains(handler.personId) { continue }
+                    if let repID = handler.representedPartyPersonId {
+                        let isCompatible = projectPartySideByID[repID].map {
+                            CaseSideSync.canRepresent(role: handler.role, partySide: $0)
+                        } ?? false
+                        if !isCompatible {
+                            handler.representedPartyPersonId = nil
+                        }
+                    }
+                    let key = HandlerKey(personId: handler.personId, role: handler.role)
+                    if let existingIdx = indexByKey[key] {
+                        if cleanHandlers[existingIdx].representedPartyPersonId == nil,
+                           let repID = handler.representedPartyPersonId {
+                            cleanHandlers[existingIdx].representedPartyPersonId = repID
+                        }
+                    } else {
+                        indexByKey[key] = cleanHandlers.count
+                        cleanHandlers.append(handler)
+                    }
+                }
+                project.handlers = cleanHandlers
+            } else if !project.handlers.isEmpty {
+                for hIdx in project.handlers.indices {
+                    if let repID = project.handlers[hIdx].representedPartyPersonId {
+                        let isCompatible = projectPartySideByID[repID].map {
+                            CaseSideSync.canRepresent(role: project.handlers[hIdx].role, partySide: $0)
+                        } ?? false
+                        if !isCompatible {
+                            project.handlers[hIdx].representedPartyPersonId = nil
+                        }
+                    }
                 }
             }
         }
@@ -1895,6 +1952,13 @@ final class AppStore {
                 for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
                     if let pid = data.nodes[nodeIdx].proceedingID, !validProcIDs.contains(pid) {
                         data.nodes[nodeIdx].proceedingID = nil
+                    }
+                }
+            }
+            if input.flipPaymentNodeDirections {
+                for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
+                    if let dir = data.nodes[nodeIdx].paymentDirection {
+                        data.nodes[nodeIdx].paymentDirection = CaseSideSync.flippedDirection(dir)
                     }
                 }
             }
@@ -1935,42 +1999,77 @@ final class AppStore {
         return project
     }
 
-    private func resolveEditorParties(_ inputs: [ProjectEditorPartyInput]) -> [PartyReference] {
+    private func resolveEditorParties(
+        _ inputs: [ProjectEditorPartyInput]
+    ) -> (references: [PartyReference], personIDByInputIndex: [Int: UUID]) {
         var references: [PartyReference] = []
+        var personIDByInputIndex: [Int: UUID] = [:]
         var seen = Set<UUID>()
-        for input in inputs {
+        for (inputIndex, input) in inputs.enumerated() {
             if let personID = input.existingPersonID {
-                guard data.persons.contains(where: { $0.id == personID }),
-                      seen.insert(personID).inserted else { continue }
+                guard data.persons.contains(where: { $0.id == personID }) else { continue }
+                personIDByInputIndex[inputIndex] = personID
+                guard seen.insert(personID).inserted else { continue }
                 references.append(PartyReference(personId: personID, role: input.role, side: input.side))
             } else if let rawName = input.newPersonName {
                 let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { continue }
                 let person = Person(name: name, kind: Person.inferredKind(forName: name))
                 data.persons.append(person)
+                personIDByInputIndex[inputIndex] = person.id
                 guard seen.insert(person.id).inserted else { continue }
                 references.append(PartyReference(personId: person.id, role: input.role, side: input.side))
             }
         }
-        return references
+        return (references, personIDByInputIndex)
     }
 
-    private func resolveEditorHandlers(_ inputs: [ProjectEditorHandlerInput]) -> [CaseHandlerReference] {
+    private func resolveEditorHandlers(
+        _ inputs: [ProjectEditorHandlerInput],
+        partyPersonIDByInputIndex: [Int: UUID],
+        partySideByPersonID: [UUID: PartySide?]
+    ) -> [CaseHandlerReference] {
         struct HandlerKey: Hashable {
             let personId: UUID
             let role: CaseHandlerRole
         }
+        func resolvedRepresentedPartyID(for input: ProjectEditorHandlerInput) -> UUID? {
+            guard input.role != .internalContact else { return nil }
+            let candidate: UUID?
+            if let draftIndex = input.representedPartyDraftIndex,
+               let mappedID = partyPersonIDByInputIndex[draftIndex] {
+                candidate = mappedID
+            } else {
+                candidate = input.representedPartyPersonId
+            }
+            guard let candidate,
+                  let partySide = partySideByPersonID[candidate],
+                  CaseSideSync.canRepresent(role: input.role, partySide: partySide) else {
+                return nil
+            }
+            return candidate
+        }
+
         var references: [CaseHandlerReference] = []
-        var seen = Set<HandlerKey>()
+        var indexByKey: [HandlerKey: Int] = [:]
         for input in inputs {
+            let repID = resolvedRepresentedPartyID(for: input)
             if let personID = input.existingPersonID {
-                guard data.persons.contains(where: { $0.id == personID }),
-                      seen.insert(HandlerKey(personId: personID, role: input.role)).inserted else { continue }
+                guard data.persons.contains(where: { $0.id == personID }) else { continue }
+                let key = HandlerKey(personId: personID, role: input.role)
+                if let existingIdx = indexByKey[key] {
+                    if references[existingIdx].representedPartyPersonId == nil, let repID {
+                        references[existingIdx].representedPartyPersonId = repID
+                    }
+                    continue
+                }
+                indexByKey[key] = references.count
                 references.append(
                     CaseHandlerReference(
                         personId: personID,
                         role: input.role,
-                        note: input.note.trimmedNonEmpty
+                        note: input.note.trimmedNonEmpty,
+                        representedPartyPersonId: repID
                     )
                 )
             } else if let name = input.newPersonName.trimmedNonEmpty {
@@ -1983,12 +2082,15 @@ final class AppStore {
                     lawFirm: lawFirm
                 )
                 data.persons.append(person)
-                guard seen.insert(HandlerKey(personId: person.id, role: input.role)).inserted else { continue }
+                let key = HandlerKey(personId: person.id, role: input.role)
+                guard indexByKey[key] == nil else { continue }
+                indexByKey[key] = references.count
                 references.append(
                     CaseHandlerReference(
                         personId: person.id,
                         role: input.role,
-                        note: input.note.trimmedNonEmpty
+                        note: input.note.trimmedNonEmpty,
+                        representedPartyPersonId: repID
                     )
                 )
             }
@@ -2352,20 +2454,72 @@ final class AppStore {
             return references
         }
 
-        func handlerReferences(for row: CaseLedgerParsedRow) -> [CaseHandlerReference] {
+        func handlerReferences(
+            for row: CaseLedgerParsedRow,
+            parties: [PartyReference],
+            existingHandlers: [CaseHandlerReference]? = nil
+        ) -> [CaseHandlerReference] {
             guard plan.options.importHandlers else { return [] }
+            let ourParties = parties.filter { $0.side == .ours }
+            let opposingParties = parties.filter { $0.side == .opposing }
+            let singleOurPartyID: UUID? = ourParties.count == 1 ? ourParties[0].personId : nil
+            let singleOpposingPartyID: UUID? = opposingParties.count == 1 ? opposingParties[0].personId : nil
+            let partySideByID: [UUID: PartySide?] = Dictionary(
+                parties.map { ($0.personId, $0.side) },
+                uniquingKeysWith: { first, _ in first }
+            )
             struct HandlerKey: Hashable {
                 let personID: UUID
                 let role: CaseHandlerRole
             }
+            var existingByKey: [HandlerKey: CaseHandlerReference] = [:]
+            if let existingHandlers {
+                existingByKey.reserveCapacity(existingHandlers.count)
+                for existing in existingHandlers {
+                    let key = HandlerKey(personID: existing.personId, role: existing.role)
+                    if existingByKey[key] == nil {
+                        existingByKey[key] = existing
+                    }
+                }
+            }
             var refs: [CaseHandlerReference] = []
             var seen: Set<HandlerKey> = []
             for handler in row.handlers {
-                guard let personID = ensureHandlerPersonID(for: handler),
-                      seen.insert(HandlerKey(personID: personID, role: handler.role)).inserted else {
-                    continue
+                guard let personID = ensureHandlerPersonID(for: handler) else { continue }
+                let key = HandlerKey(personID: personID, role: handler.role)
+                guard seen.insert(key).inserted else { continue }
+                let defaultRepresentedID: UUID?
+                switch handler.role {
+                case .ourLawyer:
+                    defaultRepresentedID = singleOurPartyID
+                case .opposingLawyer:
+                    defaultRepresentedID = singleOpposingPartyID
+                case .internalContact:
+                    defaultRepresentedID = nil
                 }
-                refs.append(CaseHandlerReference(personId: personID, role: handler.role, note: handler.note))
+                let representedID: UUID?
+                if handler.role == .internalContact {
+                    representedID = nil
+                } else if let existing = existingByKey[key] {
+                    if let existingRepID = existing.representedPartyPersonId {
+                        if let partySide = partySideByID[existingRepID],
+                           CaseSideSync.canRepresent(role: handler.role, partySide: partySide) {
+                            representedID = existingRepID
+                        } else {
+                            representedID = defaultRepresentedID
+                        }
+                    } else {
+                        representedID = nil
+                    }
+                } else {
+                    representedID = defaultRepresentedID
+                }
+                refs.append(CaseHandlerReference(
+                    personId: personID,
+                    role: handler.role,
+                    note: handler.note,
+                    representedPartyPersonId: representedID
+                ))
             }
             return refs
         }
@@ -2619,7 +2773,6 @@ final class AppStore {
                 ? (row.matchedExistingProjectID ?? localMatch(row))
                 : nil
             let projectReferences = references(for: row)
-            let projectHandlers = handlerReferences(for: row)
 
             if let matchedID,
                let index = next.projects.firstIndex(where: { $0.id == matchedID }) {
@@ -2634,6 +2787,11 @@ final class AppStore {
                 if !projectReferences.isEmpty {
                     project.parties = projectReferences
                 }
+                let projectHandlers = handlerReferences(
+                    for: row,
+                    parties: project.parties,
+                    existingHandlers: project.handlers
+                )
                 let currentName = project.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if currentName.isEmpty || (existingNameCounts[currentName] ?? 0) > 1 {
                     project.name = row.caseName
@@ -2652,6 +2810,7 @@ final class AppStore {
                 for cn in project.allCaseNumbers where !cn.isEmpty { localCaseNumbers[cn] = matchedID }
                 localNamesAndDates[ledgerNameDateKey(project.name, row.registrationDate)] = matchedID
             } else {
+                let projectHandlers = handlerReferences(for: row, parties: projectReferences)
                 var project = Project(
                     name: row.caseName,
                     color: ProjectColor.presets[rowIndex % ProjectColor.presets.count],
@@ -3462,6 +3621,10 @@ final class AppStore {
         for index in data.projects.indices {
             data.projects[index].parties.removeAll { $0.personId == id }
             data.projects[index].handlers.removeAll { $0.personId == id }
+            for hIdx in data.projects[index].handlers.indices
+            where data.projects[index].handlers[hIdx].representedPartyPersonId == id {
+                data.projects[index].handlers[hIdx].representedPartyPersonId = nil
+            }
         }
         data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
         if selectedPersonID == id { selectedPersonID = nil }

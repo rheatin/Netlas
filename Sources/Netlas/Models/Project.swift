@@ -388,8 +388,10 @@ extension Project {
         return clientName
     }
 
-    /// 首要当事人引用（列表首个）；展示与徽章以它为准。
-    var primaryParty: PartyReference? { parties.first }
+    /// 首要当事人引用（优先首个我方当事人，无我方时回退列表首个）；展示与徽章以它为准。
+    var primaryParty: PartyReference? {
+        parties.first(where: { $0.side == .ours }) ?? parties.first
+    }
 
     /// 生效的诉讼地位：优先引用上的，其次旧字段（迁移前构造的项目）。
     var effectivePartyRole: PartyRole? { primaryParty?.role ?? partyRole }

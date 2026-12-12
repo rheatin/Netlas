@@ -404,15 +404,23 @@ struct CaseHandlerReference: Codable, Equatable, Hashable {
     var personId: UUID
     var role: CaseHandlerRole
     var note: String?
+    /// 所代理的诉讼当事人（指向同案件 `parties` 中的 `personId`）；仅代理律师角色有效，内部联系人恒为 nil。
+    var representedPartyPersonId: UUID?
 
-    init(personId: UUID, role: CaseHandlerRole, note: String? = nil) {
+    init(
+        personId: UUID,
+        role: CaseHandlerRole,
+        note: String? = nil,
+        representedPartyPersonId: UUID? = nil
+    ) {
         self.personId = personId
         self.role = role
         self.note = note
+        self.representedPartyPersonId = representedPartyPersonId
     }
 
     private enum CodingKeys: String, CodingKey {
-        case personId, role, note
+        case personId, role, note, representedPartyPersonId
     }
 
     init(from decoder: Decoder) throws {
@@ -424,6 +432,104 @@ struct CaseHandlerReference: Codable, Equatable, Hashable {
             default: .ourLawyer
         )
         self.note = try container.decodeIfPresent(String.self, forKey: .note)
+        self.representedPartyPersonId = try container.decodeIfPresent(
+            UUID.self,
+            forKey: .representedPartyPersonId
+        )
+    }
+}
+
+/// 我方 / 对方阵营同步纯函数集：收付方向推断、阵营互换、代理律师角色联动。
+enum CaseSideSync {
+    private static func directionalPayment(for role: PartyRole?) -> PaymentDirection? {
+        switch role {
+        case .plaintiff, .applicant, .appellant, .enforcementApplicant:
+            return .receivable
+        case .defendant, .respondent, .appellee, .enforcementDebtor:
+            return .payable
+        case .thirdParty, .none:
+            return nil
+        }
+    }
+
+    /// 根据当事人（诉讼地位, 阵营归属）列表推断案件默认收付方向：
+    /// 1. 优先取首位 `.ours` 且诉讼地位具方向性的当事人；
+    /// 2. 若无此类我方当事人，则取首位 `.opposing` 且诉讼地位具方向性的当事人并取反；
+    /// 3. 否则返回 `nil`。
+    static func inferredPaymentDirection(
+        from parties: [(role: PartyRole?, side: PartySide?)]
+    ) -> PaymentDirection? {
+        for party in parties where party.side == .ours {
+            if let direction = directionalPayment(for: party.role) {
+                return direction
+            }
+        }
+        for party in parties where party.side == .opposing {
+            if let direction = directionalPayment(for: party.role) {
+                return flippedDirection(direction)
+            }
+        }
+        return nil
+    }
+
+    /// 便捷重载：直接从 `[PartyReference]` 推断默认收付方向。
+    static func inferredPaymentDirection(from parties: [PartyReference]) -> PaymentDirection? {
+        inferredPaymentDirection(from: parties.map { ($0.role, $0.side) })
+    }
+
+    /// 互换当事人归属（`.ours ↔ .opposing`，`.other` 与 `nil` 保持不变）。
+    static func flippedSide(_ side: PartySide?) -> PartySide? {
+        switch side {
+        case .ours: return .opposing
+        case .opposing: return .ours
+        case .other: return .other
+        case .none: return nil
+        }
+    }
+
+    /// 互换代理律师角色（`.ourLawyer ↔ .opposingLawyer`，`.internalContact` 保持不变）。
+    static func flippedLawyerRole(_ role: CaseHandlerRole) -> CaseHandlerRole {
+        switch role {
+        case .ourLawyer: return .opposingLawyer
+        case .opposingLawyer: return .ourLawyer
+        case .internalContact: return .internalContact
+        }
+    }
+
+    /// 翻转款项收付方向（`.receivable ↔ .payable`，`nil` 保持不变）。
+    static func flippedDirection(_ direction: PaymentDirection?) -> PaymentDirection? {
+        switch direction {
+        case .receivable: return .payable
+        case .payable: return .receivable
+        case .none: return nil
+        }
+    }
+
+    /// 按所代理当事人的阵营同步律师角色（`.internalContact` 恒保持不变；`.other`/`nil` 保持原角色）。
+    static func syncedLawyerRole(
+        for side: PartySide?,
+        currentRole: CaseHandlerRole
+    ) -> CaseHandlerRole {
+        guard currentRole != .internalContact else { return .internalContact }
+        switch side {
+        case .ours: return .ourLawyer
+        case .opposing: return .opposingLawyer
+        case .other, .none: return currentRole
+        }
+    }
+
+    /// 校验经办人角色是否允许代理指定阵营的当事人：
+    /// 内部联系人不可代理任何当事人；我方代理律师不可代理对方当事人；对方代理律师不可代理我方当事人；
+    /// `.other` 与 `nil` 阵营允许任意代理律师角色绑定。
+    static func canRepresent(role: CaseHandlerRole, partySide: PartySide?) -> Bool {
+        switch role {
+        case .internalContact:
+            return false
+        case .ourLawyer:
+            return partySide != .opposing
+        case .opposingLawyer:
+            return partySide != .ours
+        }
     }
 }
 

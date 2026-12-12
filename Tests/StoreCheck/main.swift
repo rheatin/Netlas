@@ -4613,6 +4613,9 @@ runSection40WaveBChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 // 41. 全局时间/人员/状态筛选与「更早 / 更晚」步进导航
 runSection41GlobalFilterAndSteppedViewportChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
+// 42. 我方 / 对方（PartySide）全链路联动、律师代理当事人绑定、单帧款项节点翻转与 150 轮不变量属性校验
+runSection42PartySideSyncChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
@@ -8494,6 +8497,820 @@ private func runSection41GlobalFilterAndSteppedViewportChecks(
             steps += 1
             if steps > markers.count {
                 return "trial \(trial): later stepping exceeded marker count (\(steps))"
+            }
+        }
+        return nil
+    }
+    _ = anchorNow
+}
+
+// MARK: - Section 42: PartySide Synchronization, Lawyer Represented Party Binding & Payment Direction Flip
+
+@MainActor
+private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    // 42.1 CaseSideSync 纯函数：收付方向推断、阵营/角色/方向翻转与律师角色联动
+    let pOurPlaintiff = PartyReference(personId: UUID(), role: .plaintiff, side: .ours)
+    let pOurDefendant = PartyReference(personId: UUID(), role: .defendant, side: .ours)
+    let pOurThird = PartyReference(personId: UUID(), role: .thirdParty, side: .ours)
+    let pOppPlaintiff = PartyReference(personId: UUID(), role: .plaintiff, side: .opposing)
+    let pOppDefendant = PartyReference(personId: UUID(), role: .defendant, side: .opposing)
+    let pOtherPlaintiff = PartyReference(personId: UUID(), role: .plaintiff, side: .other)
+
+    let claimantRoles: [PartyRole] = [.plaintiff, .applicant, .appellant, .enforcementApplicant]
+    let debtorRoles: [PartyRole] = [.defendant, .respondent, .appellee, .enforcementDebtor]
+    let oursClaimantOK = claimantRoles.allSatisfy {
+        CaseSideSync.inferredPaymentDirection(from: [($0, .ours)]) == .receivable
+    }
+    let oursDebtorOK = debtorRoles.allSatisfy {
+        CaseSideSync.inferredPaymentDirection(from: [($0, .ours)]) == .payable
+    }
+    let opposingInvertedOK = claimantRoles.allSatisfy {
+        CaseSideSync.inferredPaymentDirection(from: [($0, .opposing)]) == .payable
+    } && debtorRoles.allSatisfy {
+        CaseSideSync.inferredPaymentDirection(from: [($0, .opposing)]) == .receivable
+    }
+    let priorityAndFallbackOK =
+        CaseSideSync.inferredPaymentDirection(from: [pOppPlaintiff, pOurPlaintiff]) == .receivable
+        && CaseSideSync.inferredPaymentDirection(from: [pOurThird, pOurDefendant]) == .payable
+        && CaseSideSync.inferredPaymentDirection(from: [pOurThird, pOppPlaintiff]) == .payable
+        && CaseSideSync.inferredPaymentDirection(from: [pOurThird, pOppDefendant]) == .receivable
+        && CaseSideSync.inferredPaymentDirection(from: [pOurThird, pOtherPlaintiff]) == nil
+        && CaseSideSync.inferredPaymentDirection(from: [(nil, .ours), (nil, .opposing)]) == nil
+
+    let flipRulesOK =
+        CaseSideSync.flippedSide(.ours) == .opposing
+        && CaseSideSync.flippedSide(.opposing) == .ours
+        && CaseSideSync.flippedSide(.other) == .other
+        && CaseSideSync.flippedSide(nil) == nil
+        && CaseSideSync.flippedLawyerRole(.ourLawyer) == .opposingLawyer
+        && CaseSideSync.flippedLawyerRole(.opposingLawyer) == .ourLawyer
+        && CaseSideSync.flippedLawyerRole(.internalContact) == .internalContact
+        && CaseSideSync.flippedDirection(.receivable) == .payable
+        && CaseSideSync.flippedDirection(.payable) == .receivable
+        && CaseSideSync.flippedDirection(nil) == nil
+
+    let syncRoleOK =
+        CaseSideSync.syncedLawyerRole(for: .ours, currentRole: .opposingLawyer) == .ourLawyer
+        && CaseSideSync.syncedLawyerRole(for: .opposing, currentRole: .ourLawyer) == .opposingLawyer
+        && CaseSideSync.syncedLawyerRole(for: .other, currentRole: .ourLawyer) == .ourLawyer
+        && CaseSideSync.syncedLawyerRole(for: nil, currentRole: .opposingLawyer) == .opposingLawyer
+        && CaseSideSync.syncedLawyerRole(for: .ours, currentRole: .internalContact) == .internalContact
+        && CaseSideSync.syncedLawyerRole(for: .opposing, currentRole: .internalContact) == .internalContact
+
+    let canRepresentOK =
+        CaseSideSync.canRepresent(role: .ourLawyer, partySide: .ours) == true
+        && CaseSideSync.canRepresent(role: .ourLawyer, partySide: .opposing) == false
+        && CaseSideSync.canRepresent(role: .ourLawyer, partySide: .other) == true
+        && CaseSideSync.canRepresent(role: .ourLawyer, partySide: nil) == true
+        && CaseSideSync.canRepresent(role: .opposingLawyer, partySide: .ours) == false
+        && CaseSideSync.canRepresent(role: .opposingLawyer, partySide: .opposing) == true
+        && CaseSideSync.canRepresent(role: .opposingLawyer, partySide: .other) == true
+        && CaseSideSync.canRepresent(role: .opposingLawyer, partySide: nil) == true
+        && CaseSideSync.canRepresent(role: .internalContact, partySide: .ours) == false
+        && CaseSideSync.canRepresent(role: .internalContact, partySide: .opposing) == false
+        && CaseSideSync.canRepresent(role: .internalContact, partySide: .other) == false
+        && CaseSideSync.canRepresent(role: .internalContact, partySide: nil) == false
+
+    check("42.1 CaseSideSync 推断、翻转、律师角色联动与 canRepresent 阵营兼容规则（含 .other / .internalContact 不变性）",
+          oursClaimantOK && oursDebtorOK && opposingInvertedOK && priorityAndFallbackOK && flipRulesOK && syncRoleOK && canRepresentOK)
+
+    // 42.2 Project.primaryParty 优先首个 .ours，缺失时回退 .first
+    let oppPersonID = UUID()
+    let ourPersonID = UUID()
+    let otherPersonID = UUID()
+    let nameMap = [
+        oppPersonID: "甲对方公司",
+        ourPersonID: "我方集团",
+        otherPersonID: "第三人机构",
+    ]
+    let projOursSecond = Project(
+        name: "对方在前的案件",
+        color: .blue,
+        parties: [
+            PartyReference(personId: oppPersonID, role: .plaintiff, side: .opposing),
+            PartyReference(personId: ourPersonID, role: .defendant, side: .ours),
+        ]
+    )
+    let projNoOurs = Project(
+        name: "无我方标记案件",
+        color: .purple,
+        parties: [
+            PartyReference(personId: oppPersonID, role: .plaintiff, side: .opposing),
+            PartyReference(personId: otherPersonID, role: .thirdParty, side: .other),
+        ]
+    )
+    let projEmptyParties = Project(name: "空当事人案件", color: .teal, parties: [])
+    check("42.2 Project.primaryParty 优先首个 .ours 当事人，无 .ours 时回退 .first",
+          projOursSecond.primaryParty?.personId == ourPersonID
+          && projOursSecond.effectivePartySide == .ours
+          && projOursSecond.effectivePartyRole == .defendant
+          && projOursSecond.partyDisplayText(personNames: nameMap) == "被告 我方集团"
+          && projNoOurs.primaryParty?.personId == oppPersonID
+          && projNoOurs.effectivePartySide == .opposing
+          && projNoOurs.partyDisplayText(personNames: nameMap) == "原告 甲对方公司"
+          && projEmptyParties.primaryParty == nil)
+
+    // 42.3 CaseHandlerReference.representedPartyPersonId Codable 往返、v4 向后兼容解码、sanitized()/saveProjectFromEditor 跨阵营清洗与 deletePerson 级联清理
+    let s42PartyA = Person(name: "华盛建工", kind: .legalEntity)
+    let s42PartyB = Person(name: "鼎泰开发", kind: .legalEntity)
+    let s42PartyOther = Person(name: "第三人银行", kind: .legalEntity)
+    let s42Lawyer = Person(name: "陈律师", kind: .lawyer, lawFirm: "金杜律所")
+    let s42Lawyer2 = Person(name: "吴律师", kind: .lawyer, lawFirm: "中伦律所")
+    let s42Lawyer3 = Person(name: "孙律师", kind: .lawyer, lawFirm: "君合律所")
+    let s42Internal = Person(name: "周联系人", kind: .internalContact)
+    let s42GhostPartyID = UUID()
+
+    let boundRef = CaseHandlerReference(
+        personId: s42Lawyer.id,
+        role: .ourLawyer,
+        note: "主办",
+        representedPartyPersonId: s42PartyA.id
+    )
+    let encodedRef = try! JSONEncoder().encode(boundRef)
+    let decodedRef = try! JSONDecoder().decode(CaseHandlerReference.self, from: encodedRef)
+
+    let legacyV4HandlerJSON = """
+    {"personId":"\(s42Lawyer.id.uuidString)","role":"ourLawyer","note":"旧版无代理字段"}
+    """
+    let decodedLegacyRef = try! JSONDecoder().decode(
+        CaseHandlerReference.self,
+        from: Data(legacyV4HandlerJSON.utf8)
+    )
+
+    let dirtyData = AppData(
+        projects: [
+            Project(
+                name: "清洗验证案",
+                color: .blue,
+                parties: [
+                    PartyReference(personId: s42PartyA.id, role: .plaintiff, side: .ours),
+                    PartyReference(personId: s42PartyB.id, role: .defendant, side: .opposing),
+                    PartyReference(personId: s42PartyOther.id, role: .thirdParty, side: .other),
+                ],
+                handlers: [
+                    // 重复 (personId, role)：首条 nil，次条有合法绑定 → 去重后应保留合法绑定
+                    CaseHandlerReference(personId: s42Lawyer.id, role: .ourLawyer, note: "主办", representedPartyPersonId: nil),
+                    CaseHandlerReference(personId: s42Lawyer.id, role: .ourLawyer, note: "重复", representedPartyPersonId: s42PartyA.id),
+                    // 悬空 representedPartyPersonId（不在本案 parties 中）→ 置 nil
+                    CaseHandlerReference(personId: s42Lawyer.id, role: .opposingLawyer, representedPartyPersonId: s42GhostPartyID),
+                    // 跨阵营矛盾：我方律师代理对方当事人 → 置 nil
+                    CaseHandlerReference(personId: s42Lawyer2.id, role: .ourLawyer, representedPartyPersonId: s42PartyB.id),
+                    // 跨阵营矛盾：对方律师代理我方当事人 → 置 nil
+                    CaseHandlerReference(personId: s42Lawyer2.id, role: .opposingLawyer, representedPartyPersonId: s42PartyA.id),
+                    // 合法绑定：我方律师代理 .other 第三人 → 保留
+                    CaseHandlerReference(personId: s42Lawyer3.id, role: .ourLawyer, representedPartyPersonId: s42PartyOther.id),
+                    // 内部联系人带有 representedPartyPersonId → 强制置 nil
+                    CaseHandlerReference(personId: s42Internal.id, role: .internalContact, representedPartyPersonId: s42PartyA.id),
+                ]
+            ),
+        ],
+        nodes: [],
+        persons: [s42PartyA, s42PartyB, s42PartyOther, s42Lawyer, s42Lawyer2, s42Lawyer3, s42Internal]
+    )
+    let cleanedData = dirtyData.sanitized()
+    let cleanedHandlers = cleanedData.projects[0].handlers
+    let cleanedOurLawyer = cleanedHandlers.first { $0.personId == s42Lawyer.id && $0.role == .ourLawyer }
+    let cleanedOppLawyer = cleanedHandlers.first { $0.personId == s42Lawyer.id && $0.role == .opposingLawyer }
+    let cleanedCrossOur = cleanedHandlers.first { $0.personId == s42Lawyer2.id && $0.role == .ourLawyer }
+    let cleanedCrossOpp = cleanedHandlers.first { $0.personId == s42Lawyer2.id && $0.role == .opposingLawyer }
+    let cleanedOtherBound = cleanedHandlers.first { $0.personId == s42Lawyer3.id && $0.role == .ourLawyer }
+    let cleanedInternal = cleanedHandlers.first { $0.personId == s42Internal.id && $0.role == .internalContact }
+
+    let delStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-delete-party.json")),
+        initialDataOverride: cleanedData
+    )
+    let delProjID = delStore.data.projects[0].id
+    // saveProjectFromEditor：1) 直接传入跨阵营 handlerInputs 被拒绝置 nil；2) 仅改 parties 阵营且 resolvedHandlers == nil 时自动清空失效绑定
+    let crossRejectSaved = delStore.saveProjectFromEditor(
+        existingProjectID: delProjID,
+        input: ProjectEditorInput(
+            name: "清洗验证案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: s42PartyA.id, newPersonName: nil, role: .plaintiff, side: .ours),
+                ProjectEditorPartyInput(existingPersonID: s42PartyB.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: s42Lawyer.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyDraftIndex: 0
+                ),
+                ProjectEditorHandlerInput(
+                    existingPersonID: s42Lawyer2.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyDraftIndex: 1 // 跨阵营：我方律师指向对方当事人 → 必须置 nil
+                ),
+            ]
+        )
+    )
+    let crossRejectOK = crossRejectSaved?.handlers.first(where: { $0.personId == s42Lawyer.id })?.representedPartyPersonId == s42PartyA.id
+        && crossRejectSaved?.handlers.first(where: { $0.personId == s42Lawyer2.id })?.representedPartyPersonId == nil
+
+    // 仅翻转 partyA 阵营为 .opposing 且不传 handlerInputs/handlers（resolvedHandlers == nil）→ s42Lawyer 的绑定必须自动置 nil
+    let partiesOnlyFlipSaved = delStore.saveProjectFromEditor(
+        existingProjectID: delProjID,
+        input: ProjectEditorInput(
+            name: "清洗验证案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: s42PartyA.id, newPersonName: nil, role: .plaintiff, side: .opposing),
+                ProjectEditorPartyInput(existingPersonID: s42PartyB.id, newPersonName: nil, role: .defendant, side: .ours),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )
+    let partiesOnlyFlipOK = partiesOnlyFlipSaved?.handlers.first(where: { $0.personId == s42Lawyer.id })?.representedPartyPersonId == nil
+
+    // 还原到 cleanedData 验证 deletePerson 级联清理与撤销恢复
+    let delStore2 = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-delete-party-2.json")),
+        initialDataOverride: cleanedData
+    )
+    delStore2.deletePerson(id: s42PartyA.id)
+    let lawyerAfterPartyDelete = delStore2.data.projects[0].handlers.first {
+        $0.personId == s42Lawyer.id && $0.role == .ourLawyer
+    }
+    delStore2.undo()
+    let lawyerAfterUndo = delStore2.data.projects[0].handlers.first {
+        $0.personId == s42Lawyer.id && $0.role == .ourLawyer
+    }
+    check("42.3 representedPartyPersonId 编解码往返、v4 兼容、sanitized()/saveProjectFromEditor 跨阵营清洗与 deletePerson 级联置空及撤销",
+          decodedRef == boundRef
+          && decodedLegacyRef.representedPartyPersonId == nil
+          && decodedLegacyRef.note == "旧版无代理字段"
+          && cleanedHandlers.count == 6
+          && cleanedOurLawyer?.representedPartyPersonId == s42PartyA.id
+          && cleanedOppLawyer?.representedPartyPersonId == nil
+          && cleanedCrossOur?.representedPartyPersonId == nil
+          && cleanedCrossOpp?.representedPartyPersonId == nil
+          && cleanedOtherBound?.representedPartyPersonId == s42PartyOther.id
+          && cleanedInternal?.representedPartyPersonId == nil
+          && crossRejectOK
+          && partiesOnlyFlipOK
+          && lawyerAfterPartyDelete != nil
+          && lawyerAfterPartyDelete?.representedPartyPersonId == nil
+          && lawyerAfterUndo?.representedPartyPersonId == s42PartyA.id)
+
+    // 42.4 saveProjectFromEditor 解析 representedPartyDraftIndex + flipPaymentNodeDirections 单帧原子落盘与单步 ⌘Z 撤销
+    let s42EditorStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-editor.json")),
+        useSeedOnly: false
+    )
+    let controlProj = Project(name: "对照他案", color: .green)
+    let controlNode = Node(
+        title: "他案应收节点",
+        projectID: controlProj.id,
+        kind: .milestone,
+        status: .notStarted,
+        start: anchorNow,
+        end: anchorNow,
+        amount: 50_000,
+        paymentDirection: .receivable
+    )
+    let s42CreateInput = ProjectEditorInput(
+        name: "阵营同步演示案",
+        color: .blue,
+        customColorHex: nil,
+        caseNumber: nil,
+        court: nil,
+        parties: [
+            // 前置空草稿行，验证按输入下标精准映射不偏移
+            ProjectEditorPartyInput(existingPersonID: nil, newPersonName: "   ", role: .thirdParty, side: .other),
+            ProjectEditorPartyInput(existingPersonID: nil, newPersonName: "苏安安装集团", role: .plaintiff, side: .ours),
+            ProjectEditorPartyInput(existingPersonID: nil, newPersonName: "宏达置业公司", role: .defendant, side: .opposing),
+        ],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false,
+        financials: CaseFinancials(claimAmount: 800_000, direction: .receivable),
+        handlerInputs: [
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "林主办律师",
+                newPersonLawFirm: "金禾律所",
+                role: .ourLawyer,
+                note: "一审主办",
+                representedPartyDraftIndex: 1
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "赵对方律师",
+                role: .opposingLawyer,
+                representedPartyDraftIndex: 2
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: nil,
+                newPersonName: "钱内联",
+                role: .internalContact,
+                representedPartyDraftIndex: 1 // 内部联系人必须强制置 nil
+            ),
+        ]
+    )
+    let createdProj = s42EditorStore.saveProjectFromEditor(existingProjectID: nil, input: s42CreateInput)
+    let newOurParty = s42EditorStore.data.persons.first { $0.name == "苏安安装集团" }
+    let newOppParty = s42EditorStore.data.persons.first { $0.name == "宏达置业公司" }
+    let linHandler = createdProj?.handlers.first { $0.role == .ourLawyer }
+    let zhaoHandler = createdProj?.handlers.first { $0.role == .opposingLawyer }
+    let qianHandler = createdProj?.handlers.first { $0.role == .internalContact }
+    let createBindingOK = createdProj != nil
+        && s42EditorStore.undoStack.count == 1
+        && newOurParty != nil && newOppParty != nil
+        && linHandler?.representedPartyPersonId == newOurParty?.id
+        && zhaoHandler?.representedPartyPersonId == newOppParty?.id
+        && qianHandler?.representedPartyPersonId == nil
+
+    // 注入 3 个本案节点（2 个带方向，1 个无方向）及 1 个他案节点
+    let targetProjID = createdProj!.id
+    let payNode1 = Node(
+        title: "首期收款",
+        projectID: targetProjID,
+        kind: .milestone,
+        status: .notStarted,
+        start: anchorNow,
+        end: anchorNow,
+        amount: 300_000,
+        paymentDirection: .receivable
+    )
+    let payNode2 = Node(
+        title: "反诉应付补偿",
+        projectID: targetProjID,
+        kind: .milestone,
+        status: .notStarted,
+        start: anchorNow,
+        end: anchorNow,
+        amount: 40_000,
+        paymentDirection: .payable
+    )
+    let nonPayNode = Node(
+        title: "一审开庭",
+        projectID: targetProjID,
+        kind: .milestone,
+        status: .notStarted,
+        start: anchorNow,
+        end: anchorNow,
+        paymentDirection: nil
+    )
+    let seededFlipData = AppData(
+        projects: s42EditorStore.data.projects + [controlProj],
+        nodes: [payNode1, payNode2, nonPayNode, controlNode],
+        persons: s42EditorStore.data.persons
+    )
+    let flipStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-flip.json")),
+        initialDataOverride: seededFlipData
+    )
+    let paymentCountBefore = flipStore.paymentDirectionNodeCount(in: targetProjID)
+    let undoCountBeforeFlip = flipStore.undoStack.count
+
+    let swappedEditInput = ProjectEditorInput(
+        name: "阵营同步演示案",
+        color: .blue,
+        customColorHex: nil,
+        caseNumber: nil,
+        court: nil,
+        parties: [
+            ProjectEditorPartyInput(existingPersonID: newOurParty!.id, newPersonName: nil, role: .plaintiff, side: .opposing),
+            ProjectEditorPartyInput(existingPersonID: newOppParty!.id, newPersonName: nil, role: .defendant, side: .ours),
+        ],
+        blueprintID: nil,
+        folderPath: nil,
+        folderBookmarkData: nil,
+        isArchived: false,
+        financials: CaseFinancials(claimAmount: 800_000, direction: .payable),
+        handlerInputs: [
+            ProjectEditorHandlerInput(
+                existingPersonID: linHandler!.personId,
+                newPersonName: nil,
+                role: .opposingLawyer,
+                note: "一审主办",
+                representedPartyDraftIndex: 0
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: zhaoHandler!.personId,
+                newPersonName: nil,
+                role: .ourLawyer,
+                representedPartyDraftIndex: 1
+            ),
+            ProjectEditorHandlerInput(
+                existingPersonID: qianHandler!.personId,
+                newPersonName: nil,
+                role: .internalContact
+            ),
+        ],
+        flipPaymentNodeDirections: true
+    )
+    let updatedProj = flipStore.saveProjectFromEditor(existingProjectID: targetProjID, input: swappedEditInput)
+    let flipAppliedOK = updatedProj != nil
+        && flipStore.undoStack.count == undoCountBeforeFlip + 1
+        && paymentCountBefore == 2
+        && flipStore.node(with: payNode1.id)?.paymentDirection == .payable
+        && flipStore.node(with: payNode2.id)?.paymentDirection == .receivable
+        && flipStore.node(with: nonPayNode.id)?.paymentDirection == nil
+        && flipStore.node(with: controlNode.id)?.paymentDirection == .receivable
+        && updatedProj?.financials?.direction == .payable
+        && updatedProj?.primaryParty?.personId == newOppParty?.id
+        && updatedProj?.handlers.first(where: { $0.personId == linHandler!.personId })?.role == .opposingLawyer
+        && updatedProj?.handlers.first(where: { $0.personId == linHandler!.personId })?.representedPartyPersonId == newOurParty?.id
+
+    // 单步 undo 同时恢复项目字段与全部款项节点的原收付方向
+    flipStore.undo()
+    let restoredProj = flipStore.project(with: targetProjID)
+    let undoRestoredOK = flipStore.undoStack.count == undoCountBeforeFlip
+        && restoredProj?.financials?.direction == .receivable
+        && restoredProj?.primaryParty?.personId == newOurParty?.id
+        && restoredProj?.handlers.first(where: { $0.personId == linHandler!.personId })?.role == .ourLawyer
+        && flipStore.node(with: payNode1.id)?.paymentDirection == .receivable
+        && flipStore.node(with: payNode2.id)?.paymentDirection == .payable
+        && flipStore.node(with: nonPayNode.id)?.paymentDirection == nil
+        && flipStore.node(with: controlNode.id)?.paymentDirection == .receivable
+
+    flipStore.redo()
+    let redoOK = flipStore.project(with: targetProjID)?.financials?.direction == .payable
+        && flipStore.node(with: payNode1.id)?.paymentDirection == .payable
+        && flipStore.node(with: payNode2.id)?.paymentDirection == .receivable
+
+    check("42.4 saveProjectFromEditor 解析新建当事人 draftIndex 并单帧原子翻转款项节点方向且单步 ⌘Z 完整回滚",
+          createBindingOK && flipAppliedOK && undoRestoredOK && redoOK)
+
+    // 42.5 旧台账导入自动绑定律师所代理当事人 + StandardLedgerExporter Sheet 4 导出「代理：…」
+    let s42LedgerBytes = XlsxWriter.makeMultiSheetXLSX(sheets: [
+        XlsxSheetSpec(
+            name: CaseLedgerCodec.primarySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: [
+                [
+                    .integer(1),
+                    .text("二分公司"),
+                    .text("王强 13700137000"),
+                    .text("2026-03-01"),
+                    .text("202603001"),
+                    .text("苏州工业设备安装集团有限公司"),
+                    .text("甲建筑有限公司"),
+                    .text("否"),
+                    .text(""),
+                    .text("一审"),
+                    .text("2026-05-10 开庭"),
+                    .text("吴中法院"),
+                    .text("建设工程施工合同纠纷"),
+                    .text("项目：园区厂房工程\n尚欠工程款120万元"),
+                    .text("(2026)苏0506民初101号"),
+                    .text("江苏金禾律师事务所 张伟（主办）13800138000\n对方代理律师：李敏 13900139000"),
+                ],
+            ],
+            columnWidths: CaseLedgerCodec.columnWidths
+        ),
+    ])
+    let s42Book = try! XlsxReader.read(data: s42LedgerBytes)
+    let s42ImportStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-ledger.json")),
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    var s42ImportOpts = CaseLedgerImportOptions()
+    s42ImportOpts.ourEntityKeyword = "苏州工业设备安装集团有限公司"
+    s42ImportOpts.referenceDate = anchorNow
+    let s42Plan = CaseLedgerCodec.planImport(
+        workbook: s42Book,
+        fileName: "s42-sync.xlsx",
+        existingData: s42ImportStore.data,
+        options: s42ImportOpts
+    )
+    _ = s42ImportStore.applyCaseLedgerImport(s42Plan)
+    let importedProj = s42ImportStore.data.projects.first
+    let importedOursID = importedProj?.parties.first(where: { $0.side == .ours })?.personId
+    let importedOppID = importedProj?.parties.first(where: { $0.side == .opposing })?.personId
+    let importedOurLawyer = importedProj?.handlers.first(where: { $0.role == .ourLawyer })
+    let importedOppLawyer = importedProj?.handlers.first(where: { $0.role == .opposingLawyer })
+    let importedInternal = importedProj?.handlers.first(where: { $0.role == .internalContact })
+
+    // 幂等重导入不产生虚假变更
+    let undoDepthAfterFirstImport = s42ImportStore.undoStack.count
+    let s42Replan = CaseLedgerCodec.planImport(
+        workbook: s42Book,
+        fileName: "s42-sync.xlsx",
+        existingData: s42ImportStore.data,
+        options: s42ImportOpts
+    )
+    _ = s42ImportStore.applyCaseLedgerImport(s42Replan)
+    let reimportIdempotent = s42ImportStore.undoStack.count == undoDepthAfterFirstImport
+
+    let exportedFullXLSX = s42ImportStore.exportAllStandardLedgerXLSX(
+        preset: .fullArchive,
+        now: anchorNow,
+        calendar: calendar
+    )
+    let exportedBook = try! XlsxReader.read(data: exportedFullXLSX)
+    let sheet4 = exportedBook.sheets[3]
+    let sheet4Rows = sheet4.rows.dropFirst()
+    let noteCol = XlsxReader.columnName(
+        for: (StandardLedgerExporter.participantsHeaders.firstIndex(of: "备注") ?? 10) + 1
+    )
+    let nameCol = XlsxReader.columnName(
+        for: (StandardLedgerExporter.participantsHeaders.firstIndex(of: "姓名/主体名称") ?? 5) + 1
+    )
+    let ourLawyerRowNote = sheet4Rows.first(where: { $0.text(nameCol) == "张伟" })?.text(noteCol)
+    let oppLawyerRowNote = sheet4Rows.first(where: { $0.text(nameCol) == "李敏" })?.text(noteCol)
+    let internalRowNote = sheet4Rows.first(where: { $0.text(nameCol) == "王强" })?.text(noteCol)
+
+    // 多我方共同原告台账：首次导入不猜绑（保持 nil）；手动绑定至第 2 位共同原告后按 .mergeByKey 重导保留自定义绑定且无虚假变更；
+    // Sheet 4 备注已含「代理：…」时不重复拼接前缀。
+    let multiPartyLedgerBytes = XlsxWriter.makeMultiSheetXLSX(sheets: [
+        XlsxSheetSpec(
+            name: CaseLedgerCodec.primarySheetName,
+            headers: CaseLedgerCodec.headers,
+            rows: [
+                [
+                    .integer(1),
+                    .text("一分公司"),
+                    .text("刘内联 13600136000"),
+                    .text("2026-03-10"),
+                    .text("202603099"),
+                    .text("苏州工业设备安装集团有限公司\n苏州工业设备安装集团设备工程分公司"),
+                    .text("乙建设有限公司"),
+                    .text("否"),
+                    .text(""),
+                    .text("一审"),
+                    .text("2026-06-01 开庭"),
+                    .text("园区法院"),
+                    .text("建设工程施工合同纠纷"),
+                    .text("共同原告索赔200万元"),
+                    .text("(2026)苏0591民初202号"),
+                    .text("江苏金禾律师事务所 周主办律师 13500135000"),
+                ],
+            ],
+            columnWidths: CaseLedgerCodec.columnWidths
+        ),
+    ])
+    let multiPartyBook = try! XlsxReader.read(data: multiPartyLedgerBytes)
+    let multiImportStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s42-ledger-multi.json")),
+        initialDataOverride: AppData.empty(template: .legal)
+    )
+    var multiOpts = CaseLedgerImportOptions()
+    multiOpts.ourEntityKeyword = "苏州工业设备安装集团"
+    multiOpts.referenceDate = anchorNow
+    let multiPlan1 = CaseLedgerCodec.planImport(
+        workbook: multiPartyBook,
+        fileName: "s42-multi.xlsx",
+        existingData: multiImportStore.data,
+        options: multiOpts
+    )
+    _ = multiImportStore.applyCaseLedgerImport(multiPlan1)
+    let multiProj1 = multiImportStore.data.projects.first
+    let multiOurParties = multiProj1?.parties.filter { $0.side == .ours } ?? []
+    let multiInitialLawyer = multiProj1?.handlers.first(where: { $0.role == .ourLawyer })
+    let multiNoAutoBindOK = multiOurParties.count == 2 && multiInitialLawyer?.representedPartyPersonId == nil
+
+    // 手动将我方代理律师绑定到第 2 位共同原告，并验证 .mergeByKey 重导保留自定义绑定且不增加 undoStack
+    let secondCoPlaintiffID = multiOurParties.count == 2 ? multiOurParties[1].personId : UUID()
+    if let p = multiProj1, let lawyer = multiInitialLawyer {
+        _ = multiImportStore.saveProjectFromEditor(
+            existingProjectID: p.id,
+            input: ProjectEditorInput(
+                name: p.name,
+                color: p.color,
+                customColorHex: p.customColorHex,
+                caseNumber: p.caseNumber,
+                court: p.court,
+                parties: p.parties.map {
+                    ProjectEditorPartyInput(existingPersonID: $0.personId, newPersonName: nil, role: $0.role, side: $0.side)
+                },
+                blueprintID: nil,
+                folderPath: p.folderPath,
+                folderBookmarkData: p.folderBookmarkData,
+                isArchived: p.isArchived,
+                handlers: p.handlers.map { h in
+                    if h.personId == lawyer.personId && h.role == .ourLawyer {
+                        return CaseHandlerReference(
+                            personId: h.personId,
+                            role: h.role,
+                            note: h.note,
+                            representedPartyPersonId: secondCoPlaintiffID
+                        )
+                    }
+                    return h
+                }
+            )
+        )
+    }
+    let undoDepthBeforeMultiMerge = multiImportStore.undoStack.count
+    let multiPlan2 = CaseLedgerCodec.planImport(
+        workbook: multiPartyBook,
+        fileName: "s42-multi.xlsx",
+        existingData: multiImportStore.data,
+        options: multiOpts
+    )
+    _ = multiImportStore.applyCaseLedgerImport(multiPlan2)
+    let multiLawyerAfterMerge = multiImportStore.data.projects.first?.handlers.first(where: { $0.role == .ourLawyer })
+    let multiMergePreservedOK = multiLawyerAfterMerge?.representedPartyPersonId == secondCoPlaintiffID
+        && multiImportStore.undoStack.count == undoDepthBeforeMultiMerge
+
+    // 验证 Sheet 4 对已含「代理：…」备注的律师不重复拼接前缀
+    let dedupPersonA = Person(name: "华盛建工", kind: .legalEntity)
+    let dedupLawyer1 = Person(name: "已含前缀律师", kind: .lawyer)
+    let dedupLawyer2 = Person(name: "中段含代理律师", kind: .lawyer)
+    let dedupData = AppData(
+        projects: [
+            Project(
+                name: "备注去重测试案",
+                color: .blue,
+                parties: [PartyReference(personId: dedupPersonA.id, role: .plaintiff, side: .ours)],
+                handlers: [
+                    CaseHandlerReference(
+                        personId: dedupLawyer1.id,
+                        role: .ourLawyer,
+                        note: "代理：华盛建工；一审主办",
+                        representedPartyPersonId: dedupPersonA.id
+                    ),
+                    CaseHandlerReference(
+                        personId: dedupLawyer2.id,
+                        role: .ourLawyer,
+                        note: "一审主办；代理：华盛建工",
+                        representedPartyPersonId: dedupPersonA.id
+                    ),
+                ]
+            ),
+        ],
+        nodes: [],
+        persons: [dedupPersonA, dedupLawyer1, dedupLawyer2]
+    )
+    let dedupExportBytes = StandardLedgerExporter.exportXLSX(
+        data: dedupData,
+        preset: .fullArchive,
+        now: anchorNow,
+        calendar: calendar
+    )
+    let dedupSheet4Rows = try! XlsxReader.read(data: dedupExportBytes).sheets[3].rows.dropFirst()
+    let dedupNote1 = dedupSheet4Rows.first(where: { $0.text(nameCol) == "已含前缀律师" })?.text(noteCol)
+    let dedupNote2 = dedupSheet4Rows.first(where: { $0.text(nameCol) == "中段含代理律师" })?.text(noteCol)
+    let sheet4NoDoublePrefixOK = dedupNote1 == "代理：华盛建工；一审主办"
+        && dedupNote2 == "一审主办；代理：华盛建工"
+
+    check("42.5 台账导入单主体自动绑定、多共同原告 .mergeByKey 保留自定义绑定且无虚假变更、Sheet 4 备注无重复「代理：」前缀",
+          importedOursID != nil && importedOppID != nil
+          && importedOurLawyer?.representedPartyPersonId == importedOursID
+          && importedOppLawyer?.representedPartyPersonId == importedOppID
+          && importedInternal?.representedPartyPersonId == nil
+          && reimportIdempotent
+          && sheet4.name == StandardLedgerExporter.participantsSheetName
+          && ourLawyerRowNote == "代理：苏州工业设备安装集团有限公司；主办"
+          && oppLawyerRowNote == "代理：甲建筑有限公司"
+          && internalRowNote?.contains("代理：") == false
+          && multiNoAutoBindOK
+          && multiMergePreservedOK
+          && sheet4NoDoublePrefixOK)
+
+    // 42.6 150 轮 SplitMix64 属性测试：CaseSideSync 双重互换对合律、.internalContact / .other 不变性与 sanitized() 幂等性
+    checkProperty("42.6 150 轮 CaseSideSync 对合律、不可变角色/阵营不变量与随机 v4 handler 绑定 sanitized() 幂等性", seed: 0x4206_2026, trials: 150) { rng, trial in
+        let sidePool: [PartySide?] = [.ours, .opposing, .other, nil]
+        let rolePool: [PartyRole?] = PartyRole.allCases.map(Optional.some) + [nil]
+        let dirPool: [PaymentDirection?] = [.receivable, .payable, nil]
+
+        let partyCount = rng.nextInt(in: 0...8)
+        let parties: [(role: PartyRole?, side: PartySide?)] = (0..<partyCount).map { _ in
+            (rng.pick(rolePool), rng.pick(sidePool))
+        }
+        let swappedOnce = parties.map { (role: $0.role, side: CaseSideSync.flippedSide($0.side)) }
+        let swappedTwice = swappedOnce.map { (role: $0.role, side: CaseSideSync.flippedSide($0.side)) }
+        for i in 0..<partyCount {
+            if swappedTwice[i].side != parties[i].side {
+                return "trial \(trial): party side double-flip failed at \(i)"
+            }
+            if parties[i].side == .other && swappedOnce[i].side != .other {
+                return "trial \(trial): .other side mutated on swap"
+            }
+            if parties[i].side == nil && swappedOnce[i].side != nil {
+                return "trial \(trial): nil side mutated on swap"
+            }
+        }
+
+        let dir0 = CaseSideSync.inferredPaymentDirection(from: parties)
+        let dir2 = CaseSideSync.inferredPaymentDirection(from: swappedTwice)
+        if dir0 != dir2 {
+            return "trial \(trial): inferredPaymentDirection not invariant under double swap"
+        }
+
+        for dir in dirPool {
+            if CaseSideSync.flippedDirection(CaseSideSync.flippedDirection(dir)) != dir {
+                return "trial \(trial): flippedDirection involution failed"
+            }
+        }
+
+        for hRole in CaseHandlerRole.allCases {
+            let flipped = CaseSideSync.flippedLawyerRole(hRole)
+            if CaseSideSync.flippedLawyerRole(flipped) != hRole {
+                return "trial \(trial): flippedLawyerRole involution failed for \(hRole)"
+            }
+            if hRole == .internalContact && flipped != .internalContact {
+                return "trial \(trial): .internalContact mutated on flippedLawyerRole"
+            }
+            for side in sidePool {
+                let synced = CaseSideSync.syncedLawyerRole(for: side, currentRole: hRole)
+                if hRole == .internalContact && synced != .internalContact {
+                    return "trial \(trial): .internalContact mutated on syncedLawyerRole"
+                }
+                if hRole != .internalContact {
+                    if side == .ours && synced != .ourLawyer {
+                        return "trial \(trial): syncedLawyerRole(.ours) != .ourLawyer"
+                    }
+                    if side == .opposing && synced != .opposingLawyer {
+                        return "trial \(trial): syncedLawyerRole(.opposing) != .opposingLawyer"
+                    }
+                    if (side == .other || side == nil) && synced != hRole {
+                        return "trial \(trial): syncedLawyerRole(.other/nil) mutated role"
+                    }
+                }
+            }
+        }
+
+        // 随机 v4 AppData：校验 primaryParty 优先 .ours + sanitized() 清洗与幂等性
+        let persons = (0..<rng.nextInt(in: 2...7)).map { idx in
+            Person(id: rng.nextUUID(), name: "主体\(trial)_\(idx)", kind: rng.pick(PersonKind.allCases))
+        }
+        let danglingID = rng.nextUUID()
+        let partyRefs: [PartyReference] = (0..<rng.nextInt(in: 0...5)).map { _ in
+            PartyReference(
+                personId: rng.pick(persons).id,
+                role: rng.pick(rolePool),
+                side: rng.pick(sidePool)
+            )
+        }
+        let handlerRefs: [CaseHandlerReference] = (0..<rng.nextInt(in: 0...7)).map { _ in
+            let repChoice: UUID?
+            let roll = rng.nextInt(in: 0...3)
+            if roll == 0 {
+                repChoice = nil
+            } else if roll == 1, !partyRefs.isEmpty {
+                repChoice = rng.pick(partyRefs).personId
+            } else if roll == 2 {
+                repChoice = rng.pick(persons).id
+            } else {
+                repChoice = danglingID
+            }
+            return CaseHandlerReference(
+                personId: rng.nextBool(probabilityPercent: 20) ? danglingID : rng.pick(persons).id,
+                role: rng.pick(CaseHandlerRole.allCases),
+                note: rng.nextBool() ? "备注" : nil,
+                representedPartyPersonId: repChoice
+            )
+        }
+        let rawData = AppData(
+            projects: [
+                Project(
+                    id: rng.nextUUID(),
+                    name: "随机同步案\(trial)",
+                    color: .blue,
+                    parties: partyRefs,
+                    handlers: handlerRefs
+                ),
+            ],
+            nodes: [],
+            persons: persons
+        )
+        let s1 = rawData.sanitized()
+        let s2 = s1.sanitized()
+        if s1 != s2 {
+            return "trial \(trial): sanitized() not idempotent"
+        }
+        let proj = s1.projects[0]
+        let partySideByID: [UUID: PartySide?] = Dictionary(
+            uniqueKeysWithValues: proj.parties.map { ($0.personId, $0.side) }
+        )
+        if let firstOurs = proj.parties.first(where: { $0.side == .ours }) {
+            if proj.primaryParty != firstOurs {
+                return "trial \(trial): primaryParty did not prefer first .ours party"
+            }
+        } else if proj.primaryParty != proj.parties.first {
+            return "trial \(trial): primaryParty did not fall back to .first"
+        }
+        for handler in proj.handlers {
+            if handler.role == .internalContact && handler.representedPartyPersonId != nil {
+                return "trial \(trial): sanitized() left non-nil representedPartyPersonId on .internalContact"
+            }
+            if let repID = handler.representedPartyPersonId {
+                guard let partySide = partySideByID[repID] else {
+                    return "trial \(trial): sanitized() left dangling representedPartyPersonId"
+                }
+                if !CaseSideSync.canRepresent(role: handler.role, partySide: partySide) {
+                    return "trial \(trial): sanitized() left cross-side representedPartyPersonId (\(handler.role) -> \(String(describing: partySide)))"
+                }
             }
         }
         return nil

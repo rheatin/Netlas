@@ -54,6 +54,11 @@ struct TimelineViewportHeader: View {
             }
         }
         .frame(width: effectiveWidth, height: GanttLayout.weekHeaderHeight, alignment: .topLeading)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                .frame(height: 1)
+        }
         .clipped()
     }
 
@@ -699,26 +704,306 @@ struct ScopedNodesEmptyState: View {
 }
 
 /// 推迟提醒快捷菜单：闹钟横幅与期限收件箱共用。
+/// 使用原生 `.bordered` 按钮 + `.popover`，外观与相邻小号按钮严格一致，避免 `NSPopUpButton` 错位箭头。
 struct SnoozeReminderMenu: View {
     let store: AppStore
     let nodeID: UUID
     let ruleID: UUID
     var labelFont: Font? = nil
 
+    @State private var isPresented = false
+
     var body: some View {
-        Menu {
-            ForEach(SnoozeOption.allCases) { option in
-                Button(option.label) {
-                    store.snoozeReminder(nodeID: nodeID, ruleID: ruleID, option: option)
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "clock.arrow.circlepath")
+                Text("推迟")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(labelFont)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(SnoozeOption.allCases) { option in
+                    CapsuleMenuOptionRow(
+                        title: option.label,
+                        systemImage: "clock"
+                    ) {
+                        store.snoozeReminder(nodeID: nodeID, ruleID: ruleID, option: option)
+                        isPresented = false
+                    }
                 }
             }
-        } label: {
-            Label("推迟", systemImage: "clock.arrow.circlepath")
-                .font(labelFont)
+            .padding(6)
+            .frame(minWidth: 148)
         }
-        .menuStyle(.borderlessButton)
+    }
+}
+
+// MARK: - Shared Capsule Menu, Filter Toggle & Inspector Width Metrics
+
+/// 统一 Inspector 抽屉宽度与动态避让度量（读取 `@AppStorage("netlas.inspectorWidth")` 并钳制到 300...420）。
+enum InspectorLayoutMetrics {
+    static let widthStorageKey = "netlas.inspectorWidth"
+    static let defaultWidth: Double = 344
+    static let widthRange: ClosedRange<CGFloat> = 300...420
+
+    static func clampedWidth(_ raw: Double) -> CGFloat {
+        min(widthRange.upperBound, max(widthRange.lowerBound, CGFloat(raw)))
+    }
+
+    static func effectiveInset(isOpen: Bool, storedWidth: Double) -> CGFloat {
+        isOpen ? clampedWidth(storedWidth) : 0
+    }
+}
+
+private struct InspectorTrailingInsetModifier: ViewModifier {
+    let isOpen: Bool
+    let extra: CGFloat
+    let asOffset: Bool
+
+    @AppStorage(InspectorLayoutMetrics.widthStorageKey)
+    private var storedWidth: Double = InspectorLayoutMetrics.defaultWidth
+
+    private var effectiveInset: CGFloat {
+        InspectorLayoutMetrics.effectiveInset(isOpen: isOpen, storedWidth: storedWidth)
+    }
+
+    func body(content: Content) -> some View {
+        if asOffset {
+            content.offset(x: -(effectiveInset + extra))
+        } else {
+            content.padding(.trailing, effectiveInset + extra)
+        }
+    }
+}
+
+extension View {
+    /// 动态按当前 Inspector 宽度（300...420）追加右侧内边距，避免抽屉遮挡工具条、徽章或 HUD。
+    func inspectorTrailingPadding(isOpen: Bool, extra: CGFloat = 0) -> some View {
+        modifier(InspectorTrailingInsetModifier(isOpen: isOpen, extra: extra, asOffset: false))
+    }
+
+    /// 动态按当前 Inspector 宽度（300...420）向左平移浮动控件。
+    func inspectorTrailingOffset(isOpen: Bool, extra: CGFloat = 0) -> some View {
+        modifier(InspectorTrailingInsetModifier(isOpen: isOpen, extra: extra, asOffset: true))
+    }
+}
+
+/// 胶囊菜单弹出列表中的单行选项：自带悬停高亮、对勾选中态与计数尾标。
+struct CapsuleMenuOptionRow: View {
+    let title: String
+    var trailingText: String? = nil
+    var systemImage: String? = nil
+    var iconColor: Color = .secondary
+    var isSelected: Bool = false
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            action()
+        } label: {
+            HStack(spacing: 7) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(isDisabled ? Color.secondary.opacity(0.45) : (isSelected ? Color.accentColor : iconColor))
+                        .frame(width: 15, alignment: .center)
+                }
+
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isDisabled ? .tertiary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 10)
+
+                if let trailingText {
+                    Text(trailingText)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isHovered && !isDisabled
+                            ? Color.accentColor.opacity(0.14)
+                            : (isSelected ? Color.primary.opacity(0.05) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 统一 24pt 胶囊下拉菜单按钮：用原生 `Button` + `.popover` 取代 macOS `Menu`（`NSPopUpButton`），
+/// 彻底消除自定义 Capsule 背景被剥离以及下拉箭头跑到左侧（`⌄ 全部单位`）的视觉退化。
+struct CapsuleMenuButton<PopoverContent: View>: View {
+    let title: String
+    var leadingSystemImage: String? = nil
+    var isActive: Bool = false
+    var accentColor: Color = .accentColor
+    var maxTextWidth: CGFloat? = nil
+    var horizontalPadding: CGFloat = 9
+    var arrowEdge: Edge = .bottom
+    var popoverMinWidth: CGFloat = 176
+    var popoverMaxWidth: CGFloat = 300
+    var popoverMaxHeight: CGFloat = 320
+    var isDisabled: Bool = false
+    @ViewBuilder let popoverContent: (@escaping () -> Void) -> PopoverContent
+
+    @State private var isPresented = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                if let leadingSystemImage {
+                    Image(systemName: leadingSystemImage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isActive ? accentColor : .secondary)
+                }
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.84))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: maxTextWidth, alignment: .leading)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isActive ? accentColor.opacity(0.85) : .secondary)
+            }
+            .padding(.horizontal, horizontalPadding)
+            .frame(height: 24)
+            .background(
+                Capsule().fill(
+                    isActive
+                        ? accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
+                        : Color.primary.opacity(isHovered || isPresented ? 0.09 : 0.055)
+                )
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isActive
+                        ? accentColor.opacity(0.38)
+                        : Color.primary.opacity(isHovered || isPresented ? 0.18 : 0.11),
+                    lineWidth: 1
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
         .fixedSize()
-        .controlSize(.small)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .onHover { isHovered = $0 }
+        .popover(isPresented: $isPresented, arrowEdge: arrowEdge) {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 2) {
+                    popoverContent { isPresented = false }
+                }
+                .padding(6)
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        popoverContent { isPresented = false }
+                    }
+                    .padding(6)
+                }
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+                .frame(height: popoverMaxHeight)
+            }
+            .frame(maxHeight: popoverMaxHeight)
+        }
+    }
+}
+
+/// 与 `CapsuleMenuButton` 共享完全一致 24pt 胶囊几何、描边、字号与悬停/激活态的开关按钮。
+struct CapsuleFilterToggle: View {
+    let title: String
+    var leadingSystemImage: String? = nil
+    let isActive: Bool
+    var accentColor: Color = .accentColor
+    var iconColor: Color? = nil
+    var horizontalPadding: CGFloat = 9
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                if let leadingSystemImage {
+                    Image(systemName: leadingSystemImage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(isActive ? (iconColor ?? accentColor) : .secondary)
+                }
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.84))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, horizontalPadding)
+            .frame(height: 24)
+            .background(
+                Capsule().fill(
+                    isActive
+                        ? accentColor.opacity(isHovered ? 0.20 : 0.14)
+                        : Color.primary.opacity(isHovered ? 0.09 : 0.055)
+                )
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isActive
+                        ? accentColor.opacity(0.38)
+                        : Color.primary.opacity(isHovered ? 0.18 : 0.11),
+                    lineWidth: 1
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -1072,7 +1357,7 @@ struct WorkspaceTemplateGrid: View {
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
-                        selected ? Color.accentColor.opacity(isChips ? 0.6 : 0.55) : Color.secondary.opacity(0.16),
+                        selected ? Color.accentColor.opacity(isChips ? 0.6 : 0.55) : Color.primary.opacity(0.13),
                         lineWidth: selected ? (isChips ? 1.5 : 1.4) : 1
                     )
             }

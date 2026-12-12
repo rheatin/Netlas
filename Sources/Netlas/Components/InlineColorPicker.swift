@@ -54,6 +54,9 @@ struct InlineColorPicker: View {
     private var saturationBrightnessSquare: some View {
         GeometryReader { geo in
             let size = geo.size
+            let inset: CGFloat = 8
+            let thumbX = inset + hsb.saturation * max(0, size.width - inset * 2)
+            let thumbY = inset + (1 - hsb.brightness) * max(0, size.height - inset * 2)
             ZStack {
                 LinearGradient(colors: [.white, pureHueColor], startPoint: .leading, endPoint: .trailing)
                 LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
@@ -64,10 +67,7 @@ struct InlineColorPicker: View {
                         Circle().strokeBorder(Color.white, lineWidth: 2)
                     }
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    .position(
-                        x: hsb.saturation * size.width,
-                        y: (1 - hsb.brightness) * size.height
-                    )
+                    .position(x: thumbX, y: thumbY)
             }
             .contentShape(Rectangle())
             .gesture(
@@ -98,6 +98,8 @@ struct InlineColorPicker: View {
     private var hueBar: some View {
         GeometryReader { geo in
             let size = geo.size
+            let inset: CGFloat = 7
+            let thumbX = inset + hsb.hue * max(0, size.width - inset * 2)
             ZStack {
                 LinearGradient(colors: Self.hueGradientColors, startPoint: .leading, endPoint: .trailing)
                 Circle()
@@ -107,7 +109,7 @@ struct InlineColorPicker: View {
                         Circle().strokeBorder(Color.white, lineWidth: 2)
                     }
                     .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    .position(x: hsb.hue * size.width, y: size.height / 2)
+                    .position(x: thumbX, y: size.height / 2)
             }
             .contentShape(Rectangle())
             .gesture(

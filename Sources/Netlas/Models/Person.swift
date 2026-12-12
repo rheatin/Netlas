@@ -88,6 +88,17 @@ enum PersonKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// 统一主体类型图标（人员库、关系图谱、快速定位单一事实源）。
+    var systemImage: String {
+        switch self {
+        case .natural: return "person.fill"
+        case .legalEntity: return "building.2.fill"
+        case .otherOrganization: return "building.columns.fill"
+        case .lawyer: return "briefcase.fill"
+        case .internalContact: return "person.crop.circle.badge.checkmark"
+        }
+    }
+
     /// 自然人 / 律师 / 内部联系人属于个人实体，法人 / 其他组织属于机构实体。
     var isIndividual: Bool {
         switch self {

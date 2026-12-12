@@ -79,11 +79,16 @@ struct NodeCardView: View {
         return 1.0
     }
 
+    private var documentCount: Int {
+        node.attachments.count + node.documentLinks.count
+    }
+
     private var hasMetadataChips: Bool {
         !node.checklist.isEmpty
             || activeReminderCount > 0
             || linkCount > 0
-            || !node.attachments.isEmpty
+            || documentCount > 0
+            || node.amount != nil
             || (node.kind == .phase && childCount > 0)
     }
 
@@ -141,8 +146,11 @@ struct NodeCardView: View {
                         .monospacedDigit()
                         .foregroundStyle(isOverdue ? .red : .secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                        .allowsTightening(true)
                         .truncationMode(.tail)
-                    Spacer(minLength: 4)
+                        .layoutPriority(1)
+                    Spacer(minLength: 2)
                     if isOverdue {
                         overdueBadge
                     } else {
@@ -172,15 +180,15 @@ struct NodeCardView: View {
     // MARK: - 里程碑卡（168×60）
 
     private var milestoneBody: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             DiamondShape()
                 .fill(effectiveColor)
-                .frame(width: 17, height: 17)
+                .frame(width: 15, height: 15)
                 .overlay {
                     if isStatutoryActive {
                         DiamondShape()
                             .stroke(isOverdue ? Color.red.opacity(0.6) : Color.orange.opacity(0.75), lineWidth: 1.5)
-                            .frame(width: 22, height: 22)
+                            .frame(width: 20, height: 20)
                     }
                 }
             VStack(alignment: .leading, spacing: 3) {
@@ -197,15 +205,34 @@ struct NodeCardView: View {
                             .foregroundStyle(isOverdue ? .red : .orange)
                     }
                 }
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Text(DateFormats.cardNodeRange(node))
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(isOverdue ? .red : .secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                        .allowsTightening(true)
                         .truncationMode(.tail)
-                    Spacer(minLength: 3)
-                    if isOverdue {
+                        .layoutPriority(1)
+                    Spacer(minLength: 2)
+                    if let amount = node.amount {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 3) {
+                                amountChip(amount)
+                                if isOverdue {
+                                    overdueBadge
+                                } else {
+                                    statusBadge
+                                }
+                            }
+                            if isOverdue {
+                                overdueBadge
+                            } else {
+                                statusBadge
+                            }
+                        }
+                    } else if isOverdue {
                         overdueBadge
                     } else {
                         statusBadge
@@ -213,7 +240,7 @@ struct NodeCardView: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .frame(width: NetworkLayout.milestoneWidth, height: NetworkLayout.milestoneHeight, alignment: .leading)
         .modifier(CardSurface(
@@ -234,7 +261,7 @@ struct NodeCardView: View {
             .foregroundStyle(statusDisplayColor)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(statusDisplayColor.opacity(badgeBackgroundOpacity), in: Capsule())
     }
@@ -246,7 +273,7 @@ struct NodeCardView: View {
             .foregroundStyle(.white)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(Color.red.opacity(0.92), in: Capsule())
     }
@@ -276,12 +303,15 @@ struct NodeCardView: View {
                     tint: linkChipTint
                 )
             }
-            if !node.attachments.isEmpty {
+            if documentCount > 0 {
                 metadataChip(
                     icon: "paperclip",
-                    text: "\(node.attachments.count)",
+                    text: "\(documentCount)",
                     tint: neutralChipTint
                 )
+            }
+            if let amount = node.amount {
+                amountChip(amount)
             }
             if node.kind == .phase && childCount > 0 {
                 metadataChip(
@@ -292,6 +322,38 @@ struct NodeCardView: View {
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func amountChip(_ amount: Double) -> some View {
+        let tint: Color = switch node.paymentDirection {
+        case .receivable: .teal
+        case .payable: .orange
+        case nil: neutralChipTint
+        }
+        return metadataChip(
+            icon: nil,
+            text: compactAmountText(amount),
+            tint: tint
+        )
+    }
+
+    private func compactAmountText(_ amount: Double) -> String {
+        if amount >= 100_000_000 {
+            let yi = amount / 100_000_000
+            return abs(yi.rounded() - yi) < 0.05
+                ? String(format: "¥%.0f亿", yi)
+                : String(format: "¥%.1f亿", yi)
+        }
+        if amount >= 10_000 {
+            let wan = amount / 10_000
+            return abs(wan.rounded() - wan) < 0.05
+                ? String(format: "¥%.0f万", wan)
+                : String(format: "¥%.1f万", wan)
+        }
+        if abs(amount.rounded() - amount) < 0.005 {
+            return String(format: "¥%.0f", amount)
+        }
+        return String(format: "¥%.2f", amount)
     }
 
     private func metadataChip(icon: String?, text: String, tint: Color) -> some View {
@@ -337,9 +399,11 @@ extension NodeCardView: Equatable {
 }
 
 /// 卡面（性能取舍）：使用不透明语义表面 + 1px 描边，避免滚动时逐卡 backdrop blur / shadow。
-/// 支持逾期绯红强调、未触发虚线边框与选中聚焦环。
+/// 支持逾期绯红强调、未触发虚线边框、选中聚焦环与轻量悬停描边提亮；整卡经 continuous RoundedRectangle 裁剪，
+/// 确保左侧 4pt 色条与圆角严丝合缝不外探。
 private struct CardSurface: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
 
     let accentColor: Color
     let isSelected: Bool
@@ -348,47 +412,50 @@ private struct CardSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
+        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let baseFill = isDark
             ? Color(nsColor: .controlBackgroundColor)
             : Color(nsColor: .textBackgroundColor)
+        let tintBoost: Double = isHovered && !isSelected ? 0.03 : 0
+
         content
             .background {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(baseFill)
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(isOverdue
-                            ? Color.red.opacity(isDark ? 0.14 : 0.10)
-                            : accentColor.opacity(isSkipped ? 0.04 : (isDark ? 0.12 : 0.09)))
+                    baseFill
+                    (isOverdue
+                        ? Color.red.opacity((isDark ? 0.14 : 0.10) + tintBoost)
+                        : accentColor.opacity((isSkipped ? 0.04 : (isDark ? 0.12 : 0.09)) + tintBoost))
                 }
             }
             .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 12)
+                Rectangle()
                     .fill(accentColor.opacity(isSkipped ? 0.45 : 1))
                     .frame(width: 4)
-                    .padding(.vertical, 5)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
             }
+            .clipShape(cardShape)
             .overlay {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 12)
+                    cardShape
                         .strokeBorder(Color.accentColor, lineWidth: 2.5)
                 } else if isOverdue {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(Color.red.opacity(0.85), lineWidth: 1.5)
+                    cardShape
+                        .strokeBorder(Color.red.opacity(isHovered ? 1.0 : 0.85), lineWidth: 1.5)
                 } else if isSkipped {
-                    RoundedRectangle(cornerRadius: 12)
+                    cardShape
                         .strokeBorder(
-                            Color.secondary.opacity(0.45),
+                            Color.secondary.opacity(isHovered ? 0.65 : 0.45),
                             style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
                         )
                 } else {
-                    RoundedRectangle(cornerRadius: 12)
+                    cardShape
                         .strokeBorder(
-                            Color.primary.opacity(isDark ? 0.14 : 0.11),
+                            Color.primary.opacity(isHovered
+                                ? (isDark ? 0.28 : 0.22)
+                                : (isDark ? 0.14 : 0.11)),
                             lineWidth: 1
                         )
                 }
             }
+            .onHover { isHovered = $0 }
     }
 }

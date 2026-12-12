@@ -13,41 +13,95 @@ struct DiamondShape: Shape {
     }
 }
 
-/// 图例（常驻）：6 种节点状态 + 法定死线/里程碑标记 + 语义关联线型。
+/// 图例（可一键收起/展开）：6 种节点状态 + 法定死线/里程碑标记 + 语义关联线型。
 /// 形态：Liquid Glass 漂浮条（`GlassEffectContainer` + `.glassEffect`），悬浮在画布之上；
-/// 使用 `ViewThatFits` 在宽/中/窄窗口下自动切换为单行/双行/三行，禁止文字竖排挤压。
+/// 使用 `ViewThatFits` 在宽/中/窄窗口下自动切换布局，并支持收起为紧凑「图例」胶囊，永不撞上缩放条。
 struct LegendView: View {
+    @AppStorage("netlas.legendCollapsed") private var isCollapsed = false
+    @State private var isToggleHovered = false
+
     var body: some View {
         GlassEffectContainer(spacing: 8) {
-            legendBar
+            if isCollapsed {
+                collapsedPill
+            } else {
+                legendBar
+            }
         }
+    }
+
+    private var collapsedPill: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18)) {
+                isCollapsed = false
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isToggleHovered ? .primary : .secondary)
+                Text("图例")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.86))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .buttonStyle(.plain)
+        .onHover { isToggleHovered = $0 }
+        .help("展开图例")
     }
 
     private var legendBar: some View {
         ViewThatFits(in: .horizontal) {
-            // 宽窗口：单行展示全部
+            // 宽窗口：单行展示全部 + 收起按钮
             HStack(spacing: 12) {
                 statusDots
                 Divider().frame(height: 13)
                 legalMarkers
                 Divider().frame(height: 13)
                 lineSamples
+                collapseButton
             }
             // 中等窗口：状态 + 标记一行，线型一行
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    statusDots
-                    Divider().frame(height: 13)
-                    legalMarkers
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        statusDots
+                        Divider().frame(height: 13)
+                        legalMarkers
+                    }
+                    lineSamples
                 }
-                lineSamples
+                collapseButton
             }
-            // 极窄窗口：三行紧凑排列
-            VStack(alignment: .leading, spacing: 5) {
-                statusDots
-                legalMarkers
-                lineSamples
+            // 窄窗口：三行紧凑排列
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
+                    statusDots
+                    legalMarkers
+                    lineSamples
+                }
+                collapseButton
             }
+            // 极窄窗口兜底：自动退回紧凑胶囊，绝不撞上右下角缩放条
+            Button {
+                withAnimation(.snappy(duration: 0.18)) {
+                    isCollapsed = true
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("图例")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("窗口较窄，点击收起图例")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -55,6 +109,26 @@ struct LegendView: View {
         .padding(.vertical, 7)
         .glassEffect(.regular, in: .rect(cornerRadius: 14))
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+    }
+
+    private var collapseButton: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.18)) {
+                isCollapsed = true
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isToggleHovered ? .primary : .secondary)
+                .frame(width: 20, height: 20)
+                .background(
+                    Circle().fill(Color.primary.opacity(isToggleHovered ? 0.10 : 0.04))
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isToggleHovered = $0 }
+        .help("收起图例")
     }
 
     private var statusDots: some View {

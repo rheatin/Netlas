@@ -1,48 +1,55 @@
 import SwiftUI
 
-/// 画布右下角的统一缩放条：缩放比例、缩小/放大、适应窗口，可选“居中焦点”。
+/// 画布右下角的统一缩放条：缩放比例（点击重置 100%）、缩小/放大、适应窗口，可选“居中焦点”。
 /// 形态与 LegendView 一致（Liquid Glass 胶囊 + 柔和投影），悬浮在画布之上。
 struct CanvasZoomBar: View {
     let zoomPercent: Int
     let onZoomOut: () -> Void
     let onZoomIn: () -> Void
     let onFit: () -> Void
+    var onResetZoom: (() -> Void)? = nil
     var onCenterFocus: (() -> Void)? = nil
+    var canZoomOut: Bool = true
+    var canZoomIn: Bool = true
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 2) {
-                iconButton(
+                ZoomBarIconButton(
                     systemImage: "minus",
                     help: "缩小",
+                    isDisabled: !canZoomOut,
                     action: onZoomOut
                 )
 
-                Text("\(zoomPercent)%")
-                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 40)
+                ZoomBarPercentButton(
+                    zoomPercent: zoomPercent,
+                    action: onResetZoom
+                )
 
-                iconButton(
+                ZoomBarIconButton(
                     systemImage: "plus",
                     help: "放大",
+                    isDisabled: !canZoomIn,
                     action: onZoomIn
                 )
 
-                Divider()
-                    .frame(height: 14)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.16))
+                    .frame(width: 1, height: 14)
 
-                iconButton(
+                ZoomBarIconButton(
                     systemImage: "arrow.up.left.and.arrow.down.right",
                     help: "适应窗口",
+                    isDisabled: false,
                     action: onFit
                 )
 
                 if let onCenterFocus {
-                    iconButton(
+                    ZoomBarIconButton(
                         systemImage: "scope",
                         help: "居中焦点",
+                        isDisabled: false,
                         action: onCenterFocus
                     )
                 }
@@ -50,24 +57,72 @@ struct CanvasZoomBar: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
             .glassEffect(.regular, in: .capsule)
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+            }
             .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             .fixedSize()
         }
     }
+}
 
-    private func iconButton(
-        systemImage: String,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
+private struct ZoomBarIconButton: View {
+    let systemImage: String
+    let help: String
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            action()
+        } label: {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(
+                    Color.primary.opacity(isDisabled ? 0.28 : (isHovered ? 0.96 : 0.80))
+                )
                 .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(Color.primary.opacity(isHovered && !isDisabled ? 0.10 : 0))
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .disabled(isDisabled)
+        .onHover { isHovered = $0 }
         .help(help)
+    }
+}
+
+private struct ZoomBarPercentButton: View {
+    let zoomPercent: Int
+    let action: (() -> Void)?
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            action?()
+        } label: {
+            Text("\(zoomPercent)%")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(
+                    Color.primary.opacity(isHovered && action != nil ? 0.96 : 0.82)
+                )
+                .frame(width: 44, height: 22)
+                .background(
+                    Capsule().fill(Color.primary.opacity(isHovered && action != nil ? 0.09 : 0))
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(action == nil)
+        .onHover { isHovered = $0 }
+        .help(action != nil ? "点击重置为 100%" : "当前缩放比例")
     }
 }

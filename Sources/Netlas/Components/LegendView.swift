@@ -19,6 +19,7 @@ struct DiamondShape: Shape {
 struct LegendView: View {
     @AppStorage("netlas.legendCollapsed") private var isCollapsed = false
     @State private var isToggleHovered = false
+    @State private var showNarrowPopover = false
 
     var body: some View {
         GlassEffectContainer(spacing: 8) {
@@ -86,11 +87,9 @@ struct LegendView: View {
                 }
                 collapseButton
             }
-            // 极窄窗口兜底：自动退回紧凑胶囊，绝不撞上右下角缩放条
+            // 极窄窗口兜底：点击弹出紧凑图例气泡，绝不撞上右下角缩放条
             Button {
-                withAnimation(.snappy(duration: 0.18)) {
-                    isCollapsed = true
-                }
+                showNarrowPopover.toggle()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "info.circle")
@@ -101,7 +100,19 @@ struct LegendView: View {
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("窗口较窄，点击收起图例")
+            .help("查看图例")
+            .popover(isPresented: $showNarrowPopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    statusDots
+                    Divider()
+                    legalMarkers
+                    Divider()
+                    lineSamples
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(12)
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)

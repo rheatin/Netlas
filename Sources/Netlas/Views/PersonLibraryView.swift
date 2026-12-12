@@ -986,7 +986,14 @@ struct PersonLibraryView: View {
                 }
             }
             LazyVStack(spacing: 7) {
-                ForEach(entries, id: \.project.id) { entry in
+                let keyedEntries = entries.map { entry in
+                    (
+                        id: "\(entry.project.id.uuidString)|\(entry.reference.role?.rawValue ?? "")|\(entry.reference.side?.rawValue ?? "")",
+                        entry: entry
+                    )
+                }
+                ForEach(keyedEntries, id: \.id) { item in
+                    let entry = item.entry
                     PersonCaseRow(
                         project: entry.project,
                         subtitle: caseMetadataSubtitle(for: entry.project),
@@ -1016,7 +1023,14 @@ struct PersonLibraryView: View {
                 }
             }
             LazyVStack(spacing: 7) {
-                ForEach(entries, id: \.project.id) { entry in
+                let keyedEntries = entries.map { entry in
+                    (
+                        id: "\(entry.project.id.uuidString)|\(entry.handler.role.rawValue)",
+                        entry: entry
+                    )
+                }
+                ForEach(keyedEntries, id: \.id) { item in
+                    let entry = item.entry
                     PersonCaseRow(
                         project: entry.project,
                         subtitle: caseMetadataSubtitle(for: entry.project),

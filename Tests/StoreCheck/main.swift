@@ -4610,6 +4610,9 @@ runSection39CaseModelChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 // 40. v0.5 Wave B：红字风险高亮提取、完整旧台账 v4 迁移与异常体检清单、原生 4 表标准 Excel 导出
 runSection40WaveBChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
+// 41. 全局时间/人员/状态筛选与「更早 / 更晚」步进导航
+runSection41GlobalFilterAndSteppedViewportChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
@@ -7875,6 +7878,627 @@ private func runSection40WaveBChecks(tmp: URL, calendar: Calendar, anchorNow: Da
               && CaseModelParsing.parseFlexibleDate("2026-04-05abc", calendar: s405Cal) == nil
               && CaseModelParsing.parseFlexibleDate("非日期文本", calendar: s405Cal) == nil)
     }
+}
+
+// MARK: - Section 41: Global Filtering (Time / Person / Status) & Stepped Timeline Navigation
+
+@MainActor
+private func runSection41GlobalFilterAndSteppedViewportChecks(
+    tmp: URL,
+    calendar: Calendar,
+    anchorNow: Date
+) {
+    func d(_ year: Int, _ month: Int, _ day: Int, hour: Int = 10, minute: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    }
+
+    // 41.1 TimelineViewportMath.offscreenSummary 步进目标与极值目标 + 5 年多簇逐级遍历无跳漏
+    let id2022 = UUID()
+    let id2023 = UUID()
+    let id2024 = UUID()
+    let id2025 = UUID()
+    let id2026 = UUID()
+    let m2022 = TimelineViewportMarker(nodeID: id2022, minX: 100, maxX: 180, startDate: d(2022, 3, 10), endDate: d(2022, 3, 20))
+    let m2023 = TimelineViewportMarker(nodeID: id2023, minX: 600, maxX: 680, startDate: d(2023, 5, 10), endDate: d(2023, 5, 25))
+    let m2024 = TimelineViewportMarker(nodeID: id2024, minX: 1100, maxX: 1180, startDate: d(2024, 7, 10), endDate: d(2024, 7, 20))
+    let m2025 = TimelineViewportMarker(nodeID: id2025, minX: 1600, maxX: 1680, startDate: d(2025, 9, 10), endDate: d(2025, 9, 25))
+    let m2026 = TimelineViewportMarker(nodeID: id2026, minX: 2100, maxX: 2180, startDate: d(2026, 11, 10), endDate: d(2026, 11, 28))
+    let fiveClusters = [m2022, m2023, m2024, m2025, m2026]
+
+    let midSummary = TimelineViewportMath.offscreenSummary(
+        markers: fiveClusters,
+        visibleMinX: 1000,
+        visibleMaxX: 1300
+    )
+    check("41.1a offscreenSummary 区分极值端点（最早/最晚）与紧邻步进目标（earlierStep/laterStep）",
+          midSummary.earlierCount == 2
+          && midSummary.earlierDate == m2022.startDate
+          && midSummary.earlierNodeID == id2022
+          && midSummary.earlierStepDate == m2023.startDate
+          && midSummary.earlierStepNodeID == id2023
+          && midSummary.earlierStepX == m2023.maxX
+          && midSummary.laterCount == 2
+          && midSummary.laterDate == m2026.endDate
+          && midSummary.laterNodeID == id2026
+          && midSummary.laterStepDate == m2025.startDate
+          && midSummary.laterStepNodeID == id2025
+          && midSummary.laterStepX == m2025.minX)
+
+    // 同坐标 tie-break：左侧取最晚 startDate，右侧取最早 startDate
+    let leftTieEarly = UUID()
+    let leftTieLate = UUID()
+    let rightTieEarly = UUID()
+    let rightTieLate = UUID()
+    let tieSummary = TimelineViewportMath.offscreenSummary(
+        markers: [
+            TimelineViewportMarker(nodeID: leftTieEarly, minX: 100, maxX: 300, startDate: d(2023, 1, 1), endDate: d(2023, 2, 1)),
+            TimelineViewportMarker(nodeID: leftTieLate, minX: 180, maxX: 300, startDate: d(2023, 1, 20), endDate: d(2023, 2, 1)),
+            TimelineViewportMarker(nodeID: rightTieLate, minX: 900, maxX: 980, startDate: d(2025, 6, 15), endDate: d(2025, 6, 20)),
+            TimelineViewportMarker(nodeID: rightTieEarly, minX: 900, maxX: 990, startDate: d(2025, 6, 1), endDate: d(2025, 6, 20)),
+        ],
+        visibleMinX: 400,
+        visibleMaxX: 800
+    )
+    check("41.1b 步进目标同坐标按时间序稳定 tie-break（左取最晚 startDate，右取最早 startDate）",
+          tieSummary.earlierStepNodeID == leftTieLate
+          && tieSummary.earlierStepDate == d(2023, 1, 20)
+          && tieSummary.laterStepNodeID == rightTieEarly
+          && tieSummary.laterStepDate == d(2025, 6, 1))
+
+    // 5 年多簇从 2026 逐步向更早步进，再从 2022 逐步向更晚步进，逐簇命中零跳漏
+    let viewportWidth: CGFloat = 300
+    var earlierVisited: [UUID] = []
+    var cursorMinX: CGFloat = 2000
+    while true {
+        let s = TimelineViewportMath.offscreenSummary(
+            markers: fiveClusters,
+            visibleMinX: cursorMinX,
+            visibleMaxX: cursorMinX + viewportWidth
+        )
+        guard s.earlierCount > 0, let stepID = s.earlierStepNodeID, let stepX = s.earlierStepX else { break }
+        earlierVisited.append(stepID)
+        cursorMinX = stepX - viewportWidth / 2
+    }
+    var laterVisited: [UUID] = []
+    cursorMinX = 0
+    while true {
+        let s = TimelineViewportMath.offscreenSummary(
+            markers: fiveClusters,
+            visibleMinX: cursorMinX,
+            visibleMaxX: cursorMinX + viewportWidth
+        )
+        guard s.laterCount > 0, let stepID = s.laterStepNodeID, let stepX = s.laterStepX else { break }
+        laterVisited.append(stepID)
+        cursorMinX = stepX - viewportWidth / 2
+    }
+    check("41.1c 5 簇跨年迭代步进按顺序完整访问全部簇（无跳过）",
+          earlierVisited == [id2025, id2024, id2023, id2022]
+          && laterVisited == [id2023, id2024, id2025, id2026])
+
+    // 41.2 SidebarCaseFilter 时间预设（全部 7 种预设 + 倒置自定义区间 + nodeDeadline / registrationDate 双基准）
+    let refNow = d(2026, 5, 15, hour: 14, minute: 30)
+    let pOverdue = Project(name: "逾期案", color: .orange, registrationDate: d(2026, 4, 20, hour: 0))
+    let pNext7 = Project(name: "7日案", color: .blue, registrationDate: d(2026, 5, 18, hour: 0))
+    let pMonth = Project(name: "本月案", color: .green, registrationDate: d(2026, 5, 29, hour: 0))
+    let pQuarter = Project(name: "本季案", color: .purple, registrationDate: d(2026, 6, 15, hour: 0))
+    let pYear = Project(name: "今年案", color: .teal, registrationDate: d(2026, 11, 20, hour: 0))
+    let pNextYear = Project(name: "明年案", color: .pink, registrationDate: d(2027, 2, 10, hour: 0))
+    let pUndated = Project(name: "无登记日案", color: .blue, registrationDate: nil)
+
+    let nOverdue = Node(
+        title: "已逾期节点", projectID: pOverdue.id, kind: .milestone, status: .notStarted,
+        start: d(2026, 5, 10, hour: 9), end: d(2026, 5, 10, hour: 9), includesTime: false
+    )
+    let nDonePast = Node(
+        title: "已完成历史节点", projectID: pNext7.id, kind: .milestone, status: .done,
+        start: d(2026, 5, 1, hour: 9), end: d(2026, 5, 1, hour: 9), includesTime: false
+    )
+    let nNext7 = Node(
+        title: "未来5天开庭", projectID: pNext7.id, kind: .milestone, status: .inProgress,
+        start: d(2026, 5, 20, hour: 9, minute: 30), end: d(2026, 5, 20, hour: 11, minute: 0), includesTime: true
+    )
+    let nMonthSpan = Node(
+        title: "跨月末任务", projectID: pMonth.id, kind: .task, status: .notStarted,
+        start: d(2026, 5, 28, hour: 0), end: d(2026, 6, 3, hour: 0), includesTime: false
+    )
+    let nQuarter = Node(
+        title: "六月中旬节点", projectID: pQuarter.id, kind: .milestone, status: .notStarted,
+        start: d(2026, 6, 18, hour: 0), end: d(2026, 6, 18, hour: 0), includesTime: false
+    )
+    let nYear = Node(
+        title: "十月节点", projectID: pYear.id, kind: .milestone, status: .notStarted,
+        start: d(2026, 10, 8, hour: 0), end: d(2026, 10, 8, hour: 0), includesTime: false
+    )
+    let nNextYear = Node(
+        title: "明年节点", projectID: pNextYear.id, kind: .milestone, status: .notStarted,
+        start: d(2027, 3, 1, hour: 0), end: d(2027, 3, 1, hour: 0), includesTime: false
+    )
+
+    let s41TimeData = AppData(
+        projects: [pOverdue, pNext7, pMonth, pQuarter, pYear, pNextYear, pUndated],
+        nodes: [nOverdue, nDonePast, nNext7, nMonthSpan, nQuarter, nYear, nNextYear]
+    )
+    let s41TimeStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s41-time.json")),
+        initialDataOverride: s41TimeData
+    )
+
+    // 验证 dateRange、timeFilterSummary 与 activePopoverCriteriaCount
+    var fProbe = SidebarCaseFilter()
+    let allRange = fProbe.dateRange(now: refNow, calendar: calendar)
+    fProbe.timePreset = .thisQuarter
+    let qRange = fProbe.dateRange(now: refNow, calendar: calendar)
+    fProbe.timePreset = .thisYear
+    let yRange = fProbe.dateRange(now: refNow, calendar: calendar)
+    fProbe.timePreset = .custom
+    fProbe.customStartDate = d(2026, 6, 20, hour: 15)
+    fProbe.customEndDate = d(2026, 5, 18, hour: 8)
+    let swappedRange = fProbe.dateRange(now: refNow, calendar: calendar)
+    let swappedSummary = fProbe.timeFilterSummary(calendar: calendar)
+    fProbe.unit = "一分公司"
+    fProbe.statusFilter = .monitoringOnly
+    check("41.2a dateRange / timeFilterSummary / activePopoverCriteriaCount（含倒置自定义日期安全交换）",
+          allRange.start == nil && allRange.end == nil
+          && qRange.start == d(2026, 4, 1, hour: 0)
+          && qRange.end.map { calendar.isDate($0, inSameDayAs: d(2026, 6, 30, hour: 0)) } == true
+          && yRange.start == d(2026, 1, 1, hour: 0)
+          && yRange.end.map { calendar.isDate($0, inSameDayAs: d(2026, 12, 31, hour: 0)) } == true
+          && swappedRange.start == d(2026, 5, 18, hour: 0)
+          && swappedRange.end.map { calendar.isDate($0, inSameDayAs: d(2026, 6, 20, hour: 0)) } == true
+          && swappedSummary == "2026/5/18–2026/6/20"
+          && fProbe.activePopoverCriteriaCount == 3
+          && fProbe.hasFilterCriteria)
+
+    func matchedIDs(
+        preset: CaseTimeFilterPreset,
+        basis: CaseTimeFilterBasis,
+        customStart: Date? = nil,
+        customEnd: Date? = nil
+    ) -> Set<UUID> {
+        s41TimeStore.caseFilter = SidebarCaseFilter(
+            timePreset: preset,
+            timeBasis: basis,
+            customStartDate: customStart,
+            customEndDate: customEnd
+        )
+        return Set(s41TimeStore.data.projects.filter {
+            s41TimeStore.projectMatchesCaseFilter($0, now: refNow, calendar: calendar)
+        }.map(\.id))
+    }
+
+    let overdueByNode = matchedIDs(preset: .overdue, basis: .nodeDeadline)
+    let next7ByNode = matchedIDs(preset: .next7Days, basis: .nodeDeadline)
+    let monthByNode = matchedIDs(preset: .thisMonth, basis: .nodeDeadline)
+    let quarterByNode = matchedIDs(preset: .thisQuarter, basis: .nodeDeadline)
+    let yearByNode = matchedIDs(preset: .thisYear, basis: .nodeDeadline)
+    let customSwappedByNode = matchedIDs(
+        preset: .custom,
+        basis: .nodeDeadline,
+        customStart: d(2026, 6, 20),
+        customEnd: d(2026, 5, 18)
+    )
+    check("41.2b 按节点期限（.nodeDeadline）覆盖全部预设：逾期/未来7天/本月/本季度/今年/倒置自定义",
+          overdueByNode == Set([pOverdue.id])
+          && next7ByNode == Set([pNext7.id])
+          && monthByNode == Set([pOverdue.id, pNext7.id, pMonth.id])
+          && quarterByNode == Set([pOverdue.id, pNext7.id, pMonth.id, pQuarter.id])
+          && yearByNode == Set([pOverdue.id, pNext7.id, pMonth.id, pQuarter.id, pYear.id])
+          && customSwappedByNode == Set([pNext7.id, pMonth.id, pQuarter.id]))
+
+    let overdueByReg = matchedIDs(preset: .overdue, basis: .registrationDate)
+    let next7ByReg = matchedIDs(preset: .next7Days, basis: .registrationDate)
+    let monthByReg = matchedIDs(preset: .thisMonth, basis: .registrationDate)
+    let quarterByReg = matchedIDs(preset: .thisQuarter, basis: .registrationDate)
+    let yearByReg = matchedIDs(preset: .thisYear, basis: .registrationDate)
+    let customSwappedByReg = matchedIDs(
+        preset: .custom,
+        basis: .registrationDate,
+        customStart: d(2026, 6, 20),
+        customEnd: d(2026, 5, 18)
+    )
+    check("41.2c 按登记日期（.registrationDate）覆盖全部预设且无登记日案件不命中",
+          overdueByReg == Set([pOverdue.id])
+          && next7ByReg == Set([pNext7.id])
+          && monthByReg == Set([pNext7.id, pMonth.id])
+          && quarterByReg == Set([pOverdue.id, pNext7.id, pMonth.id, pQuarter.id])
+          && yearByReg == Set([pOverdue.id, pNext7.id, pMonth.id, pQuarter.id, pYear.id])
+          && customSwappedByReg == Set([pNext7.id, pMonth.id, pQuarter.id])
+          && !yearByReg.contains(pUndated.id))
+
+    // 验证 scopedProjects 与 scopedNodes：.nodeDeadline 同步过滤节点，.registrationDate 保留命中案件全部节点
+    s41TimeStore.caseFilter = SidebarCaseFilter(
+        timePreset: .custom,
+        timeBasis: .nodeDeadline,
+        customStartDate: d(2026, 5, 25),
+        customEndDate: d(2026, 5, 19)
+    )
+    let scopedNodeDeadlineProjects = Set(s41TimeStore.scopedProjects.map(\.id))
+    let scopedNodeDeadlineNodes = Set(s41TimeStore.scopedNodes.map(\.id))
+    s41TimeStore.caseFilter = SidebarCaseFilter(
+        timePreset: .custom,
+        timeBasis: .registrationDate,
+        customStartDate: d(2026, 5, 17),
+        customEndDate: d(2026, 5, 19)
+    )
+    let scopedRegProjects = Set(s41TimeStore.scopedProjects.map(\.id))
+    let scopedRegNodes = Set(s41TimeStore.scopedNodes.map(\.id))
+    // 再验证相对今天的 .overdue / .next7Days 直接驱动 scopedProjects 与 scopedNodes
+    let liveTodayStart = calendar.startOfDay(for: Date())
+    let livePast = calendar.date(byAdding: .day, value: -10, to: liveTodayStart)!
+    let liveIn3Days = calendar.date(byAdding: .day, value: 3, to: liveTodayStart)!
+    let liveIn40Days = calendar.date(byAdding: .day, value: 40, to: liveTodayStart)!
+    let liveProjOverdue = Project(name: "实时逾期案", color: .orange, registrationDate: livePast)
+    let liveProjSoon = Project(name: "实时临期案", color: .blue, registrationDate: liveIn3Days)
+    let liveNodeOverdue = Node(title: "实时逾期", projectID: liveProjOverdue.id, kind: .milestone, status: .notStarted, start: livePast, end: livePast, includesTime: false)
+    let liveNodeSoon = Node(title: "实时临期", projectID: liveProjSoon.id, kind: .milestone, status: .inProgress, start: liveIn3Days, end: liveIn3Days, includesTime: false)
+    let liveNodeFar = Node(title: "实时远期", projectID: liveProjSoon.id, kind: .milestone, status: .notStarted, start: liveIn40Days, end: liveIn40Days, includesTime: false)
+    let liveStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s41-live.json")),
+        initialDataOverride: AppData(projects: [liveProjOverdue, liveProjSoon], nodes: [liveNodeOverdue, liveNodeSoon, liveNodeFar])
+    )
+    liveStore.caseFilter.timePreset = .next7Days
+    let liveNext7Projects = Set(liveStore.scopedProjects.map(\.id))
+    let liveNext7Nodes = Set(liveStore.scopedNodes.map(\.id))
+    liveStore.caseFilter.timePreset = .overdue
+    let liveOverdueNodes = Set(liveStore.scopedNodes.map(\.id))
+    check("41.2d scopedProjects/scopedNodes 按 .nodeDeadline 精准收窄节点、按 .registrationDate 保留整案节点",
+          scopedNodeDeadlineProjects == Set([pNext7.id])
+          && scopedNodeDeadlineNodes == Set([nNext7.id])
+          && !scopedNodeDeadlineNodes.contains(nDonePast.id)
+          && scopedRegProjects == Set([pNext7.id])
+          && scopedRegNodes == Set([nDonePast.id, nNext7.id])
+          && liveNext7Projects == Set([liveProjSoon.id])
+          && liveNext7Nodes == Set([liveNodeSoon.id])
+          && liveOverdueNodes == Set([liveNodeOverdue.id]))
+
+    // 41.3 全局人员筛选（当事人 + 经办人 + 多人并集 + deletePerson 清理 + filterByPerson + filterablePersonsGrouped）与三态案件状态筛选 + layoutScopeHash
+    let partyA = Person(name: "华盛建工集团", kind: .legalEntity)
+    let partyB = Person(name: "星河机电公司", kind: .legalEntity)
+    let lawyerA = Person(name: "陈律师", kind: .lawyer, lawFirm: "金杜")
+    let internalA = Person(name: "李项目经理", kind: .internalContact)
+    let unusedPerson = Person(name: "未关联人员", kind: .natural)
+
+    let cActive = Project(
+        name: "在办案甲", color: .blue,
+        parties: [PartyReference(personId: partyA.id, role: .plaintiff, side: .ours)],
+        caseStatus: .active,
+        handlers: [CaseHandlerReference(personId: lawyerA.id, role: .ourLawyer)]
+    )
+    let cMonitoring = Project(
+        name: "监控案乙", color: .purple,
+        parties: [
+            PartyReference(personId: partyA.id, role: .applicant, side: .ours),
+            PartyReference(personId: partyB.id, role: .respondent, side: .opposing),
+        ],
+        caseStatus: .monitoring,
+        handlers: [CaseHandlerReference(personId: internalA.id, role: .internalContact)]
+    )
+    let cArchived = Project(
+        name: "归档案丙", color: .green,
+        parties: [PartyReference(personId: partyB.id, role: .defendant, side: .opposing)],
+        caseStatus: .closed,
+        handlers: [CaseHandlerReference(personId: lawyerA.id, role: .opposingLawyer)]
+    )
+    let s41Store = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s41-person-status.json")),
+        initialDataOverride: AppData(
+            projects: [cActive, cMonitoring, cArchived],
+            nodes: [],
+            persons: [partyA, partyB, lawyerA, internalA, unusedPerson]
+        )
+    )
+
+    // 案件状态筛选 4 态验证（showArchivedProjects == false）+ applyingStatus: false 保留侧栏已归档分组
+    s41Store.caseFilter = SidebarCaseFilter(statusFilter: .allActive)
+    let stAllActive = Set(s41Store.scopedProjects.map(\.id))
+    let archivedBypassWhenAllActive = s41Store.projectMatchesCaseFilter(
+        cArchived,
+        applyingSelection: false,
+        applyingStatus: false
+    ) && !s41Store.projectMatchesCaseFilter(
+        cArchived,
+        applyingSelection: false,
+        applyingStatus: true
+    )
+    s41Store.caseFilter = SidebarCaseFilter(personIDs: [partyB.id], statusFilter: .allActive)
+    let archivedBypassAppliesOtherCriteria = s41Store.projectMatchesCaseFilter(
+        cArchived,
+        applyingSelection: false,
+        applyingStatus: false
+    ) && !s41Store.projectMatchesCaseFilter(
+        cActive,
+        applyingSelection: false,
+        applyingStatus: false
+    )
+    s41Store.caseFilter = SidebarCaseFilter(statusFilter: .activeOnly)
+    let stActiveOnly = Set(s41Store.scopedProjects.map(\.id))
+    let archivedExcludedOnActiveOnly = !s41Store.projectMatchesCaseFilter(
+        cArchived,
+        applyingSelection: false,
+        applyingStatus: true
+    )
+    s41Store.caseFilter = SidebarCaseFilter(statusFilter: .monitoringOnly)
+    let stMonitoringOnly = Set(s41Store.scopedProjects.map(\.id))
+    s41Store.caseFilter = SidebarCaseFilter(statusFilter: .includingArchived)
+    let stIncludingArchived = Set(s41Store.scopedProjects.map(\.id))
+    check("41.3a CaseStatusFilter 四态精确驱动 scopedProjects 且 applyingStatus: false 保留已归档分组可浏览/可检索",
+          stAllActive == Set([cActive.id, cMonitoring.id])
+          && archivedBypassWhenAllActive
+          && archivedBypassAppliesOtherCriteria
+          && archivedExcludedOnActiveOnly
+          && stActiveOnly == Set([cActive.id])
+          && stMonitoringOnly == Set([cMonitoring.id])
+          && stIncludingArchived == Set([cActive.id, cMonitoring.id, cArchived.id]))
+
+    // 人员筛选：当事人 / 经办人 / 多人并集 / summaryParts(personNames:)
+    s41Store.caseFilter = SidebarCaseFilter(personIDs: [partyB.id], statusFilter: .includingArchived)
+    let byPartyB = Set(s41Store.scopedProjects.map(\.id))
+    s41Store.caseFilter = SidebarCaseFilter(personIDs: [lawyerA.id], statusFilter: .includingArchived)
+    let byLawyerA = Set(s41Store.scopedProjects.map(\.id))
+    s41Store.caseFilter = SidebarCaseFilter(personIDs: [internalA.id])
+    let byInternalA = Set(s41Store.scopedProjects.map(\.id))
+    s41Store.caseFilter = SidebarCaseFilter(personIDs: [lawyerA.id, internalA.id])
+    let byUnion = Set(s41Store.scopedProjects.map(\.id))
+    let unionSummary = s41Store.caseFilter.summaryParts(personNames: s41Store.personNameMap)
+    check("41.3b 人员筛选同时命中 parties 与 handlers、多人取并集并输出摘要",
+          byPartyB == Set([cMonitoring.id, cArchived.id])
+          && byLawyerA == Set([cActive.id, cArchived.id])
+          && byInternalA == Set([cMonitoring.id])
+          && byUnion == Set([cActive.id, cMonitoring.id])
+          && unionSummary.contains { $0.contains("等 2 人") })
+
+    // filterablePersonsGrouped 分组与涉案数降序排序（不含未关联人员）
+    let grouped = s41Store.filterablePersonsGrouped
+    let groupTitles = grouped.map(\.title)
+    let allGroupedIDs = Set(grouped.flatMap { $0.persons.map(\.id) })
+    let partyGroupIDs = grouped.first(where: { $0.title == "诉讼当事人" })?.persons.map(\.id) ?? []
+    check("41.3c filterablePersonsGrouped 分为诉讼当事人/代理律师/内部联系人、按涉案数降序并过滤零引用人员",
+          groupTitles == ["诉讼当事人", "代理律师", "内部联系人"]
+          && !allGroupedIDs.contains(unusedPerson.id)
+          && partyGroupIDs.count == 2
+          && grouped.first(where: { $0.title == "代理律师" })?.persons.map(\.id) == [lawyerA.id]
+          && grouped.first(where: { $0.title == "内部联系人" })?.persons.map(\.id) == [internalA.id])
+
+    // filterByPerson 清理单案/案件集/多选聚焦并切换工作台
+    s41Store.focusedProjectID = cActive.id
+    s41Store.caseFilter.selectedProjectIDs = [cActive.id]
+    s41Store.requestedView = nil
+    s41Store.requestReturnToWorkspace = false
+    s41Store.filterByPerson(lawyerA.id, switchToWorkspace: true)
+    let filterByPersonOK = s41Store.focusedProjectID == nil
+        && s41Store.focusedCaseGroupID == nil
+        && s41Store.caseFilter.selectedProjectIDs.isEmpty
+        && s41Store.caseFilter.personIDs == [lawyerA.id]
+        && s41Store.requestedView == .network
+        && s41Store.requestReturnToWorkspace
+
+    // layoutScopeHash 对全部 6 个新维度敏感
+    s41Store.resetCaseFilter()
+    let baseHash = s41Store.layoutScopeHash
+    s41Store.caseFilter.timePreset = .thisMonth
+    let hTimePreset = s41Store.layoutScopeHash
+    s41Store.caseFilter.timeBasis = .registrationDate
+    let hTimeBasis = s41Store.layoutScopeHash
+    s41Store.caseFilter.timePreset = .custom
+    s41Store.caseFilter.customStartDate = d(2026, 1, 1)
+    let hStart = s41Store.layoutScopeHash
+    s41Store.caseFilter.customEndDate = d(2026, 12, 31)
+    let hEnd = s41Store.layoutScopeHash
+    s41Store.caseFilter.personIDs = [partyA.id]
+    let hPerson = s41Store.layoutScopeHash
+    s41Store.caseFilter.statusFilter = .monitoringOnly
+    let hStatus = s41Store.layoutScopeHash
+    let distinctHashes = Set([baseHash, hTimePreset, hTimeBasis, hStart, hEnd, hPerson, hStatus])
+
+    // deletePerson 立即清理 caseFilter.personIDs 中的失效人员 ID
+    s41Store.caseFilter.personIDs = [lawyerA.id, partyA.id]
+    s41Store.deletePerson(id: lawyerA.id)
+    let prunedAfterDelete = s41Store.caseFilter.personIDs == [partyA.id]
+    // undo 恢复后再注入悬挂 ID 并验证 validateSelections 清理
+    s41Store.undo()
+    let phantomPersonID = UUID()
+    s41Store.caseFilter.personIDs = [partyA.id, phantomPersonID]
+    s41Store.redo()
+    let prunedAfterValidate = s41Store.caseFilter.personIDs == [partyA.id]
+    check("41.3d filterByPerson 聚焦复位、layoutScopeHash 全维度失效、deletePerson 与 validateSelections 清理失效 personIDs",
+          filterByPersonOK
+          && distinctHashes.count == 7
+          && prunedAfterDelete
+          && prunedAfterValidate)
+
+    // 41.3e filterByPerson 清理旧筛选条件，并对仅涉归档案件的人员自动切换为 .includingArchived
+    let activeContact = Person(name: "张主办", kind: .internalContact)
+    let archivedOnlyContact = Person(name: "焦总", kind: .internalContact)
+    let cActiveForContact = Project(
+        name: "在办主案", color: .blue,
+        caseStatus: .active,
+        handlers: [CaseHandlerReference(personId: activeContact.id, role: .internalContact)]
+    )
+    let cArchivedForActive = Project(
+        name: "归档兼案", color: .green,
+        caseStatus: .closed,
+        handlers: [CaseHandlerReference(personId: activeContact.id, role: .internalContact)]
+    )
+    let cArchivedOnly1 = Project(
+        name: "历史归档案一", color: .orange,
+        parties: [PartyReference(personId: archivedOnlyContact.id, role: .defendant, side: .opposing)],
+        caseStatus: .closed
+    )
+    let cArchivedOnly2 = Project(
+        name: "历史归档案二", color: .purple,
+        caseStatus: .closed,
+        handlers: [CaseHandlerReference(personId: archivedOnlyContact.id, role: .internalContact)]
+    )
+    let s41eStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s41e-filter-person-archived.json")),
+        initialDataOverride: AppData(
+            projects: [cActiveForContact, cArchivedForActive, cArchivedOnly1, cArchivedOnly2],
+            nodes: [],
+            persons: [activeContact, archivedOnlyContact]
+        )
+    )
+    s41eStore.caseFilter = SidebarCaseFilter(
+        searchText: "无关词",
+        unit: "旧单位",
+        stage: "执行",
+        onlyWithActionableNodes: true,
+        timePreset: .overdue,
+        statusFilter: .monitoringOnly
+    )
+    s41eStore.filterByPerson(activeContact.id, switchToWorkspace: false)
+    let activePersonFilterOK = s41eStore.caseFilter.personIDs == [activeContact.id]
+        && s41eStore.caseFilter.statusFilter == .allActive
+        && s41eStore.caseFilter.searchText.isEmpty
+        && s41eStore.caseFilter.unit == nil
+        && s41eStore.caseFilter.stage == nil
+        && !s41eStore.caseFilter.onlyWithActionableNodes
+        && s41eStore.caseFilter.timePreset == .all
+        && Set(s41eStore.scopedProjects.map(\.id)) == Set([cActiveForContact.id])
+
+    s41eStore.caseFilter.timePreset = .thisMonth
+    s41eStore.caseFilter.onlyWithActionableNodes = true
+    s41eStore.filterByPerson(archivedOnlyContact.id, switchToWorkspace: true)
+    let archivedOnlyFilterOK = s41eStore.caseFilter.personIDs == [archivedOnlyContact.id]
+        && s41eStore.caseFilter.statusFilter == .includingArchived
+        && s41eStore.caseFilter.timePreset == .all
+        && !s41eStore.caseFilter.onlyWithActionableNodes
+        && Set(s41eStore.scopedProjects.map(\.id)) == Set([cArchivedOnly1.id, cArchivedOnly2.id])
+        && !s41eStore.scopedProjects.isEmpty
+        && s41eStore.requestedView == .network
+        && s41eStore.requestReturnToWorkspace
+    check("41.3e filterByPerson 清空冲突旧筛选，在办人员保持 .allActive，仅涉归档人员自动切为 .includingArchived 且 scopedProjects 非空",
+          activePersonFilterOK && archivedOnlyFilterOK)
+
+    // 41.4 150 轮 SplitMix64 属性测试：随机跨年分布下 earlierStep / laterStep 单调性与必然终止
+    let baseEpoch = d(2020, 1, 1, hour: 0)
+    checkProperty("41.4 150 轮随机跨年时间轴步进导航：earlierStep/laterStep 单调性、极值有序性与有界终止", seed: 0x4104_2026, trials: 150) { rng, trial in
+        let count = rng.nextInt(in: 12...60)
+        let pxPerDay: CGFloat = 1.5
+        let tolerance: CGFloat = 8
+        let viewW = CGFloat(rng.nextInt(in: 160...600))
+        var markers: [TimelineViewportMarker] = []
+        markers.reserveCapacity(count)
+
+        for _ in 0..<count {
+            let startDay = rng.nextInt(in: 0...3650)
+            let spanDays = rng.nextInt(in: 0...90)
+            let sDate = calendar.date(byAdding: .day, value: startDay, to: baseEpoch)!
+            let eDate = calendar.date(byAdding: .day, value: startDay + spanDays, to: baseEpoch)!
+            let minX = CGFloat(startDay) * pxPerDay
+            let maxX = minX + max(16, CGFloat(spanDays) * pxPerDay)
+            markers.append(TimelineViewportMarker(
+                nodeID: rng.nextUUID(),
+                minX: minX,
+                maxX: maxX,
+                startDate: sDate,
+                endDate: eDate
+            ))
+        }
+
+        let startMinX = CGFloat(rng.nextInt(in: 0...5400))
+        let initial = TimelineViewportMath.offscreenSummary(
+            markers: markers,
+            visibleMinX: startMinX,
+            visibleMaxX: startMinX + viewW,
+            tolerance: tolerance
+        )
+
+        if initial.earlierCount > 0 {
+            guard let stepX = initial.earlierStepX,
+                  let stepDate = initial.earlierStepDate,
+                  let extDate = initial.earlierDate else {
+                return "trial \(trial): earlierCount > 0 but step/extreme nil"
+            }
+            if stepX >= startMinX + tolerance {
+                return "trial \(trial): earlierStepX (\(stepX)) not strictly left of visibleMinX+tol"
+            }
+            if extDate > stepDate {
+                return "trial \(trial): earlierDate > earlierStepDate"
+            }
+        } else if initial.earlierStepX != nil || initial.earlierStepDate != nil || initial.earlierDate != nil {
+            return "trial \(trial): earlierCount == 0 but earlier fields non-nil"
+        }
+
+        if initial.laterCount > 0 {
+            guard let stepX = initial.laterStepX,
+                  let stepDate = initial.laterStepDate,
+                  let extDate = initial.laterDate else {
+                return "trial \(trial): laterCount > 0 but step/extreme nil"
+            }
+            if stepX <= startMinX + viewW - tolerance {
+                return "trial \(trial): laterStepX (\(stepX)) not strictly right of visibleMaxX-tol"
+            }
+            if stepDate > extDate {
+                return "trial \(trial): laterStepDate > laterDate"
+            }
+        } else if initial.laterStepX != nil || initial.laterStepDate != nil || initial.laterDate != nil {
+            return "trial \(trial): laterCount == 0 but later fields non-nil"
+        }
+
+        // 向更早迭代步进：earlierCount 严格递减、earlierStepX 严格递减、必然在 <= count 步内终止
+        var vMin = startMinX
+        var prevCount = Int.max
+        var prevStepX = CGFloat.infinity
+        var steps = 0
+        while true {
+            let s = TimelineViewportMath.offscreenSummary(
+                markers: markers,
+                visibleMinX: vMin,
+                visibleMaxX: vMin + viewW,
+                tolerance: tolerance
+            )
+            if s.earlierCount == 0 { break }
+            guard let stepX = s.earlierStepX else {
+                return "trial \(trial): missing earlierStepX at step \(steps)"
+            }
+            if s.earlierCount >= prevCount {
+                return "trial \(trial): earlierCount did not strictly decrease (\(prevCount) -> \(s.earlierCount))"
+            }
+            if stepX >= prevStepX {
+                return "trial \(trial): earlierStepX did not strictly decrease (\(prevStepX) -> \(stepX))"
+            }
+            prevCount = s.earlierCount
+            prevStepX = stepX
+            vMin = stepX - viewW / 2
+            steps += 1
+            if steps > markers.count {
+                return "trial \(trial): earlier stepping exceeded marker count (\(steps))"
+            }
+        }
+
+        // 向更晚迭代步进：laterCount 严格递减、laterStepX 严格递增、必然在 <= count 步内终止
+        vMin = startMinX
+        prevCount = Int.max
+        prevStepX = -CGFloat.infinity
+        steps = 0
+        while true {
+            let s = TimelineViewportMath.offscreenSummary(
+                markers: markers,
+                visibleMinX: vMin,
+                visibleMaxX: vMin + viewW,
+                tolerance: tolerance
+            )
+            if s.laterCount == 0 { break }
+            guard let stepX = s.laterStepX else {
+                return "trial \(trial): missing laterStepX at step \(steps)"
+            }
+            if s.laterCount >= prevCount {
+                return "trial \(trial): laterCount did not strictly decrease (\(prevCount) -> \(s.laterCount))"
+            }
+            if stepX <= prevStepX {
+                return "trial \(trial): laterStepX did not strictly increase (\(prevStepX) -> \(stepX))"
+            }
+            prevCount = s.laterCount
+            prevStepX = stepX
+            vMin = stepX - viewW / 2
+            steps += 1
+            if steps > markers.count {
+                return "trial \(trial): later stepping exceeded marker count (\(steps))"
+            }
+        }
+        return nil
+    }
+    _ = anchorNow
 }
 
 MainActor.assumeIsolated {

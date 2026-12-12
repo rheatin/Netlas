@@ -83,6 +83,14 @@ struct NetlasApp: App {
                     .keyboardShortcut("5", modifiers: .command)
                 Button("人员库") { store.requestedView = .persons }
                     .keyboardShortcut("6", modifiers: .command)
+                Divider()
+                Button("切换侧边栏") {
+                    let selector = #selector(NSSplitViewController.toggleSidebar(_:))
+                    if NSApp.keyWindow?.firstResponder?.tryToPerform(selector, with: nil) != true {
+                        NSApp.sendAction(selector, to: nil, from: nil)
+                    }
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
             }
 
             CommandMenu("项目与节点") {

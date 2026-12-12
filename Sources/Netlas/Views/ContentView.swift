@@ -8,6 +8,7 @@ struct ContentView: View {
     @EnvironmentObject var updater: UpdateService
 
     @State private var currentView: AppView
+    @State private var lastWorkspaceView: AppView
     @State private var showSeedAlert = false
     @State private var lastInspectorNodeID: UUID?
     @State private var safetyBannerDismissed = false
@@ -36,14 +37,19 @@ struct ContentView: View {
     init() {
         // 启动参数 -initialView inbox|network|gantt|list|relation 优先（截图验证用），否则恢复上次视图（首次默认提醒总览）。
         let args = ProcessInfo.processInfo.arguments
+        let resolvedInitialView: AppView
         if let index = args.firstIndex(of: "-initialView"),
            index + 1 < args.count,
            let view = AppView(rawValue: args[index + 1]) {
-            _currentView = State(initialValue: view)
+            resolvedInitialView = view
         } else {
             let raw = UserDefaults.standard.string(forKey: "netlas.lastView") ?? AppView.inbox.rawValue
-            _currentView = State(initialValue: AppView(rawValue: raw) ?? .inbox)
+            resolvedInitialView = AppView(rawValue: raw) ?? .inbox
         }
+        _currentView = State(initialValue: resolvedInitialView)
+        _lastWorkspaceView = State(
+            initialValue: AppView.workspaceViews.contains(resolvedInitialView) ? resolvedInitialView : .network
+        )
         if let raw = Self.argValue("-windowSize") {
             let parts = raw.split(separator: "x")
             if parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]) {
@@ -67,22 +73,20 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 230, ideal: 264, max: 310)
         } detail: {
             ZStack(alignment: .trailing) {
-                detailView
-                    .frame(minWidth: 560, minHeight: 500)
-                    .overlay(alignment: .top) {
-                        VStack(spacing: 6) {
-                            AlarmOverlayBanner(store: store)
-                            if let message = store.safetyBannerMessage, !safetyBannerDismissed {
-                                safetyBanner(message)
-                            }
-                        }
-                        .padding(.top, 8)
-                        .padding(.horizontal, 12)
-                    }
+                VStack(spacing: 0) {
+                    DetailTopBanners(
+                        store: store,
+                        safetyBannerDismissed: $safetyBannerDismissed
+                    )
+
+                    detailView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(minWidth: 560, minHeight: 500)
 
                 // 始终保持挂载在屏幕右侧外，开启/关闭仅走 Core Animation 层平移。
                 InspectorSlideBridge(store: store, lastInspectorNodeID: $lastInspectorNodeID)
-                .zIndex(6)
+                    .zIndex(6)
             }
             .clipped()
         }
@@ -92,17 +96,63 @@ struct ContentView: View {
             store.selectedNodeID = nil
         }
         .toolbar {
-            if currentView != .inbox && currentView != .persons {
-                ToolbarItem(placement: .principal) {
-                    Picker("视图", selection: $currentView) {
-                        ForEach(AppView.workspaceViews) { view in
-                            Label(view.title, systemImage: view.systemImage).tag(view)
+            ToolbarItem(placement: .principal) {
+                Group {
+                    if AppView.workspaceViews.contains(currentView) {
+                        Picker("视图", selection: $currentView) {
+                            ForEach(AppView.workspaceViews) { view in
+                                Label(view.title, systemImage: view.systemImage).tag(view)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    } else {
+                        HStack(spacing: 6) {
+                            Button {
+                                currentView = lastWorkspaceView
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("返回工作台")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 9)
+                                .frame(height: 24)
+                                .background(Color.accentColor.opacity(0.13), in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .help("返回「\(lastWorkspaceView.title)」工作视图")
+
+                            HStack(spacing: 2) {
+                                ForEach(AppView.workspaceViews) { view in
+                                    Button {
+                                        currentView = view
+                                    } label: {
+                                        Image(systemName: view.systemImage)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 26, height: 22)
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("切换到\(view.title)")
+                                }
+                            }
+                            .padding(.horizontal, 3)
+                            .frame(height: 24)
+                            .background(Color.primary.opacity(0.055), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
+                            }
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onboardingTourAnchor(.viewSwitcher)
                 }
+                .onboardingTourAnchor(.viewSwitcher)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -114,14 +164,33 @@ struct ContentView: View {
                 .onboardingTourAnchor(.quickJump)
 
                 Menu {
-                    ForEach(store.activeProjects) { project in
-                        Button("新建节点到 \(project.name)") {
-                            _ = store.addNode(projectID: project.id)
+                    Button {
+                        store.showNewProjectSheet = true
+                    } label: {
+                        Label("\(store.vocabulary.newProjectTitle)…", systemImage: "folder.badge.plus")
+                    }
+
+                    Button {
+                        _ = store.addNode()
+                    } label: {
+                        if let focusedID = store.focusedProjectID,
+                           let focused = store.project(with: focusedID) {
+                            Label("在当前聚焦\(store.vocabulary.projectNoun)「\(focused.name)」新建节点", systemImage: "plus.circle")
+                        } else {
+                            Label("在当前聚焦\(store.vocabulary.projectNoun)新建节点", systemImage: "plus.circle")
                         }
                     }
-                    Divider()
-                    Button("\(store.vocabulary.newProjectTitle)…") {
-                        store.showNewProjectSheet = true
+                    .disabled(store.activeProjects.isEmpty)
+
+                    if !store.activeProjects.isEmpty {
+                        Divider()
+                        Menu("新建节点到指定\(store.vocabulary.projectNoun)") {
+                            ForEach(store.activeProjects) { project in
+                                Button(project.name) {
+                                    _ = store.addNode(projectID: project.id)
+                                }
+                            }
+                        }
                     }
                 } label: {
                     Label("新建", systemImage: "plus")
@@ -135,6 +204,9 @@ struct ContentView: View {
         }
         .onChange(of: currentView) { _, newValue in
             UserDefaults.standard.set(newValue.rawValue, forKey: "netlas.lastView")
+            if AppView.workspaceViews.contains(newValue) {
+                lastWorkspaceView = newValue
+            }
         }
         .onChange(of: store.requestedView) { _, newValue in
             if let view = newValue {
@@ -244,7 +316,7 @@ struct ContentView: View {
                     }
                 )
                 .padding(.horizontal, 24)
-                .padding(.bottom, 18)
+                .padding(.bottom, isCanvasView ? 56 : 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(40)
             }
@@ -276,49 +348,8 @@ struct ContentView: View {
         }
     }
 
-    private func safetyBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.orange)
-
-            Text(message)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 6)
-
-            if store.didFallbackToSeed {
-                Button("开始新数据") {
-                    store.unlockSafetyWriteProtection()
-                    store.save()
-                }
-                .controlSize(.small)
-            }
-
-            Button("备份目录") {
-                store.openBackupsFolder()
-            }
-            .controlSize(.small)
-
-            Button {
-                safetyBannerDismissed = true
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("暂时隐藏提示")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    private var isCanvasView: Bool {
+        currentView == .gantt || currentView == .network || currentView == .relation
     }
 
     /// 截图/性能/种子数据模式不弹首次引导，避免污染自动化画面。
@@ -431,20 +462,102 @@ struct ContentView: View {
     }
 }
 
+/// 顶栏通知条容器（闹钟提醒 + 安全写保护提示）：作为独立叶子视图观察 `selectedNodeID` 以动态避让 Inspector，
+/// 并位于 `detailView` 上方以推压布局，绝不遮挡甘特周头、列表筛选栏或关系图谱控制条。
+private struct DetailTopBanners: View {
+    let store: AppStore
+    @Binding var safetyBannerDismissed: Bool
+
+    private var activeSafetyMessage: String? {
+        guard !safetyBannerDismissed else { return nil }
+        return store.safetyBannerMessage
+    }
+
+    var body: some View {
+        let hasAlarm = !store.activeAlarms.isEmpty
+        if hasAlarm || activeSafetyMessage != nil {
+            VStack(spacing: 6) {
+                if hasAlarm {
+                    AlarmOverlayBanner(store: store)
+                }
+                if let message = activeSafetyMessage {
+                    safetyBanner(message)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+            .background(.bar)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                    .frame(height: 1)
+            }
+        }
+    }
+
+    private func safetyBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.orange)
+
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 6)
+
+            if store.didFallbackToSeed {
+                Button("开始新数据") {
+                    store.unlockSafetyWriteProtection()
+                    store.save()
+                }
+                .controlSize(.small)
+            }
+
+            Button("备份目录") {
+                store.openBackupsFolder()
+            }
+            .controlSize(.small)
+
+            Button {
+                safetyBannerDismissed = true
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("暂时隐藏提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+    }
+}
+
 /// Inspector 滑入/滑出宿主本身唯一读取 `selectedNodeID` 的叶子视图：
 /// ContentView.body / NavigationSplitView / SidebarView 不再因点选节点而重算。
 private struct InspectorSlideBridge: View {
     let store: AppStore
     @Binding var lastInspectorNodeID: UUID?
-    @AppStorage("netlas.inspectorWidth") private var inspectorWidth: Double = 344
+    @AppStorage(InspectorLayoutMetrics.widthStorageKey)
+    private var inspectorWidth: Double = InspectorLayoutMetrics.defaultWidth
 
     var body: some View {
         InspectorSlideHost(
             store: store,
             selectedNodeID: store.selectedNodeID,
-            width: CGFloat(min(max(inspectorWidth, 300), 420)),
+            width: InspectorLayoutMetrics.clampedWidth(inspectorWidth),
             onWidthCommit: { finalWidth in
-                inspectorWidth = min(420, max(300, finalWidth))
+                inspectorWidth = Double(InspectorLayoutMetrics.clampedWidth(finalWidth))
             }
         )
         .onChange(of: store.selectedNodeID) { _, newValue in

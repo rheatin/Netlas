@@ -34,8 +34,7 @@ struct InspectorSlideHost: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        private static let shadowWidth: CGFloat = 14
-        private static let widthRange: ClosedRange<CGFloat> = 300...420
+        private static let widthRange: ClosedRange<CGFloat> = InspectorLayoutMetrics.widthRange
 
         private let store: AppStore
         private let panelModel: InspectorPanelModel
@@ -68,6 +67,10 @@ struct InspectorSlideHost: NSViewRepresentable {
             drawer.wantsLayer = true
             drawer.layer?.backgroundColor = NSColor.clear.cgColor
             drawer.layer?.masksToBounds = false
+            drawer.layer?.shadowColor = NSColor.black.cgColor
+            drawer.layer?.shadowRadius = 12
+            drawer.layer?.shadowOpacity = 0.14
+            drawer.layer?.shadowOffset = CGSize(width: -3, height: 0)
             drawer.isHidden = true
 
             let hosting = NSHostingView(
@@ -142,8 +145,8 @@ struct InspectorSlideHost: NSViewRepresentable {
             let bounds = containerView.bounds
             guard bounds.width > 0, bounds.height > 0 else { return }
 
-            let drawerWidth = currentWidth + Self.shadowWidth
-            let hiddenOffset = drawerWidth + 24
+            let drawerWidth = currentWidth
+            let hiddenOffset = drawerWidth + 28
 
             // AppKit 约束：修改 NSView.frame 前必须先归零 layer.transform，否则会叠加旧平移导致偏移错位。
             CATransaction.begin()
@@ -184,7 +187,7 @@ struct InspectorSlideHost: NSViewRepresentable {
             containerView?.isDrawerOpen = open
             containerView?.setAccessibilityHidden(!open)
 
-            let hiddenOffset = currentWidth + Self.shadowWidth + 24
+            let hiddenOffset = currentWidth + 28
             let target: CGFloat = open ? 0 : hiddenOffset
             guard let drawerView, let layer = drawerView.layer else { return }
 
@@ -239,24 +242,13 @@ private struct InspectorDrawerContent: View {
     @ObservedObject var panelModel: InspectorPanelModel
 
     var body: some View {
-        HStack(spacing: 0) {
-            LinearGradient(
-                colors: [.clear, Color.black.opacity(0.18)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: 14)
-            .allowsHitTesting(false)
-
-            InspectorView(store: store, nodeID: panelModel.nodeID)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(width: 1)
-                }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        InspectorView(store: store, nodeID: panelModel.nodeID)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor).opacity(0.65))
+                    .frame(width: 1)
+            }
     }
 }
 
@@ -267,7 +259,8 @@ private final class InspectorDrawerView: NSView {
     override func layout() {
         super.layout()
         hostingView?.frame = bounds
-        resizeHandle?.frame = NSRect(x: 11, y: 0, width: 6, height: bounds.height)
+        resizeHandle?.frame = NSRect(x: 0, y: 0, width: 6, height: bounds.height)
+        layer?.shadowPath = CGPath(rect: bounds, transform: nil)
     }
 }
 
@@ -299,17 +292,75 @@ private final class DrawerResizeHandleView: NSView {
 
     private var dragStartX: CGFloat?
     private var dragStartWidthValue: CGFloat = 0
+    private var isHovering = false
+    private var trackingArea: NSTrackingArea?
+    private let accentBarLayer = CALayer()
 
     override var isOpaque: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        accentBarLayer.opacity = 0
+        accentBarLayer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.65).cgColor
+        layer?.addSublayer(accentBarLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        accentBarLayer.frame = CGRect(x: 0, y: 0, width: 2, height: bounds.height)
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            accentBarLayer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.65).cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        updateAccentBarVisibility()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        updateAccentBarVisibility()
+    }
+
     override func mouseDown(with event: NSEvent) {
-        let drawerWidth = superview?.frame.width ?? 358
-        dragStartWidthValue = max(300, drawerWidth - 14)
+        let drawerWidth = superview?.frame.width ?? CGFloat(InspectorLayoutMetrics.defaultWidth)
+        dragStartWidthValue = max(InspectorLayoutMetrics.widthRange.lowerBound, drawerWidth)
         dragStartX = event.locationInWindow.x
+        updateAccentBarVisibility()
         onResizeBegan?()
     }
 
@@ -322,6 +373,12 @@ private final class DrawerResizeHandleView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragStartX = nil
+        updateAccentBarVisibility()
         onResizeEnded?()
+    }
+
+    private func updateAccentBarVisibility() {
+        let show = isHovering || dragStartX != nil
+        accentBarLayer.opacity = show ? 1 : 0
     }
 }

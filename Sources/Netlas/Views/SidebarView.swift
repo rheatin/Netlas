@@ -211,17 +211,21 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollEdgeEffectStyle(.none, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                searchBar
-                if !store.data.projects.isEmpty {
-                    filterControlsBar(
-                        availableUnits: availableUnits,
-                        unassignedCount: unassignedActiveCount,
-                        availableBusinessProjects: availableBusinessProjects,
-                        availableStages: availableStages
-                    )
+                VStack(spacing: 0) {
+                    searchBar
+                    if !store.data.projects.isEmpty {
+                        filterControlsBar(
+                            availableUnits: availableUnits,
+                            unassignedCount: unassignedActiveCount,
+                            availableBusinessProjects: availableBusinessProjects,
+                            availableStages: availableStages
+                        )
+                    }
                 }
+                .onboardingTourAnchor(.sidebarFilters)
                 if let focusedGroup {
                     groupScopeBar(focusedGroup)
                 }
@@ -238,6 +242,12 @@ struct SidebarView: View {
                     saveCaseGroupButton
                         .disabled(true)
                 }
+            }
+            .background(.bar)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                    .frame(height: 1)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -331,8 +341,10 @@ struct SidebarView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(.quaternary.opacity(0.65), in: Capsule())
-        // 锚点贴在内胶囊上：外扩的聚光框只包住搜索框，不会压到下一行筛选条。
-        .onboardingTourAnchor(.sidebarFilters)
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+        }
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -345,149 +357,143 @@ struct SidebarView: View {
         availableStages: [(stage: String, count: Int)]
     ) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if !availableUnits.isEmpty || unassignedCount > 0 {
-                    Menu {
-                        Button("全部单位") { store.caseFilter.unit = nil }
-                        Divider()
-                        ForEach(availableUnits) { item in
-                            Button("\(item.unit) (\(item.count))") {
-                                store.caseFilter.unit = item.unit
+                    CapsuleMenuButton(
+                        title: unitFilterLabel,
+                        isActive: store.caseFilter.unit != nil,
+                        maxTextWidth: 74,
+                        horizontalPadding: 7,
+                        popoverMinWidth: 184
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部单位",
+                            isSelected: store.caseFilter.unit == nil
+                        ) {
+                            store.caseFilter.unit = nil
+                            dismiss()
+                        }
+                        if !availableUnits.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            ForEach(availableUnits) { item in
+                                CapsuleMenuOptionRow(
+                                    title: item.unit,
+                                    trailingText: "\(item.count)",
+                                    isSelected: store.caseFilter.unit == item.unit
+                                ) {
+                                    store.caseFilter.unit = item.unit
+                                    dismiss()
+                                }
                             }
                         }
                         if unassignedCount > 0 {
-                            Divider()
-                            Button("未填单位 (\(unassignedCount))") {
+                            Divider().padding(.vertical, 2)
+                            CapsuleMenuOptionRow(
+                                title: "未填单位",
+                                trailingText: "\(unassignedCount)",
+                                isSelected: store.caseFilter.unit == SidebarCaseFilter.unassignedUnitKey
+                            ) {
                                 store.caseFilter.unit = SidebarCaseFilter.unassignedUnitKey
+                                dismiss()
                             }
                         }
-                    } label: {
-                        filterCapsuleLabel(
-                            text: unitFilterLabel,
-                            isActive: store.caseFilter.unit != nil
-                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .fixedSize()
                     .help("按登记单位筛选")
                 }
 
                 if !availableBusinessProjects.isEmpty {
-                    Menu {
-                        Button("全部项目") { store.caseFilter.businessProject = nil }
-                        Divider()
+                    CapsuleMenuButton(
+                        title: store.caseFilter.businessProject ?? "项目",
+                        isActive: store.caseFilter.businessProject != nil,
+                        maxTextWidth: 74,
+                        horizontalPadding: 7,
+                        popoverMinWidth: 204
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部项目",
+                            isSelected: store.caseFilter.businessProject == nil
+                        ) {
+                            store.caseFilter.businessProject = nil
+                            dismiss()
+                        }
+                        Divider().padding(.vertical, 2)
                         ForEach(availableBusinessProjects, id: \.name) { item in
-                            Button("\(item.name) (\(item.count))") {
+                            CapsuleMenuOptionRow(
+                                title: item.name,
+                                trailingText: "\(item.count)",
+                                isSelected: store.caseFilter.businessProject == item.name
+                            ) {
                                 store.caseFilter.businessProject = item.name
+                                dismiss()
                             }
                         }
-                    } label: {
-                        filterCapsuleLabel(
-                            text: store.caseFilter.businessProject ?? "项目",
-                            isActive: store.caseFilter.businessProject != nil,
-                            maxTextWidth: 112
-                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .fixedSize()
                     .help("按涉案工程 / 业务项目筛选")
                 }
 
                 if !availableStages.isEmpty {
-                    Menu {
-                        Button("全部阶段") { store.caseFilter.stage = nil }
-                        Divider()
+                    CapsuleMenuButton(
+                        title: store.caseFilter.stage ?? "阶段",
+                        isActive: store.caseFilter.stage != nil,
+                        maxTextWidth: 74,
+                        horizontalPadding: 7,
+                        popoverMinWidth: 172
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部阶段",
+                            isSelected: store.caseFilter.stage == nil
+                        ) {
+                            store.caseFilter.stage = nil
+                            dismiss()
+                        }
+                        Divider().padding(.vertical, 2)
                         ForEach(availableStages, id: \.stage) { item in
-                            Button("\(item.stage) (\(item.count))") {
+                            CapsuleMenuOptionRow(
+                                title: item.stage,
+                                trailingText: "\(item.count)",
+                                isSelected: store.caseFilter.stage == item.stage
+                            ) {
                                 store.caseFilter.stage = item.stage
+                                dismiss()
                             }
                         }
-                    } label: {
-                        filterCapsuleLabel(
-                            text: store.caseFilter.stage ?? "全部阶段",
-                            isActive: store.caseFilter.stage != nil
-                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .fixedSize()
                     .help("按案件阶段筛选")
                 }
 
-                Button {
+                CapsuleFilterToggle(
+                    title: "仅待办",
+                    isActive: store.caseFilter.onlyWithActionableNodes,
+                    horizontalPadding: 7
+                ) {
                     store.caseFilter.onlyWithActionableNodes.toggle()
-                } label: {
-                    filterCapsuleLabel(
-                        text: "仅待办",
-                        isActive: store.caseFilter.onlyWithActionableNodes,
-                        showChevron: false
-                    )
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
                 .help("仅显示有未完成节点的案件")
             }
             .padding(.horizontal, 10)
         }
-        .padding(.bottom, 6)
-    }
-
-    private func filterCapsuleLabel(
-        text: String,
-        isActive: Bool,
-        showChevron: Bool = true,
-        maxTextWidth: CGFloat? = nil
-    ) -> some View {
-        HStack(spacing: 3) {
-            Text(text)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: maxTextWidth)
-            if showChevron {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .medium))
-            }
-        }
-        .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(
-            (isActive ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05)),
-            in: Capsule()
-        )
-        .overlay {
-            Capsule()
-                .strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.35) : Color.clear,
-                    lineWidth: 1
-                )
-        }
-        .fixedSize()
+        .padding(.bottom, 7)
     }
 
     private func activeFilterSyncBar(activeCount: Int) -> some View {
         let selectedCount = store.caseFilter.selectedProjectIDs.count
-        return HStack(spacing: 5) {
+        return HStack(spacing: 6) {
             Image(systemName: selectedCount > 0
                 ? "checkmark.square.fill"
-                : "arrow.right.circle.fill")
+                : (isMultiSelectMode ? "checkmark.circle.fill" : "arrow.right.circle.fill"))
                 .font(.system(size: 10.5))
                 .foregroundStyle(Color.accentColor)
 
             Text(selectedCount > 0
-                ? "已选 \(selectedCount) 案 · 右侧已同步"
+                ? "已选 \(selectedCount) 案"
                 : (isMultiSelectMode
-                    ? "多选模式：单击在办案件加入或移出聚焦"
-                    : "右侧已同步：\(activeCount) 件"))
+                    ? "点选加入多选"
+                    : "已同步 \(activeCount) 件"))
                 .font(.system(size: 10.5, weight: .medium))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
             Spacer(minLength: 4)
 
@@ -499,27 +505,32 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
+                .fixedSize()
                 .help("取消多选案件，保留其他筛选条件")
-            } else {
-                Text(isMultiSelectMode ? "点「完成」退出" : "按住 ⌘ 点选，或点「多选」")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .help(isMultiSelectMode
-                        ? "单击案件加入或移出多选；点「完成」退出多选模式"
-                        : "按住 Command 键点案件即多选；也可点「多选」进入多选模式")
+            } else if isMultiSelectMode {
+                Button("完成") {
+                    isMultiSelectMode = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+                .help("退出多选模式")
             }
 
-            Button("清除") {
-                store.resetCaseFilter()
-                isMultiSelectMode = false
+            if store.caseFilter.isActive {
+                Button("清除") {
+                    store.resetCaseFilter()
+                    isMultiSelectMode = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+                .help("清除侧栏筛选并恢复全部在办案件")
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
-            .help("清除侧栏筛选并恢复全部在办案件")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.bottom, 6)
     }
 
@@ -610,74 +621,77 @@ struct SidebarView: View {
     private var bottomBar: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 8) {
-                Menu {
-                    Button {
+            HStack(spacing: 7) {
+                CapsuleMenuButton(
+                    title: "台账",
+                    leadingSystemImage: "tablecells",
+                    arrowEdge: .top,
+                    popoverMinWidth: 276,
+                    popoverMaxWidth: 320
+                ) { dismiss in
+                    CapsuleMenuOptionRow(
+                        title: "导出标准台账 · 汇报精简版 (.xlsx)…",
+                        systemImage: "doc.text",
+                        isDisabled: store.scopedProjects.isEmpty && store.activeProjects.isEmpty
+                    ) {
+                        dismiss()
                         let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
                         _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
-                    } label: {
-                        Label("导出标准台账 · 汇报精简版 (.xlsx)…", systemImage: "doc.text")
                     }
-                    .disabled(store.scopedProjects.isEmpty && store.activeProjects.isEmpty)
 
-                    Button {
+                    CapsuleMenuOptionRow(
+                        title: "导出标准台账 · 当前范围全量版 (4表)…",
+                        systemImage: "tablecells",
+                        isDisabled: store.scopedProjects.isEmpty
+                    ) {
+                        dismiss()
                         _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
-                    } label: {
-                        Label("导出标准台账 · 当前范围全量版 (4表 .xlsx)…", systemImage: "tablecells")
                     }
-                    .disabled(store.scopedProjects.isEmpty)
 
-                    Button {
+                    CapsuleMenuOptionRow(
+                        title: "导出标准台账 · 全库归档版 (含已结案)…",
+                        systemImage: "archivebox",
+                        isDisabled: store.data.projects.isEmpty
+                    ) {
+                        dismiss()
                         _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
-                    } label: {
-                        Label("导出标准台账 · 全库归档版 (含已结案 4表 .xlsx)…", systemImage: "archivebox")
                     }
-                    .disabled(store.data.projects.isEmpty)
 
-                    Divider()
+                    Divider().padding(.vertical, 2)
 
-                    Button {
+                    CapsuleMenuOptionRow(
+                        title: "从旧版手工台账迁移导入 (.xlsx)…",
+                        systemImage: "square.and.arrow.down"
+                    ) {
+                        dismiss()
                         store.beginLedgerImportFromPanel()
-                    } label: {
-                        Label("从旧版手工台账迁移导入 (.xlsx)…", systemImage: "square.and.arrow.down")
                     }
-                } label: {
-                    Label("台账", systemImage: "tablecells")
-                        .font(.system(size: 12.5, weight: .medium))
                 }
-                .menuStyle(.borderlessButton)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .fixedSize()
                 .help("导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)")
                 .onboardingTourAnchor(.ledger)
 
-                Button {
+                CapsuleFilterToggle(
+                    title: store.vocabulary.newProjectTitle,
+                    leadingSystemImage: "plus",
+                    isActive: false
+                ) {
                     showNewProjectSheet = true
-                } label: {
-                    Label(store.vocabulary.newProjectTitle, systemImage: "plus")
-                        .font(.system(size: 12.5, weight: .medium))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
+                .help("新建\(store.vocabulary.projectNoun)（⌘⇧N）")
 
-                Spacer()
+                Spacer(minLength: 4)
 
-                Button {
+                SidebarBottomIconButton(
+                    systemImage: "gearshape",
+                    help: "行业模板、备份与更新设置（⌘,）"
+                ) {
                     store.workspaceSettingsTab = 0
                     store.showWorkspaceSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13, weight: .medium))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("行业模板、备份与更新设置（⌘,）")
                 .onboardingTourAnchor(.settings)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
         .background(.bar)
     }
@@ -742,7 +756,7 @@ struct SidebarView: View {
     }
 
     private var unitFilterLabel: String {
-        guard let unit = store.caseFilter.unit else { return "全部单位" }
+        guard let unit = store.caseFilter.unit else { return "单位" }
         return unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
     }
 
@@ -879,6 +893,36 @@ private struct SidebarUnitItem: Identifiable {
     let unit: String
     let count: Int
     var id: String { unit }
+}
+
+private struct SidebarBottomIconButton: View {
+    let systemImage: String
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle().fill(Color.primary.opacity(isHovered ? 0.09 : 0.055))
+                )
+                .overlay {
+                    Circle().strokeBorder(
+                        Color.primary.opacity(isHovered ? 0.18 : 0.11),
+                        lineWidth: 1
+                    )
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(help)
+    }
 }
 
 private struct SidebarRowSelectionBackground: View {
@@ -1030,6 +1074,7 @@ private struct SidebarActiveCaseRow: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
 
                     if isMultiSelected {
                         Image(systemName: "checkmark.circle.fill")
@@ -1039,26 +1084,38 @@ private struct SidebarActiveCaseRow: View {
                             .help("已加入多选聚焦")
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
+                }
+                .overlay(alignment: .trailing) {
+                    if isHovered {
+                        HStack(spacing: 3) {
+                            Button(action: onCreateNode) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .frame(width: 20, height: 18)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("在「\(project.name)」新建节点")
 
-                    HStack(spacing: 5) {
-                        Button(action: onCreateNode) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
+                            Button(action: onEdit) {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 11.5))
+                                    .frame(width: 20, height: 18)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("编辑案件信息")
                         }
-                        .buttonStyle(.plain)
-                        .help("在「\(project.name)」新建节点")
-
-                        Button(action: onEdit) {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
                         }
-                        .buttonStyle(.plain)
-                        .help("编辑案件信息")
                     }
-                    .foregroundStyle(.secondary)
-                    .opacity(isHovered ? 1 : 0)
-                    .allowsHitTesting(isHovered)
                 }
 
                 if let partyText {
@@ -1068,15 +1125,15 @@ private struct SidebarActiveCaseRow: View {
                         .lineLimit(1)
                 }
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(Color.primary.opacity(0.09))
-                            .frame(width: 32, height: 4)
+                            .frame(width: 28, height: 4)
                         if ratio > 0 {
                             Capsule()
                                 .fill(project.displayColor)
-                                .frame(width: max(4, 32 * ratio), height: 4)
+                                .frame(width: max(4, 28 * ratio), height: 4)
                         }
                     }
 
@@ -1086,18 +1143,7 @@ private struct SidebarActiveCaseRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-
-                    if project.caseStatus == .monitoring {
-                        Text("履行中")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.teal)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.teal.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
-                            .help("案件处于履行监控中（调解/和解分期或执行跟进）")
-                    }
+                        .layoutPriority(3)
 
                     if overdueCount > 0 {
                         Text("逾\(overdueCount)")
@@ -1108,25 +1154,41 @@ private struct SidebarActiveCaseRow: View {
                             .padding(.vertical, 1)
                             .background(Color.red.opacity(0.14), in: Capsule())
                             .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
+                            .layoutPriority(2)
                             .help("\(overdueCount) 个节点已逾期")
+                    }
+
+                    if project.caseStatus == .monitoring {
+                        Text("履行中")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.teal)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.teal.opacity(0.14), in: Capsule())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1.5)
+                            .help("案件处于履行监控中（调解/和解分期或执行跟进）")
                     }
 
                     if let role = project.effectivePartyRole {
                         Text(role.label)
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(partyBadgeColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .minimumScaleFactor(0.85)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(partyBadgeColor.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1)
+                            .layoutPriority(0)
                             .help(
                                 project.effectivePartySide.map {
                                     "当事人归属：\($0.label)"
                                 } ?? "当事人诉讼地位"
                             )
                     }
+
+                    Spacer(minLength: 0)
                 }
                 .padding(.top, 1)
             }

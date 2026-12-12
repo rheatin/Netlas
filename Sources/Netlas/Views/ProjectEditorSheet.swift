@@ -33,6 +33,8 @@ struct HandlerDraft: Identifiable, Equatable {
     var lawFirm: String = ""
     var role: CaseHandlerRole = .ourLawyer
     var note: String = ""
+    /// 所代理的 `PartyDraft.id`（仅代理律师角色有效；内部联系人恒为 nil）。
+    var representedPartyDraftID: UUID? = nil
 }
 
 /// 新建 / 编辑案件（项目）弹窗。
@@ -88,6 +90,13 @@ struct ProjectEditorSheet: View {
     @State private var liveConflicts: [InterestConflict] = []
     @FocusState private var focusedDateField: DateFieldFocus?
     @State private var openCalendarField: DateFieldFocus?
+
+    private let initialFinancialDirection: PaymentDirection?
+    private let initialInferredDirection: PaymentDirection?
+    @State private var flipPaymentNodeDirections = false
+    @State private var suggestedFinancialDirection: PaymentDirection? = nil
+    @State private var sideSyncStatusNotice: String? = nil
+    @State private var sideSyncStatusNoticeTask: Task<Void, Never>? = nil
 
     init(store: AppStore, project: Project? = nil) {
         self.store = store
@@ -148,26 +157,41 @@ struct ProjectEditorSheet: View {
         _proceedingDrafts = State(initialValue: initialProceedings)
         _currentProceedingID = State(initialValue: initialCurrentProcID)
 
+        let initialPartyDrafts: [PartyDraft]
         if let project, !project.parties.isEmpty {
-            _partyDrafts = State(initialValue: project.parties.map {
+            initialPartyDrafts = project.parties.map {
                 PartyDraft(personId: $0.personId, isNew: false, role: $0.role, side: $0.side)
-            })
+            }
         } else if let legacyName = project?.clientName, !legacyName.isEmpty {
             // 迁移前数据：旧单当事人以「待新建」草稿呈现，保存时正式入人员库。
-            _partyDrafts = State(initialValue: [
+            initialPartyDrafts = [
                 PartyDraft(newName: legacyName, isNew: true, role: project?.partyRole, side: project?.partySide)
-            ])
+            ]
         } else {
-            _partyDrafts = State(initialValue: [])
+            initialPartyDrafts = []
         }
+        _partyDrafts = State(initialValue: initialPartyDrafts)
+        self.initialInferredDirection = CaseSideSync.inferredPaymentDirection(
+            from: initialPartyDrafts.map { ($0.role, $0.side) }
+        )
 
         if let project, !project.handlers.isEmpty {
             _handlerDrafts = State(initialValue: project.handlers.map { handler in
-                HandlerDraft(
+                let matchedPartyDraftID: UUID?
+                if handler.role != .internalContact,
+                   let repPersonID = handler.representedPartyPersonId,
+                   let matchedParty = initialPartyDrafts.first(where: { $0.personId == repPersonID }),
+                   CaseSideSync.canRepresent(role: handler.role, partySide: matchedParty.side) {
+                    matchedPartyDraftID = matchedParty.id
+                } else {
+                    matchedPartyDraftID = nil
+                }
+                return HandlerDraft(
                     personId: handler.personId,
                     isNew: false,
                     role: handler.role,
-                    note: handler.note ?? ""
+                    note: handler.note ?? "",
+                    representedPartyDraftID: matchedPartyDraftID
                 )
             })
         } else {
@@ -175,6 +199,7 @@ struct ProjectEditorSheet: View {
         }
 
         let fin = project?.financials
+        self.initialFinancialDirection = fin?.direction
         _showFinancials = State(initialValue: fin != nil && fin?.isEmpty == false)
         _financialDirection = State(initialValue: fin?.direction)
         _claimAmountText = State(initialValue: Self.formatEditableAmount(fin?.claimAmount))
@@ -278,8 +303,59 @@ struct ProjectEditorSheet: View {
                 ? matchedExistingPersonID(forNewName: draft.newName)
                 : draft.personId
             guard let personID else { return nil }
-            return CaseHandlerReference(personId: personID, role: draft.role, note: draft.note.trimmedNonEmpty)
+            let repPersonID: UUID?
+            if draft.role != .internalContact,
+               let repDraftID = draft.representedPartyDraftID,
+               let repDraft = partyDrafts.first(where: { $0.id == repDraftID }),
+               CaseSideSync.canRepresent(role: draft.role, partySide: repDraft.side) {
+                repPersonID = repDraft.isNew
+                    ? matchedExistingPersonID(forNewName: repDraft.newName)
+                    : repDraft.personId
+            } else {
+                repPersonID = nil
+            }
+            return CaseHandlerReference(
+                personId: personID,
+                role: draft.role,
+                note: draft.note.trimmedNonEmpty,
+                representedPartyPersonId: repPersonID
+            )
         }
+    }
+
+    private var paymentNodeCount: Int {
+        guard let projectID = project?.id else { return 0 }
+        return store.paymentDirectionNodeCount(in: projectID)
+    }
+
+    private var hasSwappablePartySide: Bool {
+        isLegal && partyDrafts.contains { $0.side == .ours || $0.side == .opposing }
+    }
+
+    private var hasAnyFinancialInput: Bool {
+        showFinancials
+            || financialDirection != nil
+            || claimAmountText.trimmedNonEmpty != nil
+            || frozenAmountText.trimmedNonEmpty != nil
+            || fulfilledAmountText.trimmedNonEmpty != nil
+            || attorneyFeeNote.trimmedNonEmpty != nil
+    }
+
+    private var shouldShowPaymentNodeFlipBanner: Bool {
+        guard isEditing, isLegal, paymentNodeCount > 0 else { return false }
+        if flipPaymentNodeDirections { return true }
+        if let initial = initialFinancialDirection,
+           let current = financialDirection,
+           current != initial {
+            return true
+        }
+        if initialFinancialDirection == nil,
+           let initialInferred = initialInferredDirection,
+           let current = financialDirection,
+           current != initialInferred {
+            return true
+        }
+        return false
     }
 
     private var substantiveConflicts: [InterestConflict] {
@@ -420,6 +496,15 @@ struct ProjectEditorSheet: View {
         }
         .onChange(of: store.dataRevision) { _, _ in
             refreshLiveConflicts()
+        }
+        .onChange(of: financialDirection) { _, newValue in
+            if newValue == suggestedFinancialDirection {
+                suggestedFinancialDirection = nil
+            }
+        }
+        .onDisappear {
+            sideSyncStatusNoticeTask?.cancel()
+            sideSyncStatusNoticeTask = nil
         }
     }
 
@@ -783,7 +868,7 @@ struct ProjectEditorSheet: View {
                         }
 
                         Button {
-                            partyDrafts.removeAll { $0.id == draft.id }
+                            removePartyDraft(id: draft.id)
                         } label: {
                             Image(systemName: "minus.circle.fill")
                         }
@@ -805,7 +890,7 @@ struct ProjectEditorSheet: View {
                                         title: "未定",
                                         isSelected: draft.role == nil
                                     ) {
-                                        draft.role = nil
+                                        updatePartyRole(draftID: draft.id, to: nil)
                                         dismiss()
                                     }
                                     Divider().padding(.vertical, 2)
@@ -814,7 +899,7 @@ struct ProjectEditorSheet: View {
                                             title: role.label,
                                             isSelected: draft.role == role
                                         ) {
-                                            draft.role = role
+                                            updatePartyRole(draftID: draft.id, to: role)
                                             dismiss()
                                         }
                                     }
@@ -831,7 +916,7 @@ struct ProjectEditorSheet: View {
                                         title: "未定",
                                         isSelected: draft.side == nil
                                     ) {
-                                        draft.side = nil
+                                        updatePartySide(draftID: draft.id, to: nil)
                                         dismiss()
                                     }
                                     Divider().padding(.vertical, 2)
@@ -840,7 +925,7 @@ struct ProjectEditorSheet: View {
                                             title: side.label,
                                             isSelected: draft.side == side
                                         ) {
-                                            draft.side = side
+                                            updatePartySide(draftID: draft.id, to: side)
                                             dismiss()
                                         }
                                     }
@@ -851,34 +936,79 @@ struct ProjectEditorSheet: View {
                 }
             }
 
-            Menu {
-                Button("新建\(vocabulary.stakeholderLabel)…") {
-                    partyDrafts.append(PartyDraft(isNew: true))
-                }
-                let available = candidates.filter { person in
-                    !partyDrafts.contains { $0.personId == person.id }
-                }
-                let primaryLitigants = available.filter { $0.kind != .lawyer && $0.kind != .internalContact }
-                let otherEntities = available.filter { $0.kind == .lawyer || $0.kind == .internalContact }
-                if !available.isEmpty {
-                    Menu("从人员库选择") {
-                        ForEach(primaryLitigants) { person in
-                            Button(person.name) {
-                                partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+            HStack(spacing: 8) {
+                Menu {
+                    Button("新建\(vocabulary.stakeholderLabel)…") {
+                        partyDrafts.append(PartyDraft(isNew: true))
+                    }
+                    let available = candidates.filter { person in
+                        !partyDrafts.contains { $0.personId == person.id }
+                    }
+                    let primaryLitigants = available.filter { $0.kind != .lawyer && $0.kind != .internalContact }
+                    let otherEntities = available.filter { $0.kind == .lawyer || $0.kind == .internalContact }
+                    if !available.isEmpty {
+                        Menu("从人员库选择") {
+                            ForEach(primaryLitigants) { person in
+                                Button(person.name) {
+                                    partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                                }
                             }
-                        }
-                        if !primaryLitigants.isEmpty && !otherEntities.isEmpty {
-                            Divider()
-                        }
-                        ForEach(otherEntities) { person in
-                            Button("\(person.name)（\(person.kind.label)）") {
-                                partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                            if !primaryLitigants.isEmpty && !otherEntities.isEmpty {
+                                Divider()
+                            }
+                            ForEach(otherEntities) { person in
+                                Button("\(person.name)（\(person.kind.label)）") {
+                                    partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
+                                }
                             }
                         }
                     }
+                } label: {
+                    Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
                 }
-            } label: {
-                Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
+                .fixedSize()
+
+                Spacer(minLength: 8)
+
+                if hasSwappablePartySide {
+                    Button {
+                        swapOurAndOpposingSides()
+                    } label: {
+                        Label("互换我方 / 对方", systemImage: "arrow.left.arrow.right")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help("一键互换全部当事人的我方/对方归属，并同步代理律师阵营与收付方向")
+                }
+            }
+
+            if let notice = sideSyncStatusNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(notice)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.accentColor.opacity(0.07),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
+                }
+            }
+
+            if !showFinancials {
+                suggestedFinancialDirectionBanner
+                paymentNodeFlipBanner
             }
 
             if !substantiveConflicts.isEmpty {
@@ -917,6 +1047,228 @@ struct ProjectEditorSheet: View {
         }
     }
 
+    // MARK: - Side Sync Actions & Banners
+
+    private func swapOurAndOpposingSides() {
+        for idx in partyDrafts.indices {
+            partyDrafts[idx].side = CaseSideSync.flippedSide(partyDrafts[idx].side)
+        }
+        for idx in handlerDrafts.indices {
+            handlerDrafts[idx].role = CaseSideSync.flippedLawyerRole(handlerDrafts[idx].role)
+        }
+
+        if let currentDirection = financialDirection {
+            financialDirection = CaseSideSync.flippedDirection(currentDirection)
+            suggestedFinancialDirection = CaseSideSync.flippedDirection(suggestedFinancialDirection)
+        } else if hasAnyFinancialInput {
+            if let existingSuggestion = suggestedFinancialDirection {
+                let flipped = CaseSideSync.flippedDirection(existingSuggestion)
+                suggestedFinancialDirection = (flipped == initialInferredDirection) ? nil : flipped
+            } else {
+                let newInferred = CaseSideSync.inferredPaymentDirection(
+                    from: partyDrafts.map { ($0.role, $0.side) }
+                )
+                suggestedFinancialDirection = (newInferred == initialInferredDirection) ? nil : newInferred
+            }
+        } else {
+            suggestedFinancialDirection = nil
+        }
+
+        if isEditing && paymentNodeCount > 0 {
+            flipPaymentNodeDirections.toggle()
+        }
+
+        let lawyerCount = handlerDrafts.filter { $0.role != .internalContact }.count
+        if lawyerCount > 0 {
+            showTransientSideSyncNotice("已互换当事人与代理律师阵营")
+        } else {
+            showTransientSideSyncNotice("已互换当事人我方 / 对方阵营")
+        }
+    }
+
+    private func updatePartyRole(draftID: UUID, to newRole: PartyRole?) {
+        guard let idx = partyDrafts.firstIndex(where: { $0.id == draftID }) else { return }
+        guard partyDrafts[idx].role != newRole else { return }
+        let oldInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        partyDrafts[idx].role = newRole
+        let newInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        syncFinancialDirectionAfterPartyChange(oldInferred: oldInferred, newInferred: newInferred)
+    }
+
+    private func updatePartySide(draftID: UUID, to newSide: PartySide?) {
+        guard let idx = partyDrafts.firstIndex(where: { $0.id == draftID }) else { return }
+        guard partyDrafts[idx].side != newSide else { return }
+        let oldInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        partyDrafts[idx].side = newSide
+
+        var syncedLawyerCount = 0
+        for hIdx in handlerDrafts.indices where handlerDrafts[hIdx].representedPartyDraftID == draftID {
+            let nextRole = CaseSideSync.syncedLawyerRole(
+                for: newSide,
+                currentRole: handlerDrafts[hIdx].role
+            )
+            if handlerDrafts[hIdx].role != nextRole {
+                handlerDrafts[hIdx].role = nextRole
+                syncedLawyerCount += 1
+            }
+        }
+
+        let newInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        syncFinancialDirectionAfterPartyChange(oldInferred: oldInferred, newInferred: newInferred)
+        if syncedLawyerCount > 0 {
+            showTransientSideSyncNotice("已同步调整 \(syncedLawyerCount) 位关联代理律师阵营")
+        }
+    }
+
+    private func removePartyDraft(id: UUID) {
+        let oldInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        partyDrafts.removeAll { $0.id == id }
+        for hIdx in handlerDrafts.indices where handlerDrafts[hIdx].representedPartyDraftID == id {
+            handlerDrafts[hIdx].representedPartyDraftID = nil
+        }
+        let newInferred = CaseSideSync.inferredPaymentDirection(
+            from: partyDrafts.map { ($0.role, $0.side) }
+        )
+        syncFinancialDirectionAfterPartyChange(oldInferred: oldInferred, newInferred: newInferred)
+    }
+
+    private func syncFinancialDirectionAfterPartyChange(
+        oldInferred: PaymentDirection?,
+        newInferred: PaymentDirection?
+    ) {
+        guard oldInferred != newInferred else { return }
+        if (oldInferred != nil && financialDirection == oldInferred)
+            || (financialDirection == nil && hasAnyFinancialInput) {
+            financialDirection = newInferred
+            suggestedFinancialDirection = nil
+        } else if let newInferred, financialDirection != nil, newInferred != financialDirection {
+            suggestedFinancialDirection = newInferred
+        } else if newInferred == nil || newInferred == financialDirection {
+            suggestedFinancialDirection = nil
+        }
+    }
+
+    private func showTransientSideSyncNotice(_ message: String) {
+        sideSyncStatusNoticeTask?.cancel()
+        sideSyncStatusNotice = message
+        sideSyncStatusNoticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            sideSyncStatusNotice = nil
+        }
+    }
+
+    private func partyDraftDisplayLabel(_ party: PartyDraft) -> String {
+        let baseName: String
+        if party.isNew {
+            baseName = party.newName.trimmedNonEmpty ?? "未命名当事人"
+        } else if let personID = party.personId,
+                  let resolved = store.person(id: personID)?.name.trimmedNonEmpty {
+            baseName = resolved
+        } else {
+            baseName = "未选择当事人"
+        }
+        if let side = party.side {
+            return "\(baseName)（\(side.label)）"
+        }
+        return baseName
+    }
+
+    private func defaultRepresentedPartyDraftID(for role: CaseHandlerRole) -> UUID? {
+        guard isLegal else { return nil }
+        switch role {
+        case .ourLawyer:
+            let matches = partyDrafts.filter { $0.side == .ours }
+            return matches.count == 1 ? matches[0].id : nil
+        case .opposingLawyer:
+            let matches = partyDrafts.filter { $0.side == .opposing }
+            return matches.count == 1 ? matches[0].id : nil
+        case .internalContact:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var suggestedFinancialDirectionBanner: some View {
+        if let suggested = suggestedFinancialDirection, suggested != financialDirection {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text("当事人阵营对应收付方向为「\(suggested.label)」，当前保留「\(financialDirection?.label ?? "未定")」")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("采纳「\(suggested.label)」") {
+                    financialDirection = suggested
+                    suggestedFinancialDirection = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button {
+                    suggestedFinancialDirection = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("忽略此建议")
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.orange.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var paymentNodeFlipBanner: some View {
+        if shouldShowPaymentNodeFlipBanner {
+            HStack(alignment: .center, spacing: 8) {
+                Toggle(isOn: $flipPaymentNodeDirections) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("保存时同步翻转本案 \(paymentNodeCount) 个款项节点的收付方向（应收 ↔ 应付）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("与本次案件修改同帧落盘，可使用 ⌘Z 一并撤销。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Color.orange.opacity(0.09),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+            }
+        }
+    }
+
     // MARK: - Handlers & Contacts Section
 
     private var handlersSection: some View {
@@ -936,6 +1288,17 @@ struct ProjectEditorSheet: View {
                                         isSelected: draft.role == role
                                     ) {
                                         draft.role = role
+                                        if role == .internalContact {
+                                            draft.representedPartyDraftID = nil
+                                        } else if let repID = draft.representedPartyDraftID {
+                                            if let repParty = partyDrafts.first(where: { $0.id == repID }) {
+                                                if !CaseSideSync.canRepresent(role: role, partySide: repParty.side) {
+                                                    draft.representedPartyDraftID = defaultRepresentedPartyDraftID(for: role)
+                                                }
+                                            } else {
+                                                draft.representedPartyDraftID = nil
+                                            }
+                                        }
                                         dismiss()
                                     }
                                 }
@@ -1010,6 +1373,69 @@ struct ProjectEditorSheet: View {
                         }
                     }
 
+                    if isLegal && draft.role != .internalContact && !partyDrafts.isEmpty {
+                        let selectedParty = draft.representedPartyDraftID.flatMap { repID in
+                            partyDrafts.first(where: { $0.id == repID })
+                        }
+                        let compatibleParties = partyDrafts.filter {
+                            CaseSideSync.canRepresent(role: draft.role, partySide: $0.side)
+                        }
+                        let oppositeSideParties = partyDrafts.filter {
+                            !CaseSideSync.canRepresent(role: draft.role, partySide: $0.side)
+                        }
+                        subCardField("所代理当事人") {
+                            SubCardSelectButton(
+                                title: selectedParty.map(partyDraftDisplayLabel) ?? "未指定",
+                                isPlaceholder: selectedParty == nil,
+                                popoverMinWidth: 220
+                            ) { dismiss in
+                                CapsuleMenuOptionRow(
+                                    title: "未指定",
+                                    isSelected: draft.representedPartyDraftID == nil
+                                ) {
+                                    draft.representedPartyDraftID = nil
+                                    dismiss()
+                                }
+                                if !compatibleParties.isEmpty {
+                                    Divider().padding(.vertical, 2)
+                                    ForEach(compatibleParties) { party in
+                                        CapsuleMenuOptionRow(
+                                            title: partyDraftDisplayLabel(party),
+                                            isSelected: draft.representedPartyDraftID == party.id
+                                        ) {
+                                            draft.representedPartyDraftID = party.id
+                                            draft.role = CaseSideSync.syncedLawyerRole(
+                                                for: party.side,
+                                                currentRole: draft.role
+                                            )
+                                            dismiss()
+                                        }
+                                    }
+                                }
+                                if !oppositeSideParties.isEmpty {
+                                    Divider().padding(.vertical, 2)
+                                    ForEach(oppositeSideParties) { party in
+                                        CapsuleMenuOptionRow(
+                                            title: partyDraftDisplayLabel(party),
+                                            isSelected: draft.representedPartyDraftID == party.id
+                                        ) {
+                                            let nextRole = CaseSideSync.syncedLawyerRole(
+                                                for: party.side,
+                                                currentRole: draft.role
+                                            )
+                                            draft.representedPartyDraftID = party.id
+                                            if draft.role != nextRole {
+                                                draft.role = nextRole
+                                                showTransientSideSyncNotice("已按所代理当事人阵营同步为「\(nextRole.label)」")
+                                            }
+                                            dismiss()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     subCardField("备注") {
                         subCardInputSurface {
                             TextField("", text: $draft.note, prompt: Text("如：主办 / 协办 / 阶段说明（可选）"))
@@ -1023,10 +1449,18 @@ struct ProjectEditorSheet: View {
 
             Menu {
                 Button("新建我方代理律师…") {
-                    handlerDrafts.append(HandlerDraft(isNew: true, role: .ourLawyer))
+                    handlerDrafts.append(HandlerDraft(
+                        isNew: true,
+                        role: .ourLawyer,
+                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: .ourLawyer)
+                    ))
                 }
                 Button("新建对方代理律师…") {
-                    handlerDrafts.append(HandlerDraft(isNew: true, role: .opposingLawyer))
+                    handlerDrafts.append(HandlerDraft(
+                        isNew: true,
+                        role: .opposingLawyer,
+                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: .opposingLawyer)
+                    ))
                 }
                 Button("新建内部项目联系人…") {
                     handlerDrafts.append(HandlerDraft(isNew: true, role: .internalContact))
@@ -1040,7 +1474,12 @@ struct ProjectEditorSheet: View {
                                     ? .internalContact
                                     : .ourLawyer
                                 handlerDrafts.append(
-                                    HandlerDraft(personId: person.id, isNew: false, role: defaultRole)
+                                    HandlerDraft(
+                                        personId: person.id,
+                                        isNew: false,
+                                        role: defaultRole,
+                                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: defaultRole)
+                                    )
                                 )
                             }
                         }
@@ -1104,6 +1543,9 @@ struct ProjectEditorSheet: View {
                         Text(dir.label).tag(Optional(dir))
                     }
                 }
+
+                suggestedFinancialDirectionBanner
+                paymentNodeFlipBanner
 
                 HStack(alignment: .top, spacing: 10) {
                     financialAmountField(
@@ -1554,7 +1996,23 @@ struct ProjectEditorSheet: View {
     }
 
     private func editorHandlerInputs() -> [ProjectEditorHandlerInput] {
-        handlerDrafts.map { draft in
+        let partyIndexByDraftID: [UUID: Int] = Dictionary(
+            uniqueKeysWithValues: partyDrafts.enumerated().map { ($0.element.id, $0.offset) }
+        )
+        return handlerDrafts.map { draft in
+            let repDraftIndex: Int?
+            let repPersonID: UUID?
+            if draft.role != .internalContact,
+               let repDraftID = draft.representedPartyDraftID,
+               let idx = partyIndexByDraftID[repDraftID],
+               CaseSideSync.canRepresent(role: draft.role, partySide: partyDrafts[idx].side) {
+                repDraftIndex = idx
+                repPersonID = partyDrafts[idx].isNew ? nil : partyDrafts[idx].personId
+            } else {
+                repDraftIndex = nil
+                repPersonID = nil
+            }
+
             if draft.isNew {
                 return ProjectEditorHandlerInput(
                     existingPersonID: nil,
@@ -1562,14 +2020,18 @@ struct ProjectEditorSheet: View {
                     newPersonPhone: draft.phone.trimmedNonEmpty,
                     newPersonLawFirm: draft.lawFirm.trimmedNonEmpty,
                     role: draft.role,
-                    note: draft.note.trimmedNonEmpty
+                    note: draft.note.trimmedNonEmpty,
+                    representedPartyPersonId: repPersonID,
+                    representedPartyDraftIndex: repDraftIndex
                 )
             }
             return ProjectEditorHandlerInput(
                 existingPersonID: draft.personId,
                 newPersonName: nil,
                 role: draft.role,
-                note: draft.note.trimmedNonEmpty
+                note: draft.note.trimmedNonEmpty,
+                representedPartyPersonId: repPersonID,
+                representedPartyDraftIndex: repDraftIndex
             )
         }
     }
@@ -1644,7 +2106,8 @@ struct ProjectEditorSheet: View {
                 proceedings: proceedings,
                 currentProceedingID: currentProceedingID ?? proceedings.last?.id,
                 financials: builtFinancials(),
-                handlerInputs: editorHandlerInputs()
+                handlerInputs: editorHandlerInputs(),
+                flipPaymentNodeDirections: isEditing && flipPaymentNodeDirections
             )
         } else {
             input = ProjectEditorInput(

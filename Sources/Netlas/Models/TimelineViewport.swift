@@ -23,14 +23,48 @@ struct TimelineViewportMarker: Equatable, Sendable {
     }
 }
 
-/// 当前视口左右两侧被隐藏的节点摘要。
+/// 当前视口左右两侧被隐藏的节点摘要（同时保留极值端点与单步步进目标）。
 struct TimelineOffscreenSummary: Equatable, Sendable {
     let earlierCount: Int
     let earlierDate: Date?
     let earlierNodeID: UUID?
+    let earlierStepDate: Date?
+    let earlierStepNodeID: UUID?
+    let earlierStepX: CGFloat?
     let laterCount: Int
     let laterDate: Date?
     let laterNodeID: UUID?
+    let laterStepDate: Date?
+    let laterStepNodeID: UUID?
+    let laterStepX: CGFloat?
+
+    init(
+        earlierCount: Int,
+        earlierDate: Date?,
+        earlierNodeID: UUID?,
+        earlierStepDate: Date? = nil,
+        earlierStepNodeID: UUID? = nil,
+        earlierStepX: CGFloat? = nil,
+        laterCount: Int,
+        laterDate: Date?,
+        laterNodeID: UUID?,
+        laterStepDate: Date? = nil,
+        laterStepNodeID: UUID? = nil,
+        laterStepX: CGFloat? = nil
+    ) {
+        self.earlierCount = earlierCount
+        self.earlierDate = earlierDate
+        self.earlierNodeID = earlierNodeID
+        self.earlierStepDate = earlierStepDate
+        self.earlierStepNodeID = earlierStepNodeID
+        self.earlierStepX = earlierStepX
+        self.laterCount = laterCount
+        self.laterDate = laterDate
+        self.laterNodeID = laterNodeID
+        self.laterStepDate = laterStepDate
+        self.laterStepNodeID = laterStepNodeID
+        self.laterStepX = laterStepX
+    }
 
     var isEmpty: Bool {
         earlierCount == 0 && laterCount == 0
@@ -108,7 +142,7 @@ enum TimelineViewportMath {
         return best.middle
     }
 
-    /// 统计视口左右两侧被隐藏的节点数量与最远日期。
+    /// 统计视口左右两侧被隐藏的节点数量、极值端点（最早/最晚）与单步步进目标（紧邻视口外最近节点）。
     /// 包含视口边缘的节点不算越界，避免滚动时提示闪烁。
     static func offscreenSummary(
         markers: [TimelineViewportMarker],
@@ -119,9 +153,16 @@ enum TimelineViewportMath {
         var earlierCount = 0
         var earlierDate: Date?
         var earlierNodeID: UUID?
+        var earlierStepDate: Date?
+        var earlierStepNodeID: UUID?
+        var earlierStepX: CGFloat?
+
         var laterCount = 0
         var laterDate: Date?
         var laterNodeID: UUID?
+        var laterStepDate: Date?
+        var laterStepNodeID: UUID?
+        var laterStepX: CGFloat?
 
         for marker in markers {
             if marker.maxX < visibleMinX + tolerance {
@@ -130,11 +171,25 @@ enum TimelineViewportMath {
                     earlierDate = marker.startDate
                     earlierNodeID = marker.nodeID
                 }
+                if earlierStepX == nil
+                    || marker.maxX > earlierStepX!
+                    || (marker.maxX == earlierStepX! && marker.startDate > earlierStepDate!) {
+                    earlierStepX = marker.maxX
+                    earlierStepDate = marker.startDate
+                    earlierStepNodeID = marker.nodeID
+                }
             } else if marker.minX > visibleMaxX - tolerance {
                 laterCount += 1
                 if laterDate == nil || marker.endDate > laterDate! {
                     laterDate = marker.endDate
                     laterNodeID = marker.nodeID
+                }
+                if laterStepX == nil
+                    || marker.minX < laterStepX!
+                    || (marker.minX == laterStepX! && marker.startDate < laterStepDate!) {
+                    laterStepX = marker.minX
+                    laterStepDate = marker.startDate
+                    laterStepNodeID = marker.nodeID
                 }
             }
         }
@@ -143,9 +198,15 @@ enum TimelineViewportMath {
             earlierCount: earlierCount,
             earlierDate: earlierDate,
             earlierNodeID: earlierNodeID,
+            earlierStepDate: earlierStepDate,
+            earlierStepNodeID: earlierStepNodeID,
+            earlierStepX: earlierStepX,
             laterCount: laterCount,
             laterDate: laterDate,
-            laterNodeID: laterNodeID
+            laterNodeID: laterNodeID,
+            laterStepDate: laterStepDate,
+            laterStepNodeID: laterStepNodeID,
+            laterStepX: laterStepX
         )
     }
 

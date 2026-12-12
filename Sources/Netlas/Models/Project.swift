@@ -409,7 +409,66 @@ extension Project {
     }
 }
 
-/// 侧栏统一案件筛选：关键词、登记单位、案件阶段、业务项目与“仅待办”条件。
+/// 时间范围筛选预设（全局生效：案件侧栏、时间轴、网络图、列表与提醒总览共用）。
+enum CaseTimeFilterPreset: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case all
+    case overdue
+    case next7Days
+    case thisMonth
+    case thisQuarter
+    case thisYear
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "全部时间"
+        case .overdue: return "已逾期"
+        case .next7Days: return "未来 7 天"
+        case .thisMonth: return "本月"
+        case .thisQuarter: return "本季度"
+        case .thisYear: return "今年"
+        case .custom: return "自定义"
+        }
+    }
+}
+
+/// 时间筛选基准：按案件内节点期限，或按案件登记日期。
+enum CaseTimeFilterBasis: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case nodeDeadline
+    case registrationDate
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .nodeDeadline: return "按节点期限"
+        case .registrationDate: return "按登记日期"
+        }
+    }
+}
+
+/// 案件生命周期三态筛选（全部在办 / 仅在办 / 仅履行监控 / 含已结归档）。
+enum CaseStatusFilter: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case allActive
+    case activeOnly
+    case monitoringOnly
+    case includingArchived
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .allActive: return "全部在办"
+        case .activeOnly: return "仅在办"
+        case .monitoringOnly: return "仅履行监控"
+        case .includingArchived: return "含已结归档"
+        }
+    }
+}
+
+/// 侧栏统一案件筛选：关键词、登记单位、案件阶段、业务项目、时间范围、人员、案件状态与“仅待办”条件。
 /// 右栏所有视图共享同一实例，确保左侧行集与右侧数据范围完全一致。
 struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     static let unassignedUnitKey = "__UNASSIGNED_UNIT__"
@@ -425,6 +484,18 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     var onlyWithActionableNodes: Bool = false
     /// 显式勾选的案件。空集合表示不额外收窄；非空时与其余筛选条件取交集。
     var selectedProjectIDs: Set<UUID> = []
+    /// 时间范围预设（`.all` 表示不限时间）。
+    var timePreset: CaseTimeFilterPreset = .all
+    /// 时间筛选基准（按节点期限 / 按登记日期）。
+    var timeBasis: CaseTimeFilterBasis = .nodeDeadline
+    /// 自定义时间范围起点（仅 `timePreset == .custom` 时生效）。
+    var customStartDate: Date? = nil
+    /// 自定义时间范围终点（仅 `timePreset == .custom` 时生效）。
+    var customEndDate: Date? = nil
+    /// 人员筛选集合（空表示不限；非空时命中当事人或经办人员任一即可）。
+    var personIDs: Set<UUID> = []
+    /// 案件状态筛选（默认全部在办，即在办 + 履行监控中，不含已结归档）。
+    var statusFilter: CaseStatusFilter = .allActive
 
     var trimmedSearch: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -434,15 +505,150 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         hasFilterCriteria || !selectedProjectIDs.isEmpty
     }
 
-    /// 关键词、单位、阶段、业务项目与仅待办是否至少有一项启用。多选集合不算筛选条件。
-    var hasFilterCriteria: Bool {
-        !trimmedSearch.isEmpty || unit != nil || stage != nil || businessProject != nil || onlyWithActionableNodes
+    /// 统一筛选弹窗内启用的非默认维度数（时间、人员、状态、单位、项目、阶段各计 1 维）。
+    var activePopoverCriteriaCount: Int {
+        var count = 0
+        if timePreset != .all { count += 1 }
+        if !personIDs.isEmpty { count += 1 }
+        if statusFilter != .allActive { count += 1 }
+        if unit != nil { count += 1 }
+        if businessProject != nil { count += 1 }
+        if stage != nil { count += 1 }
+        return count
     }
 
-    var summaryParts: [String] {
+    /// 关键词、单位、阶段、业务项目、仅待办、时间、人员与状态是否至少有一项启用。多选集合不算筛选条件。
+    var hasFilterCriteria: Bool {
+        !trimmedSearch.isEmpty
+            || unit != nil
+            || stage != nil
+            || businessProject != nil
+            || onlyWithActionableNodes
+            || timePreset != .all
+            || !personIDs.isEmpty
+            || statusFilter != .allActive
+    }
+
+    private static func endOfDay(for date: Date, calendar: Calendar) -> Date {
+        let start = calendar.startOfDay(for: date)
+        if let nextDay = calendar.date(byAdding: .day, value: 1, to: start) {
+            return nextDay.addingTimeInterval(-0.001)
+        }
+        return start.addingTimeInterval(86_399.999)
+    }
+
+    private static func formatSlashDate(_ date: Date, calendar: Calendar) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return "\(comps.year ?? 0)/\(comps.month ?? 1)/\(comps.day ?? 1)"
+    }
+
+    /// 计算当前时间筛选对应的闭区间 `[start, end]`（开端为 `nil` 表示该侧无界）。
+    func dateRange(now: Date = Date(), calendar: Calendar = .current) -> (start: Date?, end: Date?) {
+        switch timePreset {
+        case .all:
+            return (nil, nil)
+        case .overdue:
+            if timeBasis == .registrationDate {
+                return (nil, calendar.startOfDay(for: now))
+            }
+            return (nil, now)
+        case .next7Days:
+            let startOfToday = calendar.startOfDay(for: now)
+            let plus7 = calendar.date(byAdding: .day, value: 7, to: startOfToday) ?? startOfToday
+            return (startOfToday, Self.endOfDay(for: plus7, calendar: calendar))
+        case .thisMonth:
+            let comps = calendar.dateComponents([.year, .month], from: now)
+            let startOfMonth = calendar.date(from: comps) ?? calendar.startOfDay(for: now)
+            let endOfMonth = calendar.date(byAdding: .month, value: 1, to: startOfMonth)
+                .map { $0.addingTimeInterval(-0.001) }
+                ?? Self.endOfDay(for: now, calendar: calendar)
+            return (startOfMonth, endOfMonth)
+        case .thisQuarter:
+            let comps = calendar.dateComponents([.year, .month], from: now)
+            let month = comps.month ?? 1
+            let quarterStartMonth = ((month - 1) / 3) * 3 + 1
+            let startOfQuarter = calendar.date(
+                from: DateComponents(year: comps.year, month: quarterStartMonth, day: 1)
+            ) ?? calendar.startOfDay(for: now)
+            let endOfQuarter = calendar.date(byAdding: .month, value: 3, to: startOfQuarter)
+                .map { $0.addingTimeInterval(-0.001) }
+                ?? Self.endOfDay(for: now, calendar: calendar)
+            return (startOfQuarter, endOfQuarter)
+        case .thisYear:
+            let year = calendar.component(.year, from: now)
+            let startOfYear = calendar.date(
+                from: DateComponents(year: year, month: 1, day: 1)
+            ) ?? calendar.startOfDay(for: now)
+            let endOfYear = calendar.date(byAdding: .year, value: 1, to: startOfYear)
+                .map { $0.addingTimeInterval(-0.001) }
+                ?? Self.endOfDay(for: now, calendar: calendar)
+            return (startOfYear, endOfYear)
+        case .custom:
+            if let rawStart = customStartDate, let rawEnd = customEndDate {
+                if calendar.startOfDay(for: rawStart) > calendar.startOfDay(for: rawEnd) {
+                    return (
+                        calendar.startOfDay(for: rawEnd),
+                        Self.endOfDay(for: rawStart, calendar: calendar)
+                    )
+                }
+                return (
+                    calendar.startOfDay(for: rawStart),
+                    Self.endOfDay(for: rawEnd, calendar: calendar)
+                )
+            }
+            return (
+                customStartDate.map { calendar.startOfDay(for: $0) },
+                customEndDate.map { Self.endOfDay(for: $0, calendar: calendar) }
+            )
+        }
+    }
+
+    /// 时间筛选摘要文案（`.all` 返回 `nil`；标准预设返回中文标签；`.custom` 返回 `yyyy/M/d–yyyy/M/d`）。
+    func timeFilterSummary(calendar: Calendar = .current) -> String? {
+        switch timePreset {
+        case .all:
+            return nil
+        case .overdue, .next7Days, .thisMonth, .thisQuarter, .thisYear:
+            return timePreset.label
+        case .custom:
+            if let rawStart = customStartDate, let rawEnd = customEndDate {
+                let swapped = calendar.startOfDay(for: rawStart) > calendar.startOfDay(for: rawEnd)
+                let lo = swapped ? rawEnd : rawStart
+                let hi = swapped ? rawStart : rawEnd
+                return "\(Self.formatSlashDate(lo, calendar: calendar))–\(Self.formatSlashDate(hi, calendar: calendar))"
+            }
+            if let rawStart = customStartDate {
+                return "\(Self.formatSlashDate(rawStart, calendar: calendar)) 起"
+            }
+            if let rawEnd = customEndDate {
+                return "至 \(Self.formatSlashDate(rawEnd, calendar: calendar))"
+            }
+            return timePreset.label
+        }
+    }
+
+    func summaryParts(personNames: [UUID: String], calendar: Calendar = .current) -> [String] {
         var parts: [String] = []
         if !selectedProjectIDs.isEmpty {
             parts.append("已选 \(selectedProjectIDs.count) 案")
+        }
+        if statusFilter != .allActive {
+            parts.append(statusFilter.label)
+        }
+        if let timeText = timeFilterSummary(calendar: calendar) {
+            parts.append(timeBasis == .registrationDate ? "登记·\(timeText)" : timeText)
+        }
+        if !personIDs.isEmpty {
+            let resolvedNames = personIDs
+                .compactMap { personNames[$0]?.trimmedNonEmpty }
+                .sorted()
+            if resolvedNames.count == 1, personIDs.count == 1 {
+                parts.append(resolvedNames[0])
+            } else if let first = resolvedNames.first {
+                parts.append("\(first) 等 \(personIDs.count) 人")
+            } else {
+                parts.append("\(personIDs.count) 位人员")
+            }
         }
         if let unit {
             parts.append(unit == Self.unassignedUnitKey ? "未填单位" : unit)
@@ -460,6 +666,10 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
             parts.append("「\(trimmedSearch)」")
         }
         return parts
+    }
+
+    var summaryParts: [String] {
+        summaryParts(personNames: [:])
     }
 
     var summaryText: String {

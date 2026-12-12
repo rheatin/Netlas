@@ -112,6 +112,8 @@ final class AppStore {
     var pendingClearWorkspace: Bool = false
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     var requestedView: AppView?
+    /// 请求切回用户上次使用的工作台视图（如从人员库「筛选此人案件」返回时保留上次甘特/网络图/列表）。
+    var requestReturnToWorkspace: Bool = false
     /// 撤销 / 重做快照（AppData 为纯值类型，最多保留 40 步）。
     private(set) var undoStack: [AppData] = []
     private(set) var redoStack: [AppData] = []
@@ -380,6 +382,9 @@ final class AppStore {
                 return !project.isArchived
             }
         }
+        if !caseFilter.personIDs.isEmpty {
+            caseFilter.personIDs = caseFilter.personIDs.filter { person(id: $0) != nil }
+        }
         if !activeAlarms.isEmpty {
             activeAlarms.removeAll { alarm in
                 guard let node = node(with: alarm.nodeID),
@@ -414,43 +419,73 @@ final class AppStore {
         return data.nodes.filter { visibleProjectIDs.contains($0.projectID) }
     }
 
-    /// 侧栏聚焦筛选后的案件列表（未聚焦时为全部在办案件）。
+    /// 侧栏聚焦筛选后的案件列表（未聚焦时为全部在办案件；开启显示归档或筛选「含已结归档」时包含已归档案件）。
     var scopedProjects: [Project] {
         if let fid = focusedProjectID, let focused = project(with: fid) {
             return [focused]
         }
+        let now = Date()
+        let calendar = Calendar.current
         if let group = activeCaseGroup {
-            // 案件集只收在办案件：即使开启「显示归档」，组内已归档成员也不进入右侧作用域，
-            // 与侧栏案件集行与计数保持一致。
-            let activeByID = Dictionary(
-                data.projects.filter { !$0.isArchived }.map { ($0.id, $0) },
+            // 案件集默认收在办案件；显式选择「含已结归档」时允许组内归档成员进入作用域。
+            let groupPool = caseFilter.statusFilter == .includingArchived
+                ? data.projects
+                : data.projects.filter { !$0.isArchived }
+            let poolByID = Dictionary(
+                groupPool.map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
-            let groupProjects = group.projectIDs.compactMap { activeByID[$0] }
+            let groupProjects = group.projectIDs.compactMap { poolByID[$0] }
             guard caseFilter.isActive else { return groupProjects }
-            return groupProjects.filter { projectMatchesCaseFilter($0) }
+            return groupProjects.filter {
+                projectMatchesCaseFilter($0, now: now, calendar: calendar)
+            }
         }
-        guard caseFilter.isActive else { return activeProjects }
-        return activeProjects.filter { projectMatchesCaseFilter($0) }
+        let baseProjects: [Project] = (showArchivedProjects || caseFilter.statusFilter == .includingArchived)
+            ? data.projects
+            : data.projects.filter { !$0.isArchived }
+        guard caseFilter.isActive else { return baseProjects }
+        return baseProjects.filter {
+            projectMatchesCaseFilter($0, now: now, calendar: calendar)
+        }
     }
 
     /// 侧栏聚焦筛选后的节点列表（供时间轴、列表与聚焦态提醒总览使用）。
+    /// 当时间筛选启用且基准为「按节点期限」时，只返回命中该时间范围的节点。
     var scopedNodes: [Node] {
+        let baseNodes: [Node]
         if let fid = focusedProjectID, project(with: fid) != nil {
             ensureIndexCache()
-            return nodesByProjectIDCache[fid] ?? []
+            baseNodes = nodesByProjectIDCache[fid] ?? []
+        } else {
+            let ids = Set(scopedProjects.map(\.id))
+            baseNodes = data.nodes.filter { ids.contains($0.projectID) }
         }
-        let ids = Set(scopedProjects.map(\.id))
-        return data.nodes.filter { ids.contains($0.projectID) }
+        guard caseFilter.timePreset != .all,
+              caseFilter.timeBasis == .nodeDeadline else {
+            return baseNodes
+        }
+        let now = Date()
+        let calendar = Calendar.current
+        return baseNodes.filter {
+            nodeMatchesTimeFilter($0, now: now, calendar: calendar)
+        }
     }
 
     /// O(1) 视图作用域哈希（供甘特图 / 网络图 LayoutMemo 按 revision 键缓存）。
+    /// `caseFilter` 已囊括时间预设/基准/起止日、人员集合与案件状态，任一维度变更即刻失效缓存。
     var layoutScopeHash: Int {
         var hasher = Hasher()
         hasher.combine(focusedProjectID)
         hasher.combine(focusedCaseGroupID)
         hasher.combine(showArchivedProjects)
         hasher.combine(caseFilter)
+        hasher.combine(caseFilter.timePreset)
+        hasher.combine(caseFilter.timeBasis)
+        hasher.combine(caseFilter.customStartDate)
+        hasher.combine(caseFilter.customEndDate)
+        hasher.combine(caseFilter.personIDs)
+        hasher.combine(caseFilter.statusFilter)
         return hasher.finalize()
     }
 
@@ -683,16 +718,84 @@ final class AppStore {
         }
     }
 
+    /// 判断单个节点是否命中当前时间筛选条件。
+    func nodeMatchesTimeFilter(
+        _ node: Node,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Bool {
+        switch caseFilter.timePreset {
+        case .all:
+            return true
+        case .overdue:
+            return node.isOverdue(relativeTo: now, calendar: calendar)
+        case .next7Days, .thisMonth, .thisQuarter, .thisYear, .custom:
+            if caseFilter.timePreset == .custom,
+               caseFilter.customStartDate == nil,
+               caseFilter.customEndDate == nil {
+                return true
+            }
+            let range = caseFilter.dateRange(now: now, calendar: calendar)
+            let rangeStart = range.start ?? .distantPast
+            let rangeEnd = range.end ?? .distantFuture
+            let rawEnd = max(node.start, node.end)
+            let nodeStart = node.includesTime ? node.start : calendar.startOfDay(for: node.start)
+            let nodeEnd = node.includesTime ? rawEnd : calendar.startOfDay(for: rawEnd)
+            return nodeStart <= rangeEnd && nodeEnd >= rangeStart
+        }
+    }
+
     /// 侧栏与右侧视图共用的唯一案件匹配实现。
     func projectMatchesCaseFilter(
         _ project: Project,
-        applyingSelection: Bool = true
+        applyingSelection: Bool = true,
+        applyingStatus: Bool = true,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) -> Bool {
+        if applyingStatus {
+            switch caseFilter.statusFilter {
+            case .allActive:
+                guard !project.isArchived else { return false }
+            case .activeOnly:
+                guard project.caseStatus == .active else { return false }
+            case .monitoringOnly:
+                guard project.caseStatus == .monitoring else { return false }
+            case .includingArchived:
+                break
+            }
+        }
+
         guard caseFilter.isActive else { return true }
         ensureIndexCache()
 
         if applyingSelection, !caseFilter.selectedProjectIDs.isEmpty {
             guard caseFilter.selectedProjectIDs.contains(project.id) else { return false }
+        }
+
+        if !caseFilter.personIDs.isEmpty {
+            let matchesParty = project.parties.contains { caseFilter.personIDs.contains($0.personId) }
+            let matchesHandler = project.handlers.contains { caseFilter.personIDs.contains($0.personId) }
+            guard matchesParty || matchesHandler else { return false }
+        }
+
+        if caseFilter.timePreset != .all {
+            switch caseFilter.timeBasis {
+            case .nodeDeadline:
+                let projectNodes = nodesByProjectIDCache[project.id] ?? []
+                guard projectNodes.contains(where: {
+                    nodeMatchesTimeFilter($0, now: now, calendar: calendar)
+                }) else { return false }
+            case .registrationDate:
+                guard let regDate = project.registrationDate else { return false }
+                if caseFilter.timePreset != .custom
+                    || caseFilter.customStartDate != nil
+                    || caseFilter.customEndDate != nil {
+                    let range = caseFilter.dateRange(now: now, calendar: calendar)
+                    if let start = range.start, regDate < start { return false }
+                    if let end = range.end, regDate > end { return false }
+                }
+            }
         }
 
         if let unit = caseFilter.unit {
@@ -768,6 +871,7 @@ final class AppStore {
         if case .node(let id) = focus {
             selectedNodeID = id
         }
+        requestReturnToWorkspace = false
         requestedView = .relation
     }
 
@@ -775,6 +879,7 @@ final class AppStore {
     func focusPersonInRelationGraph(_ personID: UUID) {
         guard person(id: personID) != nil else { return }
         relationFocus = .person(personID)
+        requestReturnToWorkspace = false
         requestedView = .relation
     }
 
@@ -782,7 +887,38 @@ final class AppStore {
     func openPerson(_ personID: UUID) {
         guard person(id: personID) != nil else { return }
         selectedPersonID = personID
+        requestReturnToWorkspace = false
         requestedView = .persons
+    }
+
+    /// 按指定人员全局筛选全部案件（清空单案/案件集/多选聚焦与旧筛选条件；若仅关联归档案件则自动包含已归档）。
+    func filterByPerson(_ personID: UUID, switchToWorkspace: Bool = true) {
+        guard person(id: personID) != nil else { return }
+        focusedProjectID = nil
+        focusedCaseGroupID = nil
+        var next = SidebarCaseFilter()
+        next.personIDs = [personID]
+        var hasActiveMatch = false
+        var hasArchivedMatch = false
+        for project in data.projects {
+            let matches = project.parties.contains { $0.personId == personID }
+                || project.handlers.contains { $0.personId == personID }
+            guard matches else { continue }
+            if project.isArchived {
+                hasArchivedMatch = true
+            } else {
+                hasActiveMatch = true
+                break
+            }
+        }
+        if !hasActiveMatch && hasArchivedMatch {
+            next.statusFilter = .includingArchived
+        }
+        caseFilter = next
+        if switchToWorkspace {
+            requestReturnToWorkspace = true
+            requestedView = .network
+        }
     }
 
     /// 菜单 ⌘⌥I：请求切换节点详情（Inspector）显隐。
@@ -3122,6 +3258,66 @@ final class AppStore {
         return referenceCountByPersonIDCache[id] ?? 0
     }
 
+    /// 某人参与的不重复案件总数（合并诉讼当事人与经办人员角色）。
+    func caseCount(forPerson id: UUID) -> Int {
+        ensureIndexCache()
+        let partyIDs = (participationsByPersonIDCache[id] ?? []).map(\.project.id)
+        let handlerIDs = (handlerParticipationsByPersonIDCache[id] ?? []).map(\.project.id)
+        if handlerIDs.isEmpty { return partyIDs.count }
+        if partyIDs.isEmpty { return handlerIDs.count }
+        var seen = Set(partyIDs)
+        for pid in handlerIDs { seen.insert(pid) }
+        return seen.count
+    }
+
+    /// 统一筛选弹窗用的人员分组列表：仅包含至少关联 1 个案件的人员，
+    /// 分为「诉讼当事人 / 代理律师 / 内部联系人」，组内按涉案数降序、姓名升序排列。
+    var filterablePersonsGrouped: [(title: String, persons: [Person])] {
+        ensureIndexCache()
+        var partiesBucket: [(person: Person, count: Int)] = []
+        var lawyersBucket: [(person: Person, count: Int)] = []
+        var internalsBucket: [(person: Person, count: Int)] = []
+
+        for person in data.persons {
+            let partyEntries = participationsByPersonIDCache[person.id] ?? []
+            let handlerEntries = handlerParticipationsByPersonIDCache[person.id] ?? []
+            guard !partyEntries.isEmpty || !handlerEntries.isEmpty else { continue }
+
+            let count = caseCount(forPerson: person.id)
+            let hasLawyerHandler = handlerEntries.contains {
+                $0.handler.role == .ourLawyer || $0.handler.role == .opposingLawyer
+            }
+            let hasInternalHandler = handlerEntries.contains {
+                $0.handler.role == .internalContact
+            }
+
+            if person.kind == .lawyer || (partyEntries.isEmpty && hasLawyerHandler) {
+                lawyersBucket.append((person, count))
+            } else if person.kind == .internalContact || (partyEntries.isEmpty && hasInternalHandler) {
+                internalsBucket.append((person, count))
+            } else {
+                partiesBucket.append((person, count))
+            }
+        }
+
+        func sortedPersons(_ items: [(person: Person, count: Int)]) -> [Person] {
+            items.sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                if lhs.person.name != rhs.person.name { return lhs.person.name < rhs.person.name }
+                return uuidLessThan(lhs.person.id, rhs.person.id)
+            }.map(\.person)
+        }
+
+        var result: [(title: String, persons: [Person])] = []
+        let parties = sortedPersons(partiesBucket)
+        if !parties.isEmpty { result.append((title: "诉讼当事人", persons: parties)) }
+        let lawyers = sortedPersons(lawyersBucket)
+        if !lawyers.isEmpty { result.append((title: "代理律师", persons: lawyers)) }
+        let internals = sortedPersons(internalsBucket)
+        if !internals.isEmpty { result.append((title: "内部联系人", persons: internals)) }
+        return result
+    }
+
     // MARK: - 利害冲突（纯派生 + O(1) 缓存读取）
 
     /// 全部利害冲突（默认纳入历史归档案；缓存按 dataRevision + includeArchived 失效）。
@@ -3269,6 +3465,7 @@ final class AppStore {
         }
         data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
         if selectedPersonID == id { selectedPersonID = nil }
+        caseFilter.personIDs.remove(id)
         if case .some(.person(let focusedID)) = relationFocus, focusedID == id {
             relationFocus = nil
         }

@@ -61,6 +61,34 @@ struct LinkEditorSheet: View {
         Self.sortedCandidateNodes(in: store, excluding: currentNode.id)
     }
 
+    private struct CandidateGroup: Identifiable {
+        let id: UUID
+        let projectName: String
+        let isArchived: Bool
+        let nodes: [Node]
+    }
+
+    private var candidateGroups: [CandidateGroup] {
+        var groupsByID: [UUID: [Node]] = [:]
+        var orderedProjectIDs: [UUID] = []
+        for node in candidateNodes {
+            if groupsByID[node.projectID] == nil {
+                orderedProjectIDs.append(node.projectID)
+            }
+            groupsByID[node.projectID, default: []].append(node)
+        }
+        return orderedProjectIDs.compactMap { projectID in
+            guard let nodes = groupsByID[projectID], !nodes.isEmpty else { return nil }
+            let project = store.project(with: projectID)
+            return CandidateGroup(
+                id: projectID,
+                projectName: project?.name ?? "未分类案件",
+                isArchived: project?.isArchived ?? false,
+                nodes: nodes
+            )
+        }
+    }
+
     private var resolvedEndpoints: (sourceID: UUID, targetID: UUID)? {
         guard let otherID = otherNodeID else { return nil }
         switch direction {
@@ -114,14 +142,18 @@ struct LinkEditorSheet: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
 
-                    if candidateNodes.isEmpty {
+                    if candidateGroups.isEmpty {
                         Text("暂无其他节点可供关联")
                             .foregroundStyle(.secondary)
                     } else {
                         Picker(direction == .incoming ? "上游来源节点" : "下游影响节点", selection: $otherNodeID) {
-                            ForEach(candidateNodes) { candidate in
-                                Text(displayTitle(for: candidate))
-                                    .tag(Optional(candidate.id))
+                            ForEach(candidateGroups) { group in
+                                Section(group.isArchived ? "\(group.projectName)（已归档）" : group.projectName) {
+                                    ForEach(group.nodes) { candidate in
+                                        Text(candidate.title)
+                                            .tag(Optional(candidate.id))
+                                    }
+                                }
                             }
                         }
                     }
@@ -173,12 +205,7 @@ struct LinkEditorSheet: View {
             )
         }
         .frame(width: 460)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func displayTitle(for node: Node) -> String {
-        let projectName = store.project(with: node.projectID)?.name ?? "未分类案件"
-        return "[\(projectName)] \(node.title)"
+        .frame(minHeight: 420, maxHeight: 560)
     }
 
     private func kindDescription(_ kind: LinkKind) -> String {

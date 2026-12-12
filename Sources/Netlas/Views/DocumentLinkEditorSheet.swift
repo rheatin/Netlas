@@ -86,7 +86,7 @@ struct DocumentLinkEditorSheet: View {
             )
         }
         .frame(width: 420)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 280, maxHeight: 420)
     }
 
     private func save() {

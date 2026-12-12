@@ -12,6 +12,7 @@ struct DocumentManagerSheet: View {
     @State private var selectedCategory: DocumentCategory?
     @State private var isDropTargeted = false
     @State private var moveIntoCaseFolder = false
+    @State private var resolvedByID: [UUID: ResolvedDocumentState] = [:]
 
     private var node: Node? {
         store.node(with: nodeID)
@@ -69,6 +70,27 @@ struct DocumentManagerSheet: View {
         }
         .frame(width: 680, height: 520)
         .background(WarmCanvasBackground())
+        .task(id: node?.attachments) {
+            await resolveAllAttachments()
+        }
+    }
+
+    private func resolveAllAttachments() async {
+        let current = attachments
+        guard !current.isEmpty else {
+            resolvedByID = [:]
+            return
+        }
+        let resolutions = await Task.detached(priority: .userInitiated) { () -> [UUID: ResolvedDocumentState] in
+            var map: [UUID: ResolvedDocumentState] = [:]
+            map.reserveCapacity(current.count)
+            for attachment in current {
+                map[attachment.id] = DocumentStoreService.resolve(attachment)
+            }
+            return map
+        }.value
+        guard !Task.isCancelled else { return }
+        resolvedByID = resolutions
     }
 
     // MARK: - Header
@@ -271,138 +293,15 @@ struct DocumentManagerSheet: View {
     }
 
     private func attachmentRow(_ attachment: DocumentAttachment) -> some View {
-        let resolution = DocumentStoreService.resolve(attachment)
-        let resolvedURL: URL? = {
-            switch resolution {
-            case .available(let url), .stale(let url, _): return url
-            case .missing: return nil
-            }
-        }()
-        let isMissing: Bool = {
-            if case .missing = resolution { return true }
-            return false
-        }()
-
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: attachment.isDirectory ? "folder.fill" : attachment.category.systemImage)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(attachment.category.color)
-                .frame(width: 24, height: 24)
-                .background(attachment.category.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) {
-                    TextField("文档名称", text: displayNameBinding(attachment))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-
-                    categoryMenu(attachment)
-
-                    if isMissing {
-                        Text("已失联")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Color.orange.opacity(0.13), in: Capsule())
-
-                        Button("重新定位") {
-                            relocate(attachment)
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.orange)
-                    } else if attachment.isDirectory {
-                        Text("文件夹")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.secondary.opacity(0.10), in: Capsule())
-                    }
-                }
-
-                TextField("添加备注（可选）", text: noteBinding(attachment))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 7) {
-                Button {
-                    if let resolvedURL {
-                        QuickLookCoordinator.shared.preview(urls: [resolvedURL])
-                    }
-                } label: {
-                    Image(systemName: "eye")
-                }
-                .disabled(resolvedURL == nil)
-                .help("Quick Look 预览")
-
-                Button {
-                    if let resolvedURL { DocumentStoreService.open(resolvedURL) }
-                } label: {
-                    Image(systemName: "arrow.up.forward.app")
-                }
-                .disabled(resolvedURL == nil)
-                .help("打开文件")
-
-                Button {
-                    if let resolvedURL { DocumentStoreService.revealInFinder(resolvedURL) }
-                } label: {
-                    Image(systemName: "folder")
-                }
-                .disabled(resolvedURL == nil)
-                .help("在 Finder 中显示")
-
-                Button {
-                    store.deleteAttachment(nodeID: nodeID, attachmentID: attachment.id)
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .help("移除关联（不删除原件）")
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            if let resolvedURL { DocumentStoreService.open(resolvedURL) }
-        }
-    }
-
-    private func categoryMenu(_ attachment: DocumentAttachment) -> some View {
-        Menu {
-            ForEach(DocumentCategory.allCases) { category in
-                Button {
-                    var updated = attachment
-                    updated.category = category
-                    store.updateAttachment(nodeID: nodeID, attachment: updated)
-                } label: {
-                    Label(store.vocabulary.documentLabel(for: category), systemImage: category.systemImage)
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: attachment.category.systemImage)
-                    .font(.system(size: 8.5))
-                Text(store.vocabulary.documentLabel(for: attachment.category))
-                    .font(.system(size: 9.5, weight: .medium))
-            }
-            .foregroundStyle(attachment.category.color)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(attachment.category.color.opacity(0.10), in: Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        DocumentManagerRow(
+            store: store,
+            nodeID: nodeID,
+            attachment: attachment,
+            resolution: resolvedByID[attachment.id],
+            displayName: displayNameBinding(attachment),
+            note: noteBinding(attachment),
+            onRelocate: { relocate(attachment) }
+        )
     }
 
     // MARK: - Actions
@@ -460,5 +359,215 @@ struct DocumentManagerSheet: View {
                 store.updateAttachment(nodeID: nodeID, attachment: updated)
             }
         )
+    }
+}
+
+private struct DocumentManagerRow: View {
+    let store: AppStore
+    let nodeID: UUID
+    let attachment: DocumentAttachment
+    let resolution: ResolvedDocumentState?
+    @Binding var displayName: String
+    @Binding var note: String
+    let onRelocate: () -> Void
+
+    private enum InlineField: Hashable {
+        case name
+        case note
+    }
+
+    @FocusState private var focusedField: InlineField?
+    @State private var hoveredField: InlineField?
+
+    private var resolvedURL: URL? {
+        if let resolution {
+            switch resolution {
+            case .available(let url), .stale(let url, _): return url
+            case .missing: return nil
+            }
+        }
+        return attachment.lastKnownPath.isEmpty ? nil : URL(fileURLWithPath: attachment.lastKnownPath)
+    }
+
+    private var isMissing: Bool {
+        if case .missing = resolution { return true }
+        return false
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: attachment.isDirectory ? "folder.fill" : attachment.category.systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(attachment.category.color)
+                .frame(width: 24, height: 24)
+                .background(attachment.category.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    TextField("文档名称", text: $displayName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            inlineFieldBackground(for: .name),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(inlineFieldBorder(for: .name), lineWidth: 1)
+                        }
+                        .focused($focusedField, equals: .name)
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredField = .name
+                            } else if hoveredField == .name {
+                                hoveredField = nil
+                            }
+                        }
+
+                    categoryMenu
+
+                    if isMissing {
+                        Text("已失联")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.13), in: Capsule())
+
+                        Button("重新定位", action: onRelocate)
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(.orange)
+                    } else if attachment.isDirectory {
+                        Text("文件夹")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.secondary.opacity(0.10), in: Capsule())
+                    }
+                }
+
+                TextField("添加备注（可选）", text: $note)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        inlineFieldBackground(for: .note),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(inlineFieldBorder(for: .note), lineWidth: 1)
+                    }
+                    .focused($focusedField, equals: .note)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredField = .note
+                        } else if hoveredField == .note {
+                            hoveredField = nil
+                        }
+                    }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 7) {
+                Button {
+                    if let resolvedURL {
+                        QuickLookCoordinator.shared.preview(urls: [resolvedURL])
+                    }
+                } label: {
+                    Image(systemName: "eye")
+                }
+                .disabled(resolvedURL == nil)
+                .help("Quick Look 预览")
+
+                Button {
+                    if let resolvedURL { DocumentStoreService.open(resolvedURL) }
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .disabled(resolvedURL == nil)
+                .help("打开文件")
+
+                Button {
+                    if let resolvedURL { DocumentStoreService.revealInFinder(resolvedURL) }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .disabled(resolvedURL == nil)
+                .help("在 Finder 中显示")
+
+                Button {
+                    store.deleteAttachment(nodeID: nodeID, attachmentID: attachment.id)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .help("移除关联（不删除原件）")
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 12.5))
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if let resolvedURL { DocumentStoreService.open(resolvedURL) }
+        }
+    }
+
+    private var categoryMenu: some View {
+        CapsuleMenuButton(
+            title: store.vocabulary.documentLabel(for: attachment.category),
+            leadingSystemImage: attachment.category.systemImage,
+            isActive: true,
+            accentColor: attachment.category.color,
+            popoverMinWidth: 168
+        ) { close in
+            ForEach(DocumentCategory.allCases) { category in
+                CapsuleMenuOptionRow(
+                    title: store.vocabulary.documentLabel(for: category),
+                    systemImage: category.systemImage,
+                    iconColor: category.color,
+                    isSelected: attachment.category == category
+                ) {
+                    var updated = attachment
+                    updated.category = category
+                    store.updateAttachment(nodeID: nodeID, attachment: updated)
+                    close()
+                }
+            }
+        }
+    }
+
+    private func inlineFieldBackground(for field: InlineField) -> Color {
+        if focusedField == field {
+            return Color(nsColor: .textBackgroundColor).opacity(0.85)
+        }
+        if hoveredField == field {
+            return Color.primary.opacity(0.045)
+        }
+        return Color.clear
+    }
+
+    private func inlineFieldBorder(for field: InlineField) -> Color {
+        if focusedField == field {
+            return Color.accentColor.opacity(0.50)
+        }
+        if hoveredField == field {
+            return Color.secondary.opacity(0.22)
+        }
+        return Color.clear
     }
 }

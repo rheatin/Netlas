@@ -8,6 +8,7 @@ struct QuickJumpOverlay: View {
     @State private var query = ""
     @State private var includeArchived = true
     @State private var selectedIndex = 0
+    @State private var keyboardScrollToken = 0
     @State private var rowsMemo = LayoutMemo<[JumpRow]>()
     @FocusState private var isSearchFocused: Bool
 
@@ -199,19 +200,39 @@ struct QuickJumpOverlay: View {
             .padding(.top, 9)
             .padding(.bottom, 5)
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if rows.isEmpty {
-                        emptyResults
-                    } else {
-                        ForEach(rows.indices, id: \.self) { index in
-                            resultRow(rows[index], index: index)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if rows.isEmpty {
+                            emptyResults
+                        } else {
+                            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                                resultRow(row, index: index)
+                                    .id(row.id)
+                            }
                         }
                     }
+                    .padding(.bottom, 8)
                 }
-                .padding(.bottom, 8)
+                .frame(maxHeight: 300)
+                .onChange(of: keyboardScrollToken) { _, _ in
+                    let latest = currentRows()
+                    guard latest.indices.contains(selectedIndex) else { return }
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo(latest[selectedIndex].id)
+                    }
+                }
+                .onChange(of: query) { _, _ in
+                    if let first = currentRows().first {
+                        proxy.scrollTo(first.id, anchor: .top)
+                    }
+                }
+                .onChange(of: includeArchived) { _, _ in
+                    if let first = currentRows().first {
+                        proxy.scrollTo(first.id, anchor: .top)
+                    }
+                }
             }
-            .frame(maxHeight: 300)
         }
     }
 
@@ -322,9 +343,7 @@ struct QuickJumpOverlay: View {
         case .node(let nodeID):
             return store.node(with: nodeID)?.kind.systemImage ?? "circle.fill"
         case .person(let personID):
-            return store.person(id: personID)?.kind == .natural
-                ? "person.fill"
-                : "building.2.fill"
+            return store.person(id: personID)?.kind.systemImage ?? "person.fill"
         }
     }
 
@@ -354,7 +373,7 @@ struct QuickJumpOverlay: View {
             isArchived: false,
             yearLabel: "",
             score: match.score,
-            iconName: match.kind == .natural ? "person.fill" : "building.2.fill"
+            iconName: match.kind.systemImage
         )
     }
 
@@ -464,6 +483,7 @@ struct QuickJumpOverlay: View {
     private func moveSelection(by delta: Int, rows: [JumpRow]) {
         guard !rows.isEmpty else { return }
         selectedIndex = min(max(0, selectedIndex + delta), rows.count - 1)
+        keyboardScrollToken &+= 1
     }
 
     private func activateSelection(rows: [JumpRow]) {

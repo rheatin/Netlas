@@ -51,30 +51,32 @@ struct EmptyWorkspaceWelcomeView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                store.showNewProjectSheet = true
-            } label: {
-                Label("新建首个\(store.vocabulary.projectNoun)", systemImage: "plus")
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    store.showNewProjectSheet = true
+                } label: {
+                    Label("新建首个\(store.vocabulary.projectNoun)", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    store.beginLedgerImportFromPanel()
+                } label: {
+                    Label("从旧版手工台账迁移导入 (.xlsx)…", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
 
             Button {
                 store.loadDemoDataForCurrentTemplate()
             } label: {
-                Label("载入「\(store.data.workspaceTemplate.title)」示范案例", systemImage: "sparkles")
+                Label("载入「\(store.data.workspaceTemplate.title)」示范案例体验", systemImage: "sparkles")
             }
             .buttonStyle(.bordered)
-            .controlSize(.large)
-
-            Button {
-                store.beginLedgerImportFromPanel()
-            } label: {
-                Label("从旧版手工台账迁移导入 (.xlsx)…", systemImage: "square.and.arrow.down")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .controlSize(.regular)
         }
         .padding(.top, 4)
     }

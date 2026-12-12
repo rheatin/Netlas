@@ -18,6 +18,7 @@ struct CaseLedgerImportSheet: View {
     @State private var skipHiddenRows = false
     @State private var replaceDemoData = false
     @State private var onlyShowAnomalyRows = false
+    @State private var selectedAnomalyKind: LedgerImportAnomaly.Kind?
     @State private var plan: CaseLedgerImportPlan?
     @State private var previewReferenceDate = Date()
     @State private var didInitialize = false
@@ -33,7 +34,7 @@ struct CaseLedgerImportSheet: View {
                 errorState(parseError)
             } else if let plan {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         kpiStrip(plan)
                         optionsBar(plan)
                         if !plan.anomalies.isEmpty {
@@ -94,7 +95,7 @@ struct CaseLedgerImportSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("迁移导入历史案件台账 (.xlsx)")
                     .font(.headline)
-                Text("一次性结构化清洗迁入 Netlas v4：自动拆分审级历程、归并主体简称、提取代理律师/标的财务/红字风险并输出异常审查清单。")
+                Text("一次性结构化清洗迁入 Netlas：自动拆分审级历程、归并主体简称、提取代理律师/标的财务/红字风险并输出异常审查清单。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +153,8 @@ struct CaseLedgerImportSheet: View {
             HStack(spacing: 8) {
                 Text("我方主体")
                     .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 96, alignment: .leading)
+                    .lineLimit(1)
+                    .frame(width: 78, alignment: .leading)
                 TextField(
                     "我方主体",
                     text: $ourEntityKeyword,
@@ -164,7 +166,8 @@ struct CaseLedgerImportSheet: View {
             HStack(spacing: 8) {
                 Text("我方简称/别名")
                     .font(.system(size: 11.5, weight: .medium))
-                    .frame(width: 96, alignment: .leading)
+                    .lineLimit(1)
+                    .frame(width: 78, alignment: .leading)
                 TextField(
                     "我方简称 / 别名归并",
                     text: $ourEntityAliasesText,
@@ -173,24 +176,32 @@ struct CaseLedgerImportSheet: View {
                 .textFieldStyle(.roundedBorder)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 8) {
+                Text("导入方式")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .frame(width: 78, alignment: .leading)
+
                 Picker("导入方式", selection: $importMode) {
                     ForEach(CaseLedgerImportMode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
+                .labelsHidden()
                 .pickerStyle(.menu)
                 .fixedSize()
 
                 Spacer(minLength: 8)
 
-                Toggle("提取律师与项目联系人", isOn: $importHandlers)
-                    .toggleStyle(.checkbox)
+                HStack(spacing: 14) {
+                    Toggle("提取律师与项目联系人", isOn: $importHandlers)
+                        .toggleStyle(.checkbox)
 
-                Toggle("无节点时补初始节点", isOn: $createInitialNodeWhenEmpty)
-                    .toggleStyle(.checkbox)
+                    Toggle("无节点时补初始节点", isOn: $createInitialNodeWhenEmpty)
+                        .toggleStyle(.checkbox)
+                }
+                .font(.system(size: 11))
             }
-            .font(.system(size: 11))
 
             if plan.totalClosedRowsInWorkbook > 0
                 || plan.totalHiddenRowsInWorkbook > 0
@@ -248,9 +259,18 @@ struct CaseLedgerImportSheet: View {
 
                 Spacer()
 
-                Text("已自动清洗，建议迁入后抽检红色/橙色标记行")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                if selectedAnomalyKind != nil {
+                    Button("清除分类筛选") {
+                        selectedAnomalyKind = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                } else {
+                    Text("点击下方分类可筛选对应异常行")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             LazyVGrid(
@@ -259,29 +279,42 @@ struct CaseLedgerImportSheet: View {
                 spacing: 6
             ) {
                 ForEach(counts, id: \.kind) { entry in
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(anomalyTint(entry.kind))
-                            .frame(width: 6, height: 6)
-                        Text(anomalyShortLabel(entry.kind))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Text("\(entry.count)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(anomalyTint(entry.kind))
+                    let isSelected = selectedAnomalyKind == entry.kind
+                    let tint = anomalyTint(entry.kind)
+                    Button {
+                        selectedAnomalyKind = isSelected ? nil : entry.kind
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(tint)
+                                .frame(width: 6, height: 6)
+                            Text(anomalyShortLabel(entry.kind))
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? tint : .primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text("\(entry.count)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(tint)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            tint.opacity(isSelected ? 0.22 : 0.09),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(
+                                    tint.opacity(isSelected ? 0.65 : 0.20),
+                                    lineWidth: isSelected ? 1.5 : 1
+                                )
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(
-                        anomalyTint(entry.kind).opacity(0.09),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(anomalyTint(entry.kind).opacity(0.20), lineWidth: 1)
-                    }
+                    .buttonStyle(.plain)
+                    .help(isSelected ? "再次点击清除筛选" : "仅显示包含「\(anomalyShortLabel(entry.kind))」的案件")
                 }
             }
         }
@@ -356,9 +389,17 @@ struct CaseLedgerImportSheet: View {
 
     private func previewSection(_ plan: CaseLedgerImportPlan) -> some View {
         let anomalyRowsCount = plan.rows.filter { !$0.anomalies.isEmpty }.count
-        let filteredRows = onlyShowAnomalyRows
-            ? plan.rows.filter { !$0.anomalies.isEmpty }
-            : plan.rows
+        let filteredRows: [CaseLedgerParsedRow] = {
+            if let selectedAnomalyKind {
+                return plan.rows.filter { row in
+                    row.anomalies.contains { $0.kind == selectedAnomalyKind }
+                }
+            }
+            if onlyShowAnomalyRows {
+                return plan.rows.filter { !$0.anomalies.isEmpty }
+            }
+            return plan.rows
+        }()
         let displayed = Array(filteredRows.prefix(Self.previewRowCap))
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -366,7 +407,24 @@ struct CaseLedgerImportSheet: View {
                 Text("案件预览")
                     .font(.system(size: 12.5, weight: .semibold))
 
-                if anomalyRowsCount > 0 {
+                if let selectedAnomalyKind {
+                    let tint = anomalyTint(selectedAnomalyKind)
+                    Button {
+                        self.selectedAnomalyKind = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("已按「\(anomalyShortLabel(selectedAnomalyKind))」筛选")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 10))
+                        }
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(tint.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if anomalyRowsCount > 0 {
                     Toggle("仅显示需复核的异常行（\(anomalyRowsCount)）", isOn: $onlyShowAnomalyRows)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11))
@@ -380,22 +438,21 @@ struct CaseLedgerImportSheet: View {
                     .monospacedDigit()
             }
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if displayed.isEmpty {
-                        Text("当前筛选条件下无匹配案件")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(24)
-                    } else {
-                        ForEach(displayed) { row in
-                            previewRow(row)
+            LazyVStack(spacing: 0) {
+                if displayed.isEmpty {
+                    Text("当前筛选条件下无匹配案件")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(24)
+                } else {
+                    ForEach(displayed) { row in
+                        previewRow(row)
+                        if row.id != displayed.last?.id {
                             Divider()
                         }
                     }
                 }
             }
-            .frame(minHeight: 220, maxHeight: 330)
             .background(
                 Color.primary.opacity(0.025),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -414,6 +471,15 @@ struct CaseLedgerImportSheet: View {
         case .monitoring: .teal
         case .closed: .secondary
         }
+        let showAnomalyMessages = onlyShowAnomalyRows || selectedAnomalyKind != nil
+        let detailedAnomalies: [LedgerImportAnomaly] = {
+            guard showAnomalyMessages else { return [] }
+            if let selectedAnomalyKind {
+                return row.anomalies.filter { $0.kind == selectedAnomalyKind }
+            }
+            return row.anomalies
+        }()
+
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 Text(row.archiveNumber ?? "无档案号")
@@ -424,8 +490,7 @@ struct CaseLedgerImportSheet: View {
                 badge(row.caseStatus.label, tint: statusTint)
 
                 if let projectName = row.businessProject.trimmedNonEmpty {
-                    badge("项目：\(projectName)", tint: .indigo)
-                        .lineLimit(1)
+                    badge("项目：\(projectName)", tint: .indigo, maxWidth: 180)
                 }
 
                 if let claim = row.financials?.claimAmount {
@@ -488,19 +553,46 @@ struct CaseLedgerImportSheet: View {
                     }
                 }
             }
+
+            if !detailedAnomalies.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(detailedAnomalies) { anomaly in
+                        HStack(alignment: .top, spacing: 5) {
+                            Circle()
+                                .fill(anomalyTint(anomaly.kind))
+                                .frame(width: 5, height: 5)
+                                .padding(.top, 4.5)
+                            Text(anomaly.message)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.primary.opacity(0.03),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+            }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
     }
 
-    private func badge(_ text: String, tint: Color) -> some View {
+    private func badge(_ text: String, tint: Color, maxWidth: CGFloat? = nil) -> some View {
         Text(text)
             .font(.system(size: 9.5, weight: .medium))
             .foregroundStyle(tint)
             .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: maxWidth, alignment: .leading)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(tint.opacity(0.11), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func formatCompactAmount(_ amount: Double) -> String {
@@ -614,11 +706,16 @@ struct CaseLedgerImportSheet: View {
         options.skipHiddenRows = skipHiddenRows
         options.replaceDemoData = replaceDemoData
         options.referenceDate = previewReferenceDate
-        plan = CaseLedgerCodec.planImport(
+        let nextPlan = CaseLedgerCodec.planImport(
             workbook: workbook,
             fileName: payload.fileName,
             existingData: store.data,
             options: options
         )
+        plan = nextPlan
+        if let selectedAnomalyKind,
+           !nextPlan.anomalies.contains(where: { $0.kind == selectedAnomalyKind }) {
+            self.selectedAnomalyKind = nil
+        }
     }
 }

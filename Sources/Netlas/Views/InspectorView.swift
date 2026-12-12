@@ -610,18 +610,36 @@ private struct InspectorTimingCard: View {
 
     var body: some View {
         InspectorCard("时间与期限") {
-            Toggle(
-                "精确到时分",
-                isOn: Binding(
-                    get: { store.node(with: nodeID)?.includesTime ?? node.includesTime },
-                    set: { newValue in
-                        inspectorUpdateNode(store, nodeID: nodeID) { node in
-                            node.includesTime = newValue
+            let includesTime = store.node(with: nodeID)?.includesTime ?? node.includesTime
+            Button {
+                inspectorUpdateNode(store, nodeID: nodeID) { node in
+                    node.includesTime = !includesTime
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(includesTime ? Color.accentColor : Color.primary.opacity(0.05))
+                            .frame(width: 15, height: 15)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(
+                                includesTime ? Color.accentColor : Color.primary.opacity(0.24),
+                                lineWidth: 1
+                            )
+                            .frame(width: 15, height: 15)
+                        if includesTime {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
                         }
                     }
-                )
-            )
-            .font(.system(size: 12))
+                    Text("精确到时分")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
             VStack(spacing: 8) {
                 InspectorDateRow(
@@ -936,9 +954,14 @@ private struct InspectorDateRow: View {
             inspectorUpdateNode(store, nodeID: nodeID) { node in
                 let calendar = Calendar.current
                 if field == .start {
-                    node.start = calendar.date(byAdding: .day, value: days, to: node.start) ?? node.start
+                    let nextStart = calendar.date(byAdding: .day, value: days, to: node.start) ?? node.start
+                    node.start = nextStart
+                    if node.end < node.start {
+                        node.end = node.start
+                    }
                 } else {
-                    node.end = calendar.date(byAdding: .day, value: days, to: node.end) ?? node.end
+                    let nextEnd = calendar.date(byAdding: .day, value: days, to: node.end) ?? node.end
+                    node.end = max(node.start, nextEnd)
                 }
             }
         }
@@ -975,9 +998,19 @@ private struct InspectorChecklistCard: View {
                     Button {
                         store.toggleChecklistItem(nodeID: nodeID, itemID: item.id)
                     } label: {
-                        Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 15))
-                            .foregroundStyle(item.isDone ? Color.green : Color.secondary)
+                        if item.isDone {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Color.green)
+                        } else {
+                            Circle()
+                                .fill(Color.primary.opacity(0.04))
+                                .frame(width: 15, height: 15)
+                                .overlay {
+                                    Circle()
+                                        .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
+                                }
+                        }
                     }
                     .buttonStyle(.plain)
 
@@ -1001,11 +1034,13 @@ private struct InspectorChecklistCard: View {
             }
 
             HStack(spacing: 6) {
-                TextField("", text: $newChecklistTitle, prompt: Text("添加子动作，回车确认…"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                    .onSubmit { submitItem() }
+                InspectorFieldSurface {
+                    TextField("", text: $newChecklistTitle, prompt: Text("添加子动作，回车确认…"))
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .onSubmit { submitItem() }
+                }
 
                 Button {
                     submitItem()
@@ -1065,25 +1100,67 @@ private struct InspectorRemindersCard: View {
 
             DisclosureGroup("添加自定义提醒", isExpanded: $showAddReminder) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("提醒方式", selection: $newScheduleMode) {
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 6),
+                            GridItem(.flexible(), spacing: 6),
+                        ],
+                        spacing: 6
+                    ) {
                         ForEach(ReminderComposerMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
+                            let isSelected = newScheduleMode == mode
+                            Button {
+                                newScheduleMode = mode
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        isSelected
+                                            ? Color.accentColor.opacity(0.18)
+                                            : Color.primary.opacity(0.05),
+                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(
+                                                isSelected
+                                                    ? Color.accentColor.opacity(0.42)
+                                                    : Color.secondary.opacity(0.14),
+                                                lineWidth: 1
+                                            )
+                                    }
+                                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
 
                     scheduleComposerFields
 
-                    Picker("提醒强度", selection: $newUrgency) {
-                        ForEach(ReminderUrgency.allCases) { urgency in
-                            Label(urgency.label, systemImage: urgency.systemImage).tag(urgency)
+                    VStack(alignment: .leading, spacing: 5) {
+                        InspectorFieldLabel(text: "提醒强度")
+                        Picker("提醒强度", selection: $newUrgency) {
+                            ForEach(ReminderUrgency.allCases) { urgency in
+                                Label(urgency.label, systemImage: urgency.systemImage).tag(urgency)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        InspectorFieldLabel(text: "提醒事项")
+                        InspectorFieldSurface {
+                            TextField("", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12))
                         }
                     }
-                    .pickerStyle(.segmented)
-
-                    TextField("提醒事项", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
-                        .font(.system(size: 12))
 
                     HStack {
                         Spacer()
@@ -1425,69 +1502,127 @@ private struct InspectorDocumentsCard: View {
                 ? nil
                 : AnyView(InspectorCountBadge(text: "\(node.attachments.count + node.documentLinks.count)"))
         ) {
-            if node.attachments.isEmpty {
-                Text("尚未关联文档。可直接把文件或文件夹拖到此区域。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(Array(node.attachments.prefix(5))) { attachment in
-                    documentRow(attachment)
-                }
-                if node.attachments.count > 5 {
-                    Text("另有 \(node.attachments.count - 5) 份文档，可在卷宗管理中查看。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
+            if node.attachments.isEmpty && node.documentLinks.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.system(size: 18, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text("将本地文件或文件夹拖到此区域，或选择下方添加")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 8) {
+                        Button {
+                            addDocuments()
+                        } label: {
+                            Label("添加本地文件…", systemImage: "plus")
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
 
-            HStack(spacing: 8) {
-                Button {
-                    addDocuments()
-                } label: {
-                    Label("添加文件或文件夹", systemImage: "plus")
-                        .font(.caption)
-                }
-
-                if !node.attachments.isEmpty {
-                    Button {
-                        showDocumentManager = true
-                    } label: {
-                        Label("管理卷宗（\(node.attachments.count)）…", systemImage: "folder")
-                            .font(.caption)
+                        Button {
+                            editingLink = nil
+                            showLinkEditor = true
+                        } label: {
+                            Label("添加云文档链接…", systemImage: "link.badge.plus")
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
-            }
-
-            Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-
-            Divider()
-
-            // 文档外链（WPS 金山文档等）：链接式接入，点击用默认浏览器打开。
-            HStack(spacing: 6) {
-                Text("文档链接")
-                    .font(.system(size: 12, weight: .semibold))
-                if !node.documentLinks.isEmpty {
-                    InspectorCountBadge(text: "\(node.documentLinks.count)")
+                .padding(.vertical, 10)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .background(
+                    Color.primary.opacity(0.02),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            Color.secondary.opacity(0.22),
+                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                        )
                 }
-                Spacer()
-                Button {
-                    editingLink = nil
-                    showLinkEditor = true
-                } label: {
-                    Label("添加链接", systemImage: "link.badge.plus")
-                        .font(.caption)
-                }
-            }
 
-            if node.documentLinks.isEmpty {
-                Text("还没有文档链接。可把 WPS 金山文档的分享链接贴到这里，点开直达。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             } else {
-                ForEach(node.documentLinks) { link in
-                    documentLinkRow(link)
+                if node.attachments.isEmpty {
+                    Text("尚未关联本地文件，可直接拖入此区域。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(node.attachments.prefix(5))) { attachment in
+                        documentRow(attachment)
+                    }
+                    if node.attachments.count > 5 {
+                        Text("另有 \(node.attachments.count - 5) 份文档，可在卷宗管理中查看。")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        addDocuments()
+                    } label: {
+                        Label("添加文件或文件夹", systemImage: "plus")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if !node.attachments.isEmpty {
+                        Button {
+                            showDocumentManager = true
+                        } label: {
+                            Label("管理卷宗（\(node.attachments.count)）…", systemImage: "folder")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+
+                Divider()
+
+                // 文档外链（WPS 金山文档等）：链接式接入，点击用默认浏览器打开。
+                HStack(spacing: 6) {
+                    Text("文档链接")
+                        .font(.system(size: 12, weight: .semibold))
+                    if !node.documentLinks.isEmpty {
+                        InspectorCountBadge(text: "\(node.documentLinks.count)")
+                    }
+                    Spacer()
+                    Button {
+                        editingLink = nil
+                        showLinkEditor = true
+                    } label: {
+                        Label("添加链接", systemImage: "link.badge.plus")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                if node.documentLinks.isEmpty {
+                    Text("还没有文档链接。可把 WPS 金山文档的分享链接贴到这里，点开直达。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(node.documentLinks) { link in
+                        documentLinkRow(link)
+                    }
                 }
             }
         }
@@ -1861,69 +1996,130 @@ private struct InspectorPaymentCard: View {
 
     @State private var amountText: String = ""
     @State private var isSyncingAmount = false
+    @State private var isExpanded = false
     @State private var showInstallmentSheet = false
     @FocusState private var isAmountFocused: Bool
 
-    var body: some View {
-        InspectorCard("款项与分期履行") {
-            VStack(alignment: .leading, spacing: 5) {
-                InspectorFieldLabel(text: "收付方向")
-                HStack(spacing: 2) {
-                    directionPill(label: "无", direction: nil, tint: .secondary)
-                    directionPill(label: PaymentDirection.receivable.label, direction: .receivable, tint: .green)
-                    directionPill(label: PaymentDirection.payable.label, direction: .payable, tint: .orange)
-                }
-                .padding(2)
-                .background(Color.primary.opacity(0.05), in: Capsule())
-                .fixedSize()
-            }
+    private var hasPaymentData: Bool {
+        node.amount != nil || node.paymentDirection != nil
+    }
 
-            VStack(alignment: .leading, spacing: 5) {
-                InspectorFieldLabel(text: "金额(元)")
-                InspectorFieldSurface {
-                    HStack(spacing: 5) {
-                        Text("¥")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        TextField("", text: $amountText, prompt: Text("例：50000"))
-                            .labelsHidden()
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .monospacedDigit()
-                            .focused($isAmountFocused)
-                            .onSubmit { commitAmount() }
-                        if !amountText.isEmpty {
-                            Button {
-                                amountText = ""
-                                commitAmount()
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.tertiary)
+    var body: some View {
+        Group {
+            if !hasPaymentData && !isExpanded {
+                HStack(spacing: 6) {
+                    Text("款项与分期")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        isExpanded = true
+                    } label: {
+                        Label("添加款项", systemImage: "plus")
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        showInstallmentSheet = true
+                    } label: {
+                        Text("批量生成分期…")
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("按月批量生成分期收款/付款里程碑，单步 ⌘Z 可撤销")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color.primary.opacity(0.035),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                }
+            } else {
+                InspectorCard(
+                    "款项与分期履行",
+                    trailing: !hasPaymentData
+                        ? AnyView(
+                            Button("收起") {
+                                isExpanded = false
                             }
                             .buttonStyle(.plain)
-                            .help("清除金额")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        )
+                        : nil
+                ) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        InspectorFieldLabel(text: "收付方向")
+                        HStack(spacing: 2) {
+                            directionPill(label: "无", direction: nil, tint: .secondary)
+                            directionPill(label: PaymentDirection.receivable.label, direction: .receivable, tint: .green)
+                            directionPill(label: PaymentDirection.payable.label, direction: .payable, tint: .orange)
+                        }
+                        .padding(2)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .fixedSize()
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        InspectorFieldLabel(text: "金额(元)")
+                        InspectorFieldSurface {
+                            HStack(spacing: 5) {
+                                Text("¥")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                TextField("", text: $amountText, prompt: Text("例：50000"))
+                                    .labelsHidden()
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .focused($isAmountFocused)
+                                    .onSubmit { commitAmount() }
+                                if !amountText.isEmpty {
+                                    Button {
+                                        amountText = ""
+                                        commitAmount()
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("清除金额")
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            HStack {
-                Button {
-                    showInstallmentSheet = true
-                } label: {
-                    Label("批量生成分期节点…", systemImage: "calendar.badge.plus")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("按月批量生成分期收款/付款里程碑，单步 ⌘Z 可撤销")
+                    HStack {
+                        Button {
+                            showInstallmentSheet = true
+                        } label: {
+                            Label("批量生成分期节点…", systemImage: "calendar.badge.plus")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("按月批量生成分期收款/付款里程碑，单步 ⌘Z 可撤销")
 
-                Spacer(minLength: 0)
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         }
         .onChange(of: nodeID, initial: true) { _, _ in
             syncAmountFromNode()
+            isExpanded = false
             showInstallmentSheet = false
         }
         .onChange(of: node.amount) { _, _ in
@@ -2050,18 +2246,33 @@ private struct InstallmentGeneratorSheet: View {
         return value
     }
 
+    private var parsedPeriodCount: Int? {
+        guard let v = Int(periodCountText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (2...120).contains(v) else { return nil }
+        return v
+    }
+
+    private var parsedDayOfMonth: Int? {
+        guard let v = Int(dayOfMonthText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...31).contains(v) else { return nil }
+        return v
+    }
+
     private var canGenerate: Bool {
-        (2...120).contains(periodCount) && (1...31).contains(dayOfMonth) && parsedAmount != nil
+        parsedPeriodCount != nil && parsedDayOfMonth != nil && parsedAmount != nil
     }
 
     private var previewDates: (first: Date, last: Date)? {
+        guard let validPeriods = parsedPeriodCount, let validDay = parsedDayOfMonth else {
+            return nil
+        }
         let nodes = InstallmentPlanGenerator.generateNodes(
             projectID: projectID,
             proceedingID: selectedProceedingID,
             titlePrefix: titlePrefix,
             firstDueDate: firstDueDate,
-            periodCount: periodCount,
-            dayOfMonth: dayOfMonth,
+            periodCount: validPeriods,
+            dayOfMonth: validDay,
             amountPerPeriod: parsedAmount ?? 0,
             direction: direction
         )
@@ -2108,30 +2319,46 @@ private struct InstallmentGeneratorSheet: View {
                         }
                     }
 
-                    HStack(spacing: 8) {
-                        Text("总期数 (2–120)")
-                        Spacer()
-                        TextField("12", text: $periodCountText)
-                            .textFieldStyle(.roundedBorder)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .frame(width: 64)
-                            .onSubmit { applyPeriodCountText() }
-                        Stepper("", value: $periodCount, in: 2...120)
-                            .labelsHidden()
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("总期数 (2–120)")
+                            Spacer()
+                            compactNumericField(
+                                placeholder: "12",
+                                text: $periodCountText,
+                                isInvalid: parsedPeriodCount == nil
+                            ) {
+                                applyPeriodCountText()
+                            }
+                            Stepper("", value: $periodCount, in: 2...120)
+                                .labelsHidden()
+                        }
+                        if parsedPeriodCount == nil {
+                            Text("请输入 2–120 之间的整数")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
 
-                    HStack(spacing: 8) {
-                        Text("每月履行日 (1–31)")
-                        Spacer()
-                        TextField("25", text: $dayOfMonthText)
-                            .textFieldStyle(.roundedBorder)
-                            .multilineTextAlignment(.trailing)
-                            .monospacedDigit()
-                            .frame(width: 64)
-                            .onSubmit { applyDayOfMonthText() }
-                        Stepper("", value: $dayOfMonth, in: 1...31)
-                            .labelsHidden()
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("每月履行日 (1–31)")
+                            Spacer()
+                            compactNumericField(
+                                placeholder: "25",
+                                text: $dayOfMonthText,
+                                isInvalid: parsedDayOfMonth == nil
+                            ) {
+                                applyDayOfMonthText()
+                            }
+                            Stepper("", value: $dayOfMonth, in: 1...31)
+                                .labelsHidden()
+                        }
+                        if parsedDayOfMonth == nil {
+                            Text("请输入 1–31 之间的整数")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
                     }
 
                     TextField("每期金额(元)", text: $amountText, prompt: Text("例：10000"))
@@ -2156,14 +2383,14 @@ private struct InstallmentGeneratorSheet: View {
                     }
                 }
 
-                if let range = previewDates, let perAmount = parsedAmount {
+                if let range = previewDates, let perAmount = parsedAmount, let validPeriods = parsedPeriodCount {
                     Section("生成预览") {
-                        let total = perAmount * Double(periodCount)
+                        let total = perAmount * Double(validPeriods)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("首期 \(XlsxReader.formatDateYMD(range.first)) → 末期 \(XlsxReader.formatDateYMD(range.last))")
                                 .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
-                            Text("\(direction.label)共 \(periodCount) 期，合计 ¥\(formatTotal(total))（遇小月自动顺延至月末）")
+                            Text("\(direction.label)共 \(validPeriods) 期，合计 ¥\(formatTotal(total))（遇小月自动顺延至月末）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -2173,14 +2400,14 @@ private struct InstallmentGeneratorSheet: View {
             .formStyle(.grouped)
         } footer: {
             ModalSheetConfirmFooter(
-                primaryTitle: "生成 \(periodCount) 期节点",
+                primaryTitle: parsedPeriodCount.map { "生成 \($0) 期节点" } ?? "生成分期节点",
                 primaryDisabled: !canGenerate,
                 onCancel: { dismiss() },
                 onPrimary: generate
             )
         }
         .frame(width: 430)
-        .frame(maxHeight: 540)
+        .frame(maxHeight: 560)
         .onChange(of: periodCount) { _, newValue in
             let str = "\(newValue)"
             if periodCountText != str { periodCountText = str }
@@ -2199,6 +2426,34 @@ private struct InstallmentGeneratorSheet: View {
                 dayOfMonth = v
             }
         }
+    }
+
+    private func compactNumericField(
+        placeholder: String,
+        text: Binding<String>,
+        isInvalid: Bool,
+        onSubmit: @escaping () -> Void
+    ) -> some View {
+        TextField("", text: text, prompt: Text(placeholder))
+            .labelsHidden()
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .monospacedDigit()
+            .frame(width: 56)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(0.65),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isInvalid ? Color.red.opacity(0.7) : Color.secondary.opacity(0.22),
+                        lineWidth: 1
+                    )
+            }
+            .onSubmit(onSubmit)
     }
 
     private func applyPeriodCountText() {
@@ -2223,16 +2478,16 @@ private struct InstallmentGeneratorSheet: View {
     }
 
     private func generate() {
-        applyPeriodCountText()
-        applyDayOfMonthText()
-        guard let amount = parsedAmount else { return }
+        guard let validPeriods = parsedPeriodCount,
+              let validDay = parsedDayOfMonth,
+              let amount = parsedAmount else { return }
         _ = store.generateInstallmentNodes(
             projectID: projectID,
             proceedingID: selectedProceedingID,
             titlePrefix: titlePrefix,
             firstDueDate: firstDueDate,
-            periodCount: periodCount,
-            dayOfMonth: dayOfMonth,
+            periodCount: validPeriods,
+            dayOfMonth: validDay,
             amountPerPeriod: amount,
             direction: direction
         )
@@ -2277,12 +2532,16 @@ private struct InspectorLinksCard: View {
                 } label: {
                     Label("添加关联 / 交集", systemImage: "plus")
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
 
                 Button {
                     store.focusInRelationGraph(.node(nodeID))
                 } label: {
                     Label("在关系图谱中聚焦", systemImage: "network")
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             .font(.caption)
         }
@@ -2410,14 +2669,24 @@ private struct InspectorDangerCard: View {
     @State private var showDeleteConfirm = false
 
     var body: some View {
-        InspectorCard("危险区") {
+        HStack {
+            Spacer()
             Button(role: .destructive) {
                 showDeleteConfirm = true
             } label: {
-                Label("删除节点", systemImage: "trash")
+                Label("删除此节点", systemImage: "trash")
+                    .font(.system(size: 11.5, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .tint(.red)
+            .buttonStyle(.plain)
+            .foregroundStyle(.red.opacity(0.82))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.red.opacity(0.06), in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.red.opacity(0.16), lineWidth: 0.75)
+            }
+            .contentShape(Capsule())
             .confirmationDialog(
                 "删除「\(node.title)」？",
                 isPresented: $showDeleteConfirm,
@@ -2430,7 +2699,10 @@ private struct InspectorDangerCard: View {
             } message: {
                 Text("关联该节点的连线与提醒将被一并移除，子节点将变为顶层节点。可使用 ⌘Z 撤销。")
             }
+            Spacer()
         }
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 }
 

@@ -78,8 +78,16 @@ struct ProjectEditorSheet: View {
     @State private var folderPath: String?
     @State private var folderBookmarkData: Data?
     @State private var selectedBlueprintID: String?
+    private enum DateFieldFocus: Hashable {
+        case registrationDate
+        case proceedingFiling(UUID)
+        case proceedingClosed(UUID)
+    }
+
     @State private var showDeleteConfirm = false
     @State private var liveConflicts: [InterestConflict] = []
+    @FocusState private var focusedDateField: DateFieldFocus?
+    @State private var openCalendarField: DateFieldFocus?
 
     init(store: AppStore, project: Project? = nil) {
         self.store = store
@@ -240,16 +248,36 @@ struct ProjectEditorSheet: View {
         DocumentStoreService.resolveFolder(path: folderPath, bookmarkData: folderBookmarkData)
     }
 
+    private func matchedExistingPersonID(forNewName rawName: String) -> UUID? {
+        guard let trimmed = rawName.trimmedNonEmpty else { return nil }
+        return store.data.persons.first { person in
+            if person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(trimmed) == .orderedSame {
+                return true
+            }
+            return person.aliases.contains { alias in
+                alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+            }
+        }?.id
+    }
+
     private var resolvedDraftPartiesForCheck: [PartyReference] {
         partyDrafts.compactMap { draft in
-            guard !draft.isNew, let personID = draft.personId else { return nil }
+            let personID = draft.isNew
+                ? matchedExistingPersonID(forNewName: draft.newName)
+                : draft.personId
+            guard let personID else { return nil }
             return PartyReference(personId: personID, role: draft.role, side: draft.side)
         }
     }
 
     private var resolvedDraftHandlersForCheck: [CaseHandlerReference] {
         handlerDrafts.compactMap { draft in
-            guard !draft.isNew, let personID = draft.personId else { return nil }
+            let personID = draft.isNew
+                ? matchedExistingPersonID(forNewName: draft.newName)
+                : draft.personId
+            guard let personID else { return nil }
             return CaseHandlerReference(personId: personID, role: draft.role, note: draft.note.trimmedNonEmpty)
         }
     }
@@ -369,8 +397,8 @@ struct ProjectEditorSheet: View {
             )
         }
         // 高度只给上限不给理想值：内容过高时 Form 内部滚动，页脚始终钉在 sheet 底部。
-        .frame(width: isLegal ? 540 : 440)
-        .frame(maxHeight: 740)
+        .frame(width: isLegal ? 620 : 480)
+        .frame(minHeight: isLegal ? 540 : nil, maxHeight: isLegal ? 780 : 740)
         .onAppear {
             refreshLiveConflicts()
         }
@@ -459,6 +487,7 @@ struct ProjectEditorSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                         .fixedSize()
                         .help("从已有业务项目快速选用")
                     }
@@ -473,13 +502,22 @@ struct ProjectEditorSheet: View {
                         .fixedSize()
                 }
 
-                TextField(
-                    "登记日期",
-                    text: $registrationDateText,
-                    prompt: Text("例：2026-04-15（支持 / . 年月日 或 8 位数字）")
-                )
-                .monospacedDigit()
-                if !Self.isValidOptionalDate(registrationDateText) {
+                HStack(spacing: 6) {
+                    TextField(
+                        "登记日期",
+                        text: $registrationDateText,
+                        prompt: Text("例：2026-04-15（支持 / . 年月日 或 8 位数字）")
+                    )
+                    .monospacedDigit()
+                    .focused($focusedDateField, equals: .registrationDate)
+
+                    calendarPopoverButton(
+                        field: .registrationDate,
+                        dateText: $registrationDateText
+                    )
+                }
+                if !Self.isValidOptionalDate(registrationDateText)
+                    && focusedDateField != .registrationDate {
                     Label(
                         "登记日期格式无效，支持 2026-04-15、2026/4/15、2026.4.15、20260415 或 2026年4月15日",
                         systemImage: "exclamationmark.triangle.fill"
@@ -523,7 +561,10 @@ struct ProjectEditorSheet: View {
     private func proceedingRow(draft: Binding<ProceedingDraft>) -> some View {
         let rowID = draft.wrappedValue.id
         let isCurrent = (currentProceedingID ?? proceedingDrafts.last?.id) == rowID
-        return VStack(alignment: .leading, spacing: 6) {
+        let filingField = DateFieldFocus.proceedingFiling(rowID)
+        let closedField = DateFieldFocus.proceedingClosed(rowID)
+
+        return draftSubCard {
             HStack(spacing: 8) {
                 Button {
                     currentProceedingID = rowID
@@ -535,13 +576,21 @@ struct ProjectEditorSheet: View {
                 .buttonStyle(.plain)
                 .help(isCurrent ? "当前生效审级" : "设为当前生效审级")
 
-                Picker("审级", selection: draft.stage) {
+                SubCardSelectButton(
+                    title: draft.wrappedValue.stage.label,
+                    popoverMinWidth: 164
+                ) { dismiss in
                     ForEach(ProceedingStage.allCases) { stage in
-                        Text(stage.label).tag(stage)
+                        CapsuleMenuOptionRow(
+                            title: stage.label,
+                            isSelected: draft.wrappedValue.stage == stage
+                        ) {
+                            draft.stage.wrappedValue = stage
+                            dismiss()
+                        }
                     }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 150)
+                .frame(width: 148)
 
                 if isCurrent {
                     Text("当前")
@@ -564,32 +613,91 @@ struct ProjectEditorSheet: View {
                 .help("移除此程序阶段")
             }
 
-            HStack(spacing: 8) {
-                TextField("案号", text: draft.caseNumber, prompt: Text("案号，如 (2026)苏05民初123号"))
-                TextField("法院 / 机构", text: draft.court, prompt: Text("管辖法院或仲裁委"))
-                    .frame(maxWidth: 170)
-            }
-
-            HStack(spacing: 8) {
-                TextField("立案日期", text: draft.filingDateText, prompt: Text("立案日期 yyyy-MM-dd"))
-                    .monospacedDigit()
-                    .frame(maxWidth: 145)
-
-                TextField("结案日期", text: draft.closedDateText, prompt: Text("结案日期 yyyy-MM-dd"))
-                    .monospacedDigit()
-                    .frame(maxWidth: 145)
-
-                Picker("结案方式", selection: draft.closureMethod) {
-                    Text("未结 / 未指定").tag(nil as ClosureMethod?)
-                    ForEach(ClosureMethod.allCases) { method in
-                        Text(method.label).tag(Optional(method))
+            HStack(alignment: .top, spacing: 10) {
+                subCardField("案号") {
+                    subCardInputSurface {
+                        TextField("", text: draft.caseNumber, prompt: Text("如 (2026)苏05民初123号"))
+                            .labelsHidden()
+                            .textFieldStyle(.plain)
                     }
                 }
-                .labelsHidden()
-                .frame(maxWidth: 130)
+                .frame(maxWidth: .infinity)
+
+                subCardField("法院 / 机构") {
+                    subCardInputSurface {
+                        TextField("", text: draft.court, prompt: Text("管辖法院或仲裁委"))
+                            .labelsHidden()
+                            .textFieldStyle(.plain)
+                    }
+                }
+                .frame(width: 210)
             }
 
-            if !Self.isValidOptionalDate(draft.wrappedValue.filingDateText) {
+            HStack(alignment: .top, spacing: 10) {
+                subCardField("立案日期") {
+                    subCardInputSurface(
+                        isInvalid: !Self.isValidOptionalDate(draft.wrappedValue.filingDateText)
+                            && focusedDateField != filingField
+                    ) {
+                        HStack(spacing: 4) {
+                            TextField("", text: draft.filingDateText, prompt: Text("yyyy-MM-dd"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .monospacedDigit()
+                                .focused($focusedDateField, equals: filingField)
+                            calendarPopoverButton(field: filingField, dateText: draft.filingDateText)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                subCardField("结案日期") {
+                    subCardInputSurface(
+                        isInvalid: !Self.isValidOptionalDate(draft.wrappedValue.closedDateText)
+                            && focusedDateField != closedField
+                    ) {
+                        HStack(spacing: 4) {
+                            TextField("", text: draft.closedDateText, prompt: Text("yyyy-MM-dd"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .monospacedDigit()
+                                .focused($focusedDateField, equals: closedField)
+                            calendarPopoverButton(field: closedField, dateText: draft.closedDateText)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+
+                subCardField("结案方式") {
+                    SubCardSelectButton(
+                        title: draft.wrappedValue.closureMethod?.label ?? "未结 / 未指定",
+                        isPlaceholder: draft.wrappedValue.closureMethod == nil,
+                        popoverMinWidth: 164
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "未结 / 未指定",
+                            isSelected: draft.wrappedValue.closureMethod == nil
+                        ) {
+                            draft.closureMethod.wrappedValue = nil
+                            dismiss()
+                        }
+                        Divider().padding(.vertical, 2)
+                        ForEach(ClosureMethod.allCases) { method in
+                            CapsuleMenuOptionRow(
+                                title: method.label,
+                                isSelected: draft.wrappedValue.closureMethod == method
+                            ) {
+                                draft.closureMethod.wrappedValue = method
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+                .frame(width: 150)
+            }
+
+            if !Self.isValidOptionalDate(draft.wrappedValue.filingDateText)
+                && focusedDateField != filingField {
                 Label(
                     "立案日期格式无效，支持 yyyy-MM-dd / yyyy/M/d / yyyy.M.d / yyyyMMdd / yyyy年M月d日",
                     systemImage: "exclamationmark.triangle.fill"
@@ -597,7 +705,8 @@ struct ProjectEditorSheet: View {
                 .font(.caption)
                 .foregroundStyle(.red)
             }
-            if !Self.isValidOptionalDate(draft.wrappedValue.closedDateText) {
+            if !Self.isValidOptionalDate(draft.wrappedValue.closedDateText)
+                && focusedDateField != closedField {
                 Label(
                     "结案日期格式无效，支持 yyyy-MM-dd / yyyy/M/d / yyyy.M.d / yyyyMMdd / yyyy年M月d日",
                     systemImage: "exclamationmark.triangle.fill"
@@ -606,9 +715,14 @@ struct ProjectEditorSheet: View {
                 .foregroundStyle(.red)
             }
 
-            TextField("备注", text: draft.note, prompt: Text("撤诉/调解说明等（可选）"))
+            subCardField("备注") {
+                subCardInputSurface {
+                    TextField("", text: draft.note, prompt: Text("撤诉/调解说明等（可选）"))
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                }
+            }
         }
-        .padding(.vertical, 4)
     }
 
     private func addProceeding(stage: ProceedingStage) {
@@ -631,21 +745,43 @@ struct ProjectEditorSheet: View {
         let candidates = sortedLitigationPersons
         return Section(sectionTitle) {
             ForEach($partyDrafts) { $draft in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
+                draftSubCard {
+                    HStack(alignment: .bottom, spacing: 8) {
                         if draft.isNew {
-                            TextField(
-                                vocabulary.stakeholderLabel,
-                                text: $draft.newName,
-                                prompt: Text(vocabulary.stakeholderPlaceholder)
-                            )
+                            subCardField("新建\(vocabulary.stakeholderLabel)") {
+                                subCardInputSurface {
+                                    TextField(
+                                        "",
+                                        text: $draft.newName,
+                                        prompt: Text(vocabulary.stakeholderPlaceholder)
+                                    )
+                                    .labelsHidden()
+                                    .textFieldStyle(.plain)
+                                }
+                            }
                         } else {
-                            Picker(vocabulary.stakeholderLabel, selection: $draft.personId) {
-                                ForEach(candidates) { person in
-                                    Text(person.name).tag(Optional(person.id))
+                            let selectedName = draft.personId.flatMap { id in
+                                candidates.first(where: { $0.id == id })?.name
+                            }
+                            subCardField(vocabulary.stakeholderLabel) {
+                                SubCardSelectButton(
+                                    title: selectedName ?? "选择\(vocabulary.stakeholderLabel)",
+                                    isPlaceholder: selectedName == nil,
+                                    popoverMinWidth: 220
+                                ) { dismiss in
+                                    ForEach(candidates) { person in
+                                        CapsuleMenuOptionRow(
+                                            title: person.name,
+                                            isSelected: draft.personId == person.id
+                                        ) {
+                                            draft.personId = person.id
+                                            dismiss()
+                                        }
+                                    }
                                 }
                             }
                         }
+
                         Button {
                             partyDrafts.removeAll { $0.id == draft.id }
                         } label: {
@@ -653,26 +789,66 @@ struct ProjectEditorSheet: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
+                        .padding(.bottom, 5)
                         .help("移除该\(vocabulary.stakeholderLabel)")
                     }
+
                     if isLegal {
-                        HStack(spacing: 10) {
-                            Picker("诉讼地位", selection: $draft.role) {
-                                Text("未定").tag(nil as PartyRole?)
-                                ForEach(PartyRole.allCases) { role in
-                                    Text(role.label).tag(Optional(role))
+                        HStack(alignment: .top, spacing: 10) {
+                            subCardField("诉讼地位") {
+                                SubCardSelectButton(
+                                    title: draft.role?.label ?? "未定",
+                                    isPlaceholder: draft.role == nil,
+                                    popoverMinWidth: 164
+                                ) { dismiss in
+                                    CapsuleMenuOptionRow(
+                                        title: "未定",
+                                        isSelected: draft.role == nil
+                                    ) {
+                                        draft.role = nil
+                                        dismiss()
+                                    }
+                                    Divider().padding(.vertical, 2)
+                                    ForEach(PartyRole.allCases) { role in
+                                        CapsuleMenuOptionRow(
+                                            title: role.label,
+                                            isSelected: draft.role == role
+                                        ) {
+                                            draft.role = role
+                                            dismiss()
+                                        }
+                                    }
                                 }
                             }
-                            Picker("归属", selection: $draft.side) {
-                                Text("未定").tag(nil as PartySide?)
-                                ForEach(PartySide.allCases) { side in
-                                    Text(side.label).tag(Optional(side))
+
+                            subCardField("归属") {
+                                SubCardSelectButton(
+                                    title: draft.side?.label ?? "未定",
+                                    isPlaceholder: draft.side == nil,
+                                    popoverMinWidth: 148
+                                ) { dismiss in
+                                    CapsuleMenuOptionRow(
+                                        title: "未定",
+                                        isSelected: draft.side == nil
+                                    ) {
+                                        draft.side = nil
+                                        dismiss()
+                                    }
+                                    Divider().padding(.vertical, 2)
+                                    ForEach(PartySide.allCases) { side in
+                                        CapsuleMenuOptionRow(
+                                            title: side.label,
+                                            isSelected: draft.side == side
+                                        ) {
+                                            draft.side = side
+                                            dismiss()
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                .padding(.vertical, 2)
             }
 
             Menu {
@@ -747,29 +923,59 @@ struct ProjectEditorSheet: View {
         let candidates = sortedHandlerPersons
         return Section("办案与联系人") {
             ForEach($handlerDrafts) { $draft in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Picker("角色", selection: $draft.role) {
-                            ForEach(CaseHandlerRole.allCases) { role in
-                                Text(role.label).tag(role)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 148)
-
-                        if !draft.isNew {
-                            Picker("经办人", selection: $draft.personId) {
-                                ForEach(candidates) { person in
-                                    Text(handlerDisplayName(person)).tag(Optional(person.id))
+                draftSubCard {
+                    HStack(alignment: .bottom, spacing: 10) {
+                        subCardField("角色") {
+                            SubCardSelectButton(
+                                title: draft.role.label,
+                                popoverMinWidth: 164
+                            ) { dismiss in
+                                ForEach(CaseHandlerRole.allCases) { role in
+                                    CapsuleMenuOptionRow(
+                                        title: role.label,
+                                        isSelected: draft.role == role
+                                    ) {
+                                        draft.role = role
+                                        dismiss()
+                                    }
                                 }
                             }
-                            .labelsHidden()
+                        }
+                        .frame(width: 152)
+
+                        if !draft.isNew {
+                            let selectedHandlerName = draft.personId.flatMap { id in
+                                candidates.first(where: { $0.id == id }).map(handlerDisplayName)
+                            }
+                            subCardField("经办人") {
+                                SubCardSelectButton(
+                                    title: selectedHandlerName ?? "选择经办人",
+                                    isPlaceholder: selectedHandlerName == nil,
+                                    popoverMinWidth: 220
+                                ) { dismiss in
+                                    ForEach(candidates) { person in
+                                        CapsuleMenuOptionRow(
+                                            title: handlerDisplayName(person),
+                                            isSelected: draft.personId == person.id
+                                        ) {
+                                            draft.personId = person.id
+                                            dismiss()
+                                        }
+                                    }
+                                }
+                            }
                         } else {
-                            TextField(
-                                "姓名",
-                                text: $draft.newName,
-                                prompt: Text(draft.role == .internalContact ? "项目联系人姓名" : "代理律师姓名")
-                            )
+                            subCardField(draft.role == .internalContact ? "项目联系人" : "代理律师") {
+                                subCardInputSurface {
+                                    TextField(
+                                        "",
+                                        text: $draft.newName,
+                                        prompt: Text(draft.role == .internalContact ? "项目联系人姓名" : "代理律师姓名")
+                                    )
+                                    .labelsHidden()
+                                    .textFieldStyle(.plain)
+                                }
+                            }
                         }
 
                         Button {
@@ -779,22 +985,40 @@ struct ProjectEditorSheet: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
+                        .padding(.bottom, 5)
                         .help("移除此经办人员")
                     }
 
                     if draft.isNew {
-                        HStack(spacing: 8) {
-                            TextField("联系电话", text: $draft.phone, prompt: Text("联系电话（可选）"))
+                        HStack(alignment: .top, spacing: 10) {
+                            subCardField("联系电话") {
+                                subCardInputSurface {
+                                    TextField("", text: $draft.phone, prompt: Text("联系电话（可选）"))
+                                        .labelsHidden()
+                                        .textFieldStyle(.plain)
+                                }
+                            }
                             if draft.role != .internalContact {
-                                TextField("所属律所", text: $draft.lawFirm, prompt: Text("所属律所（可选）"))
+                                subCardField("所属律所") {
+                                    subCardInputSurface {
+                                        TextField("", text: $draft.lawFirm, prompt: Text("所属律所（可选）"))
+                                            .labelsHidden()
+                                            .textFieldStyle(.plain)
+                                    }
+                                }
                             }
                         }
                     }
 
-                    TextField("备注", text: $draft.note, prompt: Text("如：主办 / 协办 / 阶段说明（可选）"))
-                        .font(.caption)
+                    subCardField("备注") {
+                        subCardInputSurface {
+                            TextField("", text: $draft.note, prompt: Text("如：主办 / 协办 / 阶段说明（可选）"))
+                                .labelsHidden()
+                                .textFieldStyle(.plain)
+                                .font(.caption)
+                        }
+                    }
                 }
-                .padding(.vertical, 2)
             }
 
             Menu {
@@ -880,12 +1104,26 @@ struct ProjectEditorSheet: View {
                         Text(dir.label).tag(Optional(dir))
                     }
                 }
-                TextField("涉案标的(元)", text: $claimAmountText, prompt: Text("例：265000"))
-                    .monospacedDigit()
-                TextField("保全/冻结额(元)", text: $frozenAmountText, prompt: Text("可选"))
-                    .monospacedDigit()
-                TextField("已履行额(元)", text: $fulfilledAmountText, prompt: Text("可选"))
-                    .monospacedDigit()
+
+                HStack(alignment: .top, spacing: 10) {
+                    financialAmountField(
+                        title: "涉案标的(元)",
+                        text: $claimAmountText,
+                        prompt: "例：265000"
+                    )
+                    financialAmountField(
+                        title: "保全/冻结额(元)",
+                        text: $frozenAmountText,
+                        prompt: "可选"
+                    )
+                    financialAmountField(
+                        title: "已履行额(元)",
+                        text: $fulfilledAmountText,
+                        prompt: "可选"
+                    )
+                }
+                .padding(.vertical, 2)
+
                 TextField(
                     "代理费 / 风险代理说明",
                     text: $attorneyFeeNote,
@@ -897,6 +1135,131 @@ struct ProjectEditorSheet: View {
                 Label("财务与标的摘要", systemImage: "yensign.circle")
             }
         }
+    }
+
+    // MARK: - Sub-Card & Date/Amount Helpers
+
+    private func draftSubCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            Color.primary.opacity(0.03),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func subCardField<Content: View>(
+        _ caption: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(caption)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func subCardInputSurface<Content: View>(
+        isInvalid: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .font(.system(size: 12))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(0.65),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isInvalid ? Color.red.opacity(0.65) : Color.secondary.opacity(0.20),
+                        lineWidth: 1
+                    )
+            }
+    }
+
+    private func calendarPopoverButton(
+        field: DateFieldFocus,
+        dateText: Binding<String>
+    ) -> some View {
+        let isPresented = Binding<Bool>(
+            get: { openCalendarField == field },
+            set: { open in
+                if open {
+                    openCalendarField = field
+                } else if openCalendarField == field {
+                    openCalendarField = nil
+                }
+            }
+        )
+        let selection = Binding<Date>(
+            get: { CaseModelParsing.parseFlexibleDate(dateText.wrappedValue) ?? Date() },
+            set: { newDate in
+                dateText.wrappedValue = XlsxReader.formatDateYMD(newDate)
+            }
+        )
+        return Button {
+            openCalendarField = field
+        } label: {
+            Image(systemName: "calendar")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("从日历选择日期")
+        .popover(isPresented: isPresented, arrowEdge: .bottom) {
+            CalendarDatePicker(selection: selection) {
+                openCalendarField = nil
+            }
+            .padding(12)
+            .frame(width: 260)
+        }
+    }
+
+    private func financialAmountField(
+        title: String,
+        text: Binding<String>,
+        prompt: String
+    ) -> some View {
+        let parsed = Self.parseAmount(text.wrappedValue)
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            subCardInputSurface {
+                HStack(spacing: 4) {
+                    Text("¥")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("", text: text, prompt: Text(prompt))
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .monospacedDigit()
+                }
+            }
+            if let parsed, parsed >= 10_000 {
+                Text(String(format: "≈ %.2f 万", parsed / 10_000.0))
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var detailsAndRisksSection: some View {
@@ -1345,5 +1708,71 @@ struct ProjectEditorSheet: View {
             return nil
         }
         return value
+    }
+}
+
+/// 子卡片内与 `subCardInputSurface` 等高（28pt）的下拉选择框，避免 grouped Form 剥离 Picker 边框或垂直错位。
+private struct SubCardSelectButton<PopoverContent: View>: View {
+    let title: String
+    var isPlaceholder: Bool = false
+    var popoverMinWidth: CGFloat = 176
+    var popoverMaxWidth: CGFloat = 300
+    var popoverMaxHeight: CGFloat = 280
+    @ViewBuilder let popoverContent: (@escaping () -> Void) -> PopoverContent
+
+    @State private var isPresented = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12))
+                    .foregroundStyle(isPlaceholder ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(isHovered || isPresented ? 0.80 : 0.65),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        Color.secondary.opacity(isHovered || isPresented ? 0.34 : 0.20),
+                        lineWidth: 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 2) {
+                    popoverContent { isPresented = false }
+                }
+                .padding(6)
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        popoverContent { isPresented = false }
+                    }
+                    .padding(6)
+                }
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+                .frame(height: popoverMaxHeight)
+            }
+            .frame(maxHeight: popoverMaxHeight)
+        }
     }
 }

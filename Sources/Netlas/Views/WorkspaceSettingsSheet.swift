@@ -281,6 +281,36 @@ struct WorkspaceSettingsSheet: View {
     private var backupTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let backupStatus {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.green)
+                        Text(backupStatus)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Button {
+                            self.backupStatus = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("关闭提示")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.green.opacity(0.24), lineWidth: 1)
+                    }
+                }
+
                 settingsCard(title: "标准案件台账（Excel .xlsx）", systemImage: "tablecells") {
                     Text("导出标准四表规范化台账：汇报精简版（单表「案件总览」，隐藏代理费、事由摘要与内部备注）与全量归档版（案件总览 / 程序与案号明细 / 重要节点与期限日程 / 当事人与办案人员），金额列原生数值格式支持透视表；支持从旧版手工台账一次性结构化迁移导入，整批可 ⌘Z 撤销。")
                         .font(.system(size: 11))
@@ -296,6 +326,8 @@ struct WorkspaceSettingsSheet: View {
                                     backupStatus = "已取消导出"
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             .disabled(store.scopedProjects.isEmpty && store.activeProjects.isEmpty)
 
                             Button("导出当前范围全量版 (4表)…") {
@@ -305,8 +337,12 @@ struct WorkspaceSettingsSheet: View {
                                     backupStatus = "已取消导出"
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             .disabled(store.scopedProjects.isEmpty)
+                        }
 
+                        HStack(spacing: 8) {
                             Button("导出全库归档版 (4表)…") {
                                 if let url = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects) {
                                     backupStatus = "已导出全库归档版：\(url.lastPathComponent)"
@@ -314,14 +350,18 @@ struct WorkspaceSettingsSheet: View {
                                     backupStatus = "已取消导出"
                                 }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             .disabled(store.data.projects.isEmpty)
-                        }
 
-                        Button("从旧版手工台账迁移导入 (.xlsx)…") {
-                            dismiss()
-                            DispatchQueue.main.async {
-                                store.beginLedgerImportFromPanel()
+                            Button("从旧版手工台账迁移导入 (.xlsx)…") {
+                                dismiss()
+                                DispatchQueue.main.async {
+                                    store.beginLedgerImportFromPanel()
+                                }
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
                 }
@@ -339,6 +379,9 @@ struct WorkspaceSettingsSheet: View {
                                 backupStatus = "已取消导出"
                             }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
                         Button("从 JSON 恢复…") {
                             do {
                                 if let imported = try ExportService.importBackupJSON() {
@@ -351,6 +394,8 @@ struct WorkspaceSettingsSheet: View {
                                 backupStatus = error.localizedDescription
                             }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
 
@@ -363,6 +408,8 @@ struct WorkspaceSettingsSheet: View {
                         Button("在 Finder 中打开备份目录") {
                             store.openBackupsFolder()
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         Spacer()
                         if let lastBackupURL = store.lastBackupURL {
                             Text(lastBackupURL.lastPathComponent)
@@ -388,6 +435,8 @@ struct WorkspaceSettingsSheet: View {
                             backupStatus = "已取消导出"
                         }
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
 
                 settingsCard(title: "日历同步（系统日历）", systemImage: "calendar.badge.checkmark") {
@@ -406,6 +455,8 @@ struct WorkspaceSettingsSheet: View {
                             Button("立即同步") {
                                 store.syncCalendarNow()
                             }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                         if let syncDate = store.calendarLastSyncDate {
                             Text("上次同步：\(syncDate.formatted(date: .abbreviated, time: .shortened)) · 日历「Netlas」中共 \(store.calendarSyncedCount) 个事件")
@@ -420,6 +471,8 @@ struct WorkspaceSettingsSheet: View {
                         Button("请求授权并启用同步") {
                             store.requestCalendarAccess()
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     case .denied, .restricted:
                         Text("日历访问未开启，同步已暂停。请在「系统设置 → 隐私与安全性 → 日历」中允许 Netlas 完全访问。")
                             .font(.system(size: 11))
@@ -428,6 +481,8 @@ struct WorkspaceSettingsSheet: View {
                         Button("打开系统设置") {
                             openCalendarPrivacySettings()
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     case .writeOnly:
                         Text("当前为「仅添加事件」权限，无法更新或删除已同步的事件。请在「系统设置 → 隐私与安全性 → 日历」中改为完全访问。")
                             .font(.system(size: 11))
@@ -436,6 +491,8 @@ struct WorkspaceSettingsSheet: View {
                         Button("打开系统设置") {
                             openCalendarPrivacySettings()
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
 
                     if let syncError = store.calendarLastSyncError {
@@ -444,12 +501,6 @@ struct WorkspaceSettingsSheet: View {
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                }
-
-                if let backupStatus {
-                    Label(backupStatus, systemImage: "checkmark.circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(20)

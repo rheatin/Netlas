@@ -99,7 +99,7 @@ private enum OnboardingTourStep: String, CaseIterable, Identifiable {
         case .caseSets:
             return "按住 ⌘ 点选要归组的案件，再点下方「保存为案件集…」命名；之后在「工作台」一键打开，右侧只显示组内案件。"
         case .ledger:
-            return "从「台账」导入 .xlsx；导出可选「全量案件」或「仅导出在办」。入口也在设置、菜单栏与空白欢迎页。"
+            return "从「台账」导出标准四表规范化台账（汇报精简版 / 全量归档版），或从旧版手工台账 (.xlsx) 一次性结构化迁移导入。入口也在设置、菜单栏与空白欢迎页。"
         case .quickJump:
             return "⌘K 搜索案件、人员、节点和文档。"
         case .new:
@@ -160,7 +160,6 @@ struct OnboardingTourView: View {
                     // 先把外扩框整体夹回内容区，遮罩/光环/连接线/卡片统一用这个框。
                     let highlight = highlightFrame(for: frame, in: proxy.size)
                     SpotlightMask(target: highlight)
-                        .allowsHitTesting(false)
                     SpotlightRing(target: highlight)
                         .allowsHitTesting(false)
                     TourConnector(
@@ -173,6 +172,8 @@ struct OnboardingTourView: View {
                 } else {
                     Color.black.opacity(0.62)
                         .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
                     fallbackCard(for: step, in: proxy)
                 }
             }
@@ -238,17 +239,32 @@ struct OnboardingTourView: View {
     }
 
     private func fallbackCard(for step: OnboardingTourStep, in proxy: GeometryProxy) -> some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(stepIndex + 1) / \(OnboardingTourStep.allCases.count)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("跳过", action: finish)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
             Text(step.title)
                 .font(.system(size: 15, weight: .semibold))
             Text(step.message)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("跳过", action: finish)
+                Button("上一步") {
+                    stepIndex = max(0, stepIndex - 1)
+                }
+                .disabled(stepIndex == 0)
+
                 Spacer()
-                Button("下一步") {
+
+                Button(stepIndex == OnboardingTourStep.allCases.count - 1 ? "完成" : "下一步") {
                     if stepIndex == OnboardingTourStep.allCases.count - 1 {
                         finish()
                     } else {
@@ -256,11 +272,16 @@ struct OnboardingTourView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)
-        .frame(width: 360)
+        .frame(width: 360, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+        }
         .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
         .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
     }
@@ -349,6 +370,8 @@ private struct SpotlightMask: View {
                 style: FillStyle(eoFill: true)
             )
         }
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 }
 
@@ -374,13 +397,18 @@ private struct TourConnector: View {
     let pointsRight: Bool
 
     var body: some View {
-        Canvas { context, _ in
+        Canvas { context, size in
+            let clampedStartY = min(max(12, target.midY), max(12, size.height - 12))
             let start = pointsRight
-                ? CGPoint(x: target.maxX + 9, y: target.midY)
+                ? CGPoint(x: target.maxX + 9, y: clampedStartY)
                 : CGPoint(x: target.midX, y: target.maxY + 9)
+            let clampedCardAnchorY = min(
+                max(card.minY + 28, clampedStartY),
+                min(card.maxY - 28, card.minY + 132)
+            )
             let end = pointsRight
-                ? CGPoint(x: card.minX, y: card.minY + 34)
-                : CGPoint(x: card.midX, y: card.minY)
+                ? CGPoint(x: card.minX, y: clampedCardAnchorY)
+                : CGPoint(x: min(max(card.minX + 24, target.midX), card.maxX - 24), y: card.minY)
 
             var line = Path()
             line.move(to: start)

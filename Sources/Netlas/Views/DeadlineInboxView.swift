@@ -113,7 +113,8 @@ struct DeadlineInboxView: View {
                         upcoming7Count: upcoming7.count,
                         waitingCount: waiting.count,
                         conflictsCount: conflicts.count,
-                        interestConflictsCount: interestConflicts.count
+                        interestConflictsCount: interestConflicts.count,
+                        lawyerSoftHintsCount: lawyerSoftHints.count
                     )
 
                     if activeFilter != .all {
@@ -130,7 +131,7 @@ struct DeadlineInboxView: View {
                                         ? "案件集「\(focusedGroup?.name ?? "")」当前没有紧急事项。"
                                         : (store.caseFilter.isActive
                                             ? "当前侧栏筛选下没有紧急事项。"
-                                            : "所有\(store.vocabulary.allProjectsTitle)均在可控范围内。"))
+                                            : "\(store.vocabulary.allProjectsTitle)均在可控范围内。"))
                             )
                         } actions: {
                             if focusedGroup != nil {
@@ -213,7 +214,7 @@ struct DeadlineInboxView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 24)
                 .frame(maxWidth: .infinity)
-                .padding(.trailing, store.selectedNodeID != nil ? 344 : 0)
+                .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
             }
         }
         .navigationTitle("提醒总览")
@@ -348,9 +349,11 @@ struct DeadlineInboxView: View {
         upcoming7Count: Int,
         waitingCount: Int,
         conflictsCount: Int,
-        interestConflictsCount: Int
+        interestConflictsCount: Int,
+        lawyerSoftHintsCount: Int
     ) -> some View {
-        HStack(spacing: 12) {
+        let totalConflicts = conflictsCount + interestConflictsCount
+        return HStack(alignment: .top, spacing: 12) {
             kpiCard(
                 filter: .overdue,
                 title: "已逾期",
@@ -375,9 +378,10 @@ struct DeadlineInboxView: View {
             kpiCard(
                 filter: .conflicts,
                 title: "冲突预警",
-                count: conflictsCount + interestConflictsCount,
+                count: totalConflicts,
                 systemImage: "exclamationmark.triangle.fill",
-                accent: conflictsCount + interestConflictsCount > 0 ? .red : .secondary
+                accent: totalConflicts > 0 ? .red : (lawyerSoftHintsCount > 0 ? .orange : .secondary),
+                subtitle: lawyerSoftHintsCount > 0 ? "+\(lawyerSoftHintsCount) 提示" : nil
             )
             kpiCard(
                 filter: .waiting,
@@ -387,6 +391,7 @@ struct DeadlineInboxView: View {
                 accent: waitingCount > 0 ? .blue : .secondary
             )
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func kpiCard(
@@ -394,64 +399,24 @@ struct DeadlineInboxView: View {
         title: String,
         count: Int,
         systemImage: String,
-        accent: Color
+        accent: Color,
+        subtitle: String? = nil
     ) -> some View {
         let isSelected = activeFilter == filter
-
-        return Button {
+        return InboxKPICard(
+            title: title,
+            count: count,
+            subtitle: subtitle,
+            systemImage: systemImage,
+            accent: accent,
+            isSelected: isSelected,
+            cardSurfaceColor: cardSurfaceColor,
+            subtleBorderColor: subtleBorderColor
+        ) {
             withAnimation(.snappy(duration: 0.2)) {
                 activeFilter = isSelected ? .all : filter
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Spacer()
-                    if isSelected {
-                        Text("筛选中")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(accent)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(accent.opacity(0.14), in: Capsule())
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(count)")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(count > 0 ? accent : Color.primary)
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(cardSurfaceColor)
-                    .overlay {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(accent.opacity(0.08))
-                        }
-                    }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? accent.opacity(0.75) : subtleBorderColor,
-                        lineWidth: isSelected ? 1.5 : 1
-                    )
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(.plain)
     }
 
     private var activeFilterBanner: some View {
@@ -636,13 +601,27 @@ struct DeadlineInboxView: View {
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    conflictNodePill(nodeA, project: projectA)
-                    Image(systemName: "arrow.left.and.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    conflictNodePill(nodeB, project: projectB)
-                    Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        conflictNodePill(nodeA, project: projectA)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        conflictNodePill(nodeB, project: projectB)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        conflictNodePill(nodeA, project: projectA)
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 8)
+                            conflictNodePill(nodeB, project: projectB)
+                        }
+                    }
                 }
             }
         }
@@ -750,13 +729,27 @@ struct DeadlineInboxView: View {
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                HStack(spacing: 8) {
-                    interestConflictProjectPill(conflict.ourProjectID)
-                    Image(systemName: "arrow.left.and.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    interestConflictProjectPill(conflict.opposingProjectID)
-                    Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        interestConflictProjectPill(conflict.ourProjectID)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "arrow.left.and.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        interestConflictProjectPill(conflict.opposingProjectID)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        interestConflictProjectPill(conflict.ourProjectID)
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 8)
+                            interestConflictProjectPill(conflict.opposingProjectID)
+                        }
+                    }
                 }
             }
         }
@@ -766,7 +759,7 @@ struct DeadlineInboxView: View {
     private func interestConflictProjectPill(_ projectID: UUID) -> some View {
         if let project = store.project(with: projectID) {
             Button {
-                store.focusedProjectID = project.id
+                store.focusSingleCase(project.id)
                 store.selectedProjectID = project.id
                 store.requestedView = .list
             } label: {
@@ -1298,5 +1291,103 @@ struct DeadlineInboxView: View {
         default:
             return filter.title
         }
+    }
+}
+
+/// 自持有悬停态的晨间 KPI 卡片：防止单字竖排换行、等高对齐并提供克制悬停提亮与 `+N 提示` 副标。
+private struct InboxKPICard: View {
+    let title: String
+    let count: Int
+    let subtitle: String?
+    let systemImage: String
+    let accent: Color
+    let isSelected: Bool
+    let cardSurfaceColor: AnyShapeStyle
+    let subtleBorderColor: Color
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 4) {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Spacer(minLength: 4)
+                    if isSelected {
+                        Text("筛选中")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.14), in: Capsule())
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("\(count)")
+                            .font(.system(size: 25, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(count > 0 ? accent : Color.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                    }
+
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(cardSurfaceColor)
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(accent.opacity(0.09))
+                        } else if isHovered {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.primary.opacity(0.025))
+                        }
+                    }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isSelected
+                            ? accent.opacity(0.75)
+                            : (isHovered ? (count > 0 ? accent.opacity(0.36) : Color.primary.opacity(0.20)) : subtleBorderColor),
+                        lineWidth: isSelected ? 1.5 : 1
+                    )
+            }
+            .shadow(
+                color: .black.opacity(isHovered ? 0.08 : 0.02),
+                radius: isHovered ? 6 : 2,
+                y: isHovered ? 2 : 1
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

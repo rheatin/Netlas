@@ -40,6 +40,15 @@ struct GanttView: View {
     @State private var pendingStatutoryReschedule: PendingStatutoryReschedule?
     @State private var hoverDateModel = TimelineHoverDateModel()
     @AppStorage("netlas.ganttShowsNodeList") private var showsNodeList = true
+    @AppStorage(InspectorLayoutMetrics.widthStorageKey)
+    private var inspectorWidth: Double = InspectorLayoutMetrics.defaultWidth
+
+    private var effectiveInspectorInset: CGFloat {
+        InspectorLayoutMetrics.effectiveInset(
+            isOpen: store.selectedNodeID != nil,
+            storedWidth: inspectorWidth
+        )
+    }
 
     private var nodeListWidth: CGFloat {
         showsNodeList ? GanttLayout.headerWidth : 0
@@ -205,10 +214,6 @@ struct GanttView: View {
                         magnifyStart: $magnifyStart,
                         pendingAnchor: $pendingAnchor
                     ))
-
-                    LegendView()
-                        .padding(12)
-                        .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -221,6 +226,7 @@ struct GanttView: View {
                     )
                     .padding(.top, GanttLayout.weekHeaderHeight + 10)
                     .padding(.trailing, 14)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
                 .background(WarmCanvasBackground())
                 .overlay(alignment: .bottomTrailing) {
@@ -234,6 +240,9 @@ struct GanttView: View {
                                 layout: layout
                             )
                         },
+                        onResetZoom: {
+                            zoomBy(baseScale / max(pxPerDay, 0.1), viewport: proxy.size)
+                        },
                         onCenterFocus: {
                             centerOnFocus(
                                 nodes: scopedNodes,
@@ -242,45 +251,20 @@ struct GanttView: View {
                                 layout: layout,
                                 scrollProxy: scrollProxy
                             )
-                        }
+                        },
+                        canZoomOut: pxPerDay > scaleRange.lowerBound + 0.05,
+                        canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                     )
                     .padding(12)
-                    .offset(x: store.selectedNodeID != nil ? -348 : 0)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            showsNodeList.toggle()
-                        }
-                    } label: {
-                        Label(
-                            showsNodeList ? "收起节点列表" : "展开节点列表",
-                            systemImage: showsNodeList ? "sidebar.leading" : "sidebar.left"
-                        )
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(Color.secondary.opacity(0.20), lineWidth: 1)
-                        }
-                        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 12)
-                    .padding(.bottom, 64)
-                    .help(showsNodeList
-                        ? "收起左侧节点列表，让时间轴占满宽度"
-                        : "展开左侧节点列表")
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
                 .overlay(alignment: .top) {
                     TimelineOffscreenCueBar(
                         markers: viewportMarkers,
                         visibleXRange: {
                             let minX = scrollModel.offsetX - nodeListWidth
-                            return (minX, minX + proxy.size.width)
+                            let visibleWidth = max(1, proxy.size.width - effectiveInspectorInset)
+                            return (minX, minX + visibleWidth)
                         },
                         earlierHelp: "视口左侧还有更早的节点，点击跳到最早处",
                         laterHelp: "视口右侧还有更晚的节点，点击跳到最晚处",
@@ -311,6 +295,9 @@ struct GanttView: View {
                             )
                         }
                     )
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.leading, nodeListWidth)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                     .padding(.top, GanttLayout.weekHeaderHeight + 10)
                 }
                 .overlay {
@@ -322,7 +309,12 @@ struct GanttView: View {
                         scrollModel: scrollModel,
                         viewport: proxy.size,
                         pxPerDay: pxPerDay,
-                        headerWidth: nodeListWidth
+                        headerWidth: nodeListWidth,
+                        onCollapseNodeList: {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showsNodeList = false
+                            }
+                        }
                     ) {
                         if showsNodeList {
                             GanttVisibleRowHeaders(
@@ -338,6 +330,37 @@ struct GanttView: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .clipped()
                     .allowsHitTesting(showsNodeList)
+                }
+                .overlay(alignment: .topLeading) {
+                    if !showsNodeList {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showsNodeList = true
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sidebar.left")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("展开节点列表")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, GanttLayout.weekHeaderHeight + 10)
+                        .padding(.leading, 12)
+                        .help("展开左侧节点列表")
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    LegendView()
+                        .padding(.leading, nodeListWidth + 12)
+                        .padding(.bottom, 12)
+                        .padding(.trailing, effectiveInspectorInset + 178)
                 }
                 .navigationTitle("时间轴")
                 .onAppear {
@@ -1033,25 +1056,52 @@ private struct GanttGroupHeaderView: View {
     }
 }
 
-/// 滚动时固定于左上角的角落格。
+/// 滚动时固定于左上角的角落格：承载「案件与节点」标题与一键收起按钮，避免左下角与图例碰撞。
 private struct GanttStickyCornerHeader: View {
     let headerWidth: CGFloat
+    let onCollapse: () -> Void
+
+    @State private var isHovered = false
 
     var body: some View {
-        Rectangle()
-            .fill(Color(nsColor: .controlBackgroundColor))
-            .frame(width: headerWidth, height: GanttLayout.weekHeaderHeight)
-            .overlay(alignment: .trailing) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: 1)
+        HStack(spacing: 6) {
+            Text("案件与节点")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button(action: onCollapse) {
+                Image(systemName: "sidebar.leading")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isHovered ? .primary : .secondary)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        isHovered ? Color.primary.opacity(0.08) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
             }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(height: 1)
-            }
-            .zIndex(4)
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .help("收起左侧节点列表，让时间轴占满宽度")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .frame(width: headerWidth, height: GanttLayout.weekHeaderHeight)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.secondary.opacity(0.22))
+                .frame(width: 1)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                .frame(height: 1)
+        }
+        .zIndex(4)
     }
 }
 
@@ -1063,6 +1113,7 @@ private struct GanttFixedChrome<Content: View>: View {
     let viewport: CGSize
     let pxPerDay: CGFloat
     let headerWidth: CGFloat
+    let onCollapseNodeList: () -> Void
     let content: Content
 
     init(
@@ -1071,6 +1122,7 @@ private struct GanttFixedChrome<Content: View>: View {
         viewport: CGSize,
         pxPerDay: CGFloat,
         headerWidth: CGFloat,
+        onCollapseNodeList: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) {
         self.layout = layout
@@ -1078,6 +1130,7 @@ private struct GanttFixedChrome<Content: View>: View {
         self.viewport = viewport
         self.pxPerDay = pxPerDay
         self.headerWidth = headerWidth
+        self.onCollapseNodeList = onCollapseNodeList
         self.content = content()
     }
 
@@ -1107,7 +1160,10 @@ private struct GanttFixedChrome<Content: View>: View {
             }
 
             if headerWidth > 0 {
-                GanttStickyCornerHeader(headerWidth: headerWidth)
+                GanttStickyCornerHeader(
+                    headerWidth: headerWidth,
+                    onCollapse: onCollapseNodeList
+                )
             }
         }
     }

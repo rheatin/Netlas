@@ -143,20 +143,10 @@ struct NodeListView: View {
                 groupedList(
                     grouped: grouped,
                     now: now,
-                    activeSelectedIDs: activeSelectedIDs
-                )
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if isMultiSelectMode {
-                batchBar(
                     visibleIDs: visibleIDs,
                     activeSelectedIDs: activeSelectedIDs,
                     selectedNodes: selectedNodes
                 )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .onChange(of: visibleIDs) { _, newIDs in
@@ -199,25 +189,42 @@ struct NodeListView: View {
         .navigationTitle("列表")
     }
 
-    @ViewBuilder
+    private var listSelectionBinding: Binding<UUID?> {
+        Binding(
+            get: { isMultiSelectMode ? nil : store.selectedNodeID },
+            set: { newValue in
+                if !isMultiSelectMode {
+                    store.selectedNodeID = newValue
+                }
+            }
+        )
+    }
+
     private func groupedList(
         grouped: [(project: Project, nodes: [Node])],
         now: Date,
-        activeSelectedIDs: Set<UUID>
+        visibleIDs: Set<UUID>,
+        activeSelectedIDs: Set<UUID>,
+        selectedNodes: [Node]
     ) -> some View {
-        if isMultiSelectMode {
-            List {
-                groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
-            }
-            .scrollContentBackground(.hidden)
-            .background(WarmCanvasBackground())
-        } else {
-            List(selection: $store.selectedNodeID) {
-                groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
-            }
-            .scrollContentBackground(.hidden)
-            .background(WarmCanvasBackground())
+        List(selection: listSelectionBinding) {
+            groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isMultiSelectMode {
+                batchBar(
+                    visibleIDs: visibleIDs,
+                    activeSelectedIDs: activeSelectedIDs,
+                    selectedNodes: selectedNodes
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .background(WarmCanvasBackground())
     }
 
     @ViewBuilder
@@ -301,34 +308,48 @@ struct NodeListView: View {
 
             Spacer(minLength: 8)
 
-            Menu("改状态") {
+            CapsuleMenuButton(
+                title: "改状态",
+                arrowEdge: .top,
+                popoverMinWidth: 148,
+                isDisabled: activeSelectedIDs.isEmpty
+            ) { dismiss in
                 ForEach(NodeStatus.allCases) { status in
-                    Button {
+                    CapsuleMenuOptionRow(
+                        title: status.label,
+                        systemImage: status.systemImage,
+                        iconColor: status.color
+                    ) {
                         store.batchSetStatus(activeSelectedIDs, status: status)
-                    } label: {
-                        Label(status.label, systemImage: status.systemImage)
+                        dismiss()
                     }
                 }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(activeSelectedIDs.isEmpty)
 
-            Menu("顺延") {
+            CapsuleMenuButton(
+                title: "顺延",
+                arrowEdge: .top,
+                popoverMinWidth: 120,
+                isDisabled: activeSelectedIDs.isEmpty
+            ) { dismiss in
                 ForEach([1, 3, 7, -1], id: \.self) { days in
-                    Button(days > 0 ? "+\(days) 天" : "\(days) 天") {
+                    CapsuleMenuOptionRow(
+                        title: days > 0 ? "+\(days) 天" : "\(days) 天",
+                        systemImage: days > 0 ? "calendar.badge.plus" : "calendar.badge.minus"
+                    ) {
                         requestBatchShift(days, nodes: selectedNodes)
+                        dismiss()
                     }
                 }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(activeSelectedIDs.isEmpty)
 
             Button("删除", role: .destructive) {
                 pendingBatchDelete = true
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(activeSelectedIDs.isEmpty)
+            .opacity(activeSelectedIDs.isEmpty ? 0.45 : 1)
         }
         .font(.system(size: 12, weight: .medium))
         .padding(.horizontal, 14)
@@ -395,6 +416,10 @@ struct NodeListView: View {
             .padding(.vertical, 6)
             .frame(maxWidth: 260)
             .background(.regularMaterial, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -409,7 +434,7 @@ struct NodeListView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(filterTitle(filter))
-                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                                 if filter != .all && count > 0 {
                                     Text("\(count)")
                                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -418,13 +443,19 @@ struct NodeListView: View {
                             }
                             .foregroundStyle(isSelected ? Color.white : (count > 0 && filter != .all ? filter.tint : Color.secondary))
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .frame(height: 24)
                             .background(
                                 isSelected
                                     ? AnyShapeStyle(filter.tint)
                                     : AnyShapeStyle(.regularMaterial),
                                 in: Capsule()
                             )
+                            .overlay {
+                                if !isSelected {
+                                    Capsule()
+                                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
                     }
@@ -433,72 +464,44 @@ struct NodeListView: View {
 
             Spacer(minLength: 0)
 
-            Menu {
+            CapsuleMenuButton(
+                title: sortOption.title,
+                leadingSystemImage: "arrow.up.arrow.down",
+                isActive: sortOption != .startDate,
+                popoverMinWidth: 140
+            ) { dismiss in
                 ForEach(SortOption.allCases) { option in
-                    Button {
+                    CapsuleMenuOptionRow(
+                        title: option.title,
+                        isSelected: sortOption == option
+                    ) {
                         sortOption = option
-                    } label: {
-                        if sortOption == option {
-                            Label(option.title, systemImage: "checkmark")
-                        } else {
-                            Text(option.title)
-                        }
+                        dismiss()
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 12))
-                    Text(sortOption.title)
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
             .help("按开始时间、截止日、状态或名称排序")
 
-            Button {
+            CapsuleFilterToggle(
+                title: isMultiSelectMode ? "完成" : "多选",
+                leadingSystemImage: isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle",
+                isActive: isMultiSelectMode
+            ) {
                 withAnimation(.snappy(duration: 0.18)) {
                     isMultiSelectMode.toggle()
                     if !isMultiSelectMode { selectedNodeIDs = [] }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isMultiSelectMode
-                        ? "checkmark.circle.fill"
-                        : "checkmark.circle")
-                        .font(.system(size: 12))
-                    Text(isMultiSelectMode ? "完成" : "多选")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(isMultiSelectMode ? Color.accentColor : Color.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
             .help(isMultiSelectMode ? "退出多选模式" : "批量改状态、顺延或删除节点")
 
-            Button {
+            CapsuleFilterToggle(
+                title: "导出列表",
+                leadingSystemImage: "tablecells",
+                isActive: false,
+                isDisabled: !hasGroups
+            ) {
                 exportExcel(now: now)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "tablecells")
-                        .font(.system(size: 12))
-                    Text("导出列表")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.regularMaterial, in: Capsule())
             }
-            .buttonStyle(.plain)
-            .disabled(!hasGroups)
             .help("将当前筛选与排序下的节点明细导出为 Excel (.xlsx)")
 
             ScopeStatusCapsule(
@@ -509,6 +512,7 @@ struct NodeListView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
         .background(WarmCanvasBackground())
     }
 

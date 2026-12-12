@@ -27,6 +27,15 @@ struct NetworkGraphView: View {
     /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
     @State private var didInitialFit = false
     @State private var hoverDateModel = TimelineHoverDateModel()
+    @AppStorage(InspectorLayoutMetrics.widthStorageKey)
+    private var inspectorWidth: Double = InspectorLayoutMetrics.defaultWidth
+
+    private var effectiveInspectorInset: CGFloat {
+        InspectorLayoutMetrics.effectiveInset(
+            isOpen: store.selectedNodeID != nil,
+            storedWidth: inspectorWidth
+        )
+    }
 
     var body: some View {
         if store.data.projects.isEmpty {
@@ -180,6 +189,16 @@ struct NetworkGraphView: View {
                                         .zIndex(3)
                                 }
                             }
+
+                            // 横向滚动后原始泳道头移出视口时，在各泳道顶部 32pt 标题带内浮现案件胶囊；
+                            // 放在 ScrollView 同一内容坐标系中，严格位于所有节点卡上方且不受安全区偏移影响。
+                            NetworkFloatingLaneHeaders(
+                                layout: layout,
+                                scrollModel: scrollModel,
+                                projects: scopedProjects,
+                                nodesByProject: nodesByProject
+                            )
+                            .zIndex(4)
                         }
                         .frame(
                             minWidth: max(layout.size.width, proxy.size.width),
@@ -202,19 +221,9 @@ struct NetworkGraphView: View {
                         pendingAnchor: $pendingAnchor
                     ))
 
-                    // 横向滚动后原始泳道头会离开视口；这层浮动标签让案件名始终可见。
-                    // 不参与命中测试，滚轮/触控板事件直接穿透到画布。
-                    NetworkFloatingLaneHeaders(
-                        layout: layout,
-                        scrollModel: scrollModel,
-                        projects: scopedProjects,
-                        nodesByProject: nodesByProject,
-                        viewportHeight: proxy.size.height
-                    )
-
                     LegendView()
                         .padding(12)
-                        .padding(.trailing, store.selectedNodeID != nil ? 524 : 176)
+                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil, extra: 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -227,6 +236,7 @@ struct NetworkGraphView: View {
                     )
                     .padding(.top, NetworkLayout.axisHeight + 10)
                     .padding(.trailing, 14)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
                 .background(WarmCanvasBackground())
                 .overlay(alignment: .bottomTrailing) {
@@ -240,6 +250,9 @@ struct NetworkGraphView: View {
                                 layoutWidth: layout.size.width
                             )
                         },
+                        onResetZoom: {
+                            zoomBy(basePxPerDay / max(pxPerDay, 0.1), viewport: proxy.size)
+                        },
                         onCenterFocus: {
                             centerOnFocus(
                                 nodes: scopedNodes,
@@ -250,17 +263,20 @@ struct NetworkGraphView: View {
                                 scrollProxy: scrollProxy,
                                 animated: true
                             )
-                        }
+                        },
+                        canZoomOut: pxPerDay > scaleRange.lowerBound + 0.05,
+                        canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                     )
                     .padding(12)
-                    .offset(x: store.selectedNodeID != nil ? -348 : 0)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
                 .overlay(alignment: .top) {
                     TimelineOffscreenCueBar(
                         markers: cueMarkers,
                         visibleXRange: {
                             let visible = scrollModel.visibleRect
-                            return visible.width > 0 ? (visible.minX, visible.maxX) : nil
+                            let usableWidth = max(1, visible.width - effectiveInspectorInset)
+                            return visible.width > 0 ? (visible.minX, visible.minX + usableWidth) : nil
                         },
                         earlierHelp: "视口左侧还有更早的节点，点击跳转",
                         laterHelp: "视口右侧还有更晚的节点，点击跳转",
@@ -285,6 +301,8 @@ struct NetworkGraphView: View {
                             )
                         }
                     )
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                     .padding(.top, NetworkLayout.axisHeight + 10)
                 }
                 .overlay {
@@ -794,6 +812,7 @@ private struct NetworkVisibleLanesLayer: View {
     var body: some View {
         let virtualize = layout.placed.count > 60
         let (minY, maxY) = scrollModel.verticalRange(virtualize: virtualize)
+        let hideInlineForFloating = max(0, scrollModel.visibleRect.minX) > NetworkFloatingLaneHeaders.inlineHeaderHideThreshold
 
         ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
             if !virtualize || (rect.maxY >= minY && rect.minY <= maxY),
@@ -813,52 +832,58 @@ private struct NetworkVisibleLanesLayer: View {
                 )
                 .frame(height: NetworkLayout.laneLabelHeight, alignment: .leading)
                 .offset(x: rect.minX, y: rect.minY)
+                .opacity(hideInlineForFloating ? 0 : 1)
+                .allowsHitTesting(!hideInlineForFloating)
             }
         }
     }
 }
 
-/// 横向滚动后的浮动案件名：原始泳道头会随内容移出视口，
-/// 这层只读滚动偏移、不参与命中测试，因此不会阻挡画布滚动。
+/// 横向滚动后的浮动案件名：与泳道/卡片共享同一 ScrollView 内容坐标系，
+/// 严格落在每条泳道顶部 32pt 标题带内（永远位于节点卡 minY 上方），
+/// 且仅在横向滚动将原始泳道标题推出视口（>160pt）或纵向滚动将泳道头推出顶缘时显现。
 private struct NetworkFloatingLaneHeaders: View {
+    static let inlineHeaderHideThreshold: CGFloat = 160
+
     let layout: NetworkLayout.Result
     let scrollModel: TimelineScrollModel
     let projects: [Project]
     let nodesByProject: [UUID: [Node]]
-    let viewportHeight: CGFloat
 
     var body: some View {
         let visible = scrollModel.visibleRect
-        // 视口顶端所在的泳道：它自己的标题一旦滚出视口，就把胶囊钉在顶部，
-        // 这样纵向滚在高泳道中间也不会忘记自己正在看哪个案件。
+        let scrollX = max(0, visible.minX)
+        let scrollY = max(0, visible.minY)
+        let visibleMaxY = visible.maxY
+        // 视口顶端所在的泳道：当它自己的标题滚出顶部且下方仍有节点卡可见时，钉在顶缘。
         let topLaneIndex = layout.laneRects.indices.first {
-            visible.minY < layout.laneRects[$0].maxY
+            scrollY < layout.laneRects[$0].maxY
         }
-        // 时间轴刻度带还在视口内时钉在它下方，滚过之后贴到顶。
-        let pinY = max(6, NetworkLayout.axisHeight - visible.minY + 6)
+        let pinY = max(scrollY + 6, NetworkLayout.axisHeight + 4)
 
         ZStack(alignment: .topLeading) {
             if visible.width > 0 {
                 ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
                     if let projectIndex = layout.laneProjectIndices[safe: index],
                        let project = projects[safe: projectIndex] {
-                        let screenY = rect.minY - visible.minY
-                        let headerAbove = index == topLaneIndex && screenY < -2
-                        // 横向滚动后原始泳道头会离开视口，这时每条泳道各挂一枚浮动胶囊。
-                        let floatingUnderScroll = visible.minX > 12
-                            && screenY < viewportHeight + 40
-                            && screenY + rect.height > -40
-                        if headerAbove || floatingUnderScroll {
+                        let headerBandY = rect.minY + 4
+                        let headerAbove = index == topLaneIndex
+                            && rect.minY < scrollY - 4
+                            && rect.maxY > scrollY + NetworkLayout.laneLabelHeight + 28
+                        let floatingUnderHorizontalScroll = scrollX > Self.inlineHeaderHideThreshold
+                            && rect.minY >= scrollY - 4
+                            && rect.minY < visibleMaxY - NetworkLayout.laneLabelHeight
+                        if headerAbove || floatingUnderHorizontalScroll {
                             pill(project: project)
-                                .offset(x: 8, y: headerAbove ? pinY : max(6, screenY + 6))
+                                .offset(
+                                    x: scrollX + 8,
+                                    y: headerAbove ? pinY : headerBandY
+                                )
                         }
                     }
                 }
             }
         }
-        // 铺满视口：否则这个 ZStack 会收缩成胶囊大小，被父级 ZStack(.bottomLeading)
-        // 锚到左下角，浮动标签就永远落在屏幕外。
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 
@@ -866,7 +891,7 @@ private struct NetworkFloatingLaneHeaders: View {
         HStack(spacing: 5) {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(project.displayColor)
-                .frame(width: 3, height: 14)
+                .frame(width: 3, height: 12)
             Text(project.name)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.primary)
@@ -879,16 +904,16 @@ private struct NetworkFloatingLaneHeaders: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4.5)
+        .padding(.vertical, 3.5)
         .background(
-            Color(nsColor: .windowBackgroundColor).opacity(0.94),
+            Color(nsColor: .windowBackgroundColor),
             in: Capsule()
         )
         .overlay {
             Capsule()
                 .strokeBorder(project.displayColor.opacity(0.42), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+        .shadow(color: .black.opacity(0.14), radius: 4, y: 1.5)
     }
 }
 

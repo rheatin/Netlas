@@ -378,32 +378,50 @@ struct RelationGraphView: View {
 
     private var controlBar: some View {
         ViewThatFits(in: .horizontal) {
-            controlBarContent(showSummary: true)
-            controlBarContent(showSummary: false)
+            controlBarContent(showSummary: true, scrollableFilters: false)
+            controlBarContent(showSummary: false, scrollableFilters: false)
+            controlBarContent(showSummary: false, scrollableFilters: true)
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .frame(height: 40)
         .background(.regularMaterial)
         .overlay(alignment: .bottom) {
-            Divider().opacity(0.45)
+            Divider().opacity(0.55)
         }
     }
 
-    private func controlBarContent(showSummary: Bool) -> some View {
+    private func controlBarContent(showSummary: Bool, scrollableFilters: Bool) -> some View {
         HStack(spacing: 6) {
             perspectivePicker
-            if isCaseMode {
-                scopePicker
-            }
-            layoutPicker
-            archiveToggle
-            if isCaseMode {
-                partyLinksToggle
-            }
-            linkKindMenu
-            Spacer(minLength: 8)
-            if showSummary {
-                scopeSummary
+            if scrollableFilters {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if isCaseMode {
+                            scopePicker
+                        }
+                        layoutPicker
+                        archiveToggle
+                        if isCaseMode {
+                            partyLinksToggle
+                        }
+                        linkKindMenu
+                    }
+                }
+            } else {
+                if isCaseMode {
+                    scopePicker
+                }
+                layoutPicker
+                archiveToggle
+                if isCaseMode {
+                    partyLinksToggle
+                }
+                linkKindMenu
+                Spacer(minLength: 8)
+                if showSummary {
+                    scopeSummary
+                }
             }
         }
     }
@@ -448,87 +466,77 @@ struct RelationGraphView: View {
     }
 
     private var archiveToggle: some View {
-        filterTogglePill(
-            isOn: $includeArchived,
-            systemImage: "archivebox",
+        CapsuleFilterToggle(
             title: "穿透归档",
-            iconTint: .orange,
-            bgTint: .primary,
-            bgOpacity: 0.10,
-            borderTint: .primary,
-            borderOnOpacity: 0.10,
-            helpOn: "当前会穿透显示历史归档关联项",
-            helpOff: "当前隐藏历史归档关联项"
-        )
+            leadingSystemImage: "archivebox",
+            isActive: includeArchived,
+            accentColor: .orange,
+            iconColor: .orange
+        ) {
+            includeArchived.toggle()
+        }
+        .help(includeArchived ? "当前会穿透显示历史归档关联项" : "当前隐藏历史归档关联项")
     }
 
     private var partyLinksToggle: some View {
-        filterTogglePill(
-            isOn: $includePartyLinks,
-            systemImage: "person.2.fill",
+        CapsuleFilterToggle(
             title: "含当事人关联",
-            iconTint: .teal,
-            bgTint: .teal,
-            bgOpacity: 0.12,
-            borderTint: .teal,
-            borderOnOpacity: 0.22,
-            helpOn: "当前显示共享当事人与 1 跳人员关系合成的跨案连线",
-            helpOff: "当前隐藏共享当事人与人员关系合成连线"
-        )
-    }
-
-    private func filterTogglePill(
-        isOn: Binding<Bool>,
-        systemImage: String,
-        title: String,
-        iconTint: Color,
-        bgTint: Color,
-        bgOpacity: Double,
-        borderTint: Color,
-        borderOnOpacity: Double,
-        helpOn: String,
-        helpOff: String
-    ) -> some View {
-        let active = isOn.wrappedValue
-        return Button { isOn.wrappedValue.toggle() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: systemImage)
-                    .foregroundStyle(active ? iconTint : .secondary)
-                Text(title)
-                    .foregroundStyle(active ? .primary : .secondary)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(active ? bgTint.opacity(bgOpacity) : .clear, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(borderTint.opacity(active ? borderOnOpacity : 0.12), lineWidth: 1)
-            }
+            leadingSystemImage: "person.2.fill",
+            isActive: includePartyLinks,
+            accentColor: .teal,
+            iconColor: .teal
+        ) {
+            includePartyLinks.toggle()
         }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help(active ? helpOn : helpOff)
+        .help(includePartyLinks
+            ? "当前显示共享当事人与 1 跳人员关系合成的跨案连线"
+            : "当前隐藏共享当事人与人员关系合成连线")
     }
 
     private var linkKindMenu: some View {
-        Menu {
-            Button("全部类型") {
+        let isFiltered = allowedLinkKinds.count < LinkKind.allCases.count
+        return CapsuleMenuButton(
+            title: linkKindMenuTitle,
+            leadingSystemImage: "line.3.horizontal.decrease.circle",
+            isActive: isFiltered,
+            popoverMinWidth: 168
+        ) { dismiss in
+            CapsuleMenuOptionRow(
+                title: "全部类型",
+                isSelected: allowedLinkKinds.count == LinkKind.allCases.count
+            ) {
                 allowedLinkKinds = Set(LinkKind.allCases)
+                dismiss()
             }
-            Divider()
+            Divider().padding(.vertical, 2)
             ForEach(LinkKind.allCases) { kind in
-                Toggle(isOn: linkKindBinding(for: kind)) {
-                    Label(kind.label, systemImage: kind.systemImage)
+                CapsuleMenuOptionRow(
+                    title: kind.label,
+                    systemImage: kind.systemImage,
+                    iconColor: menuKindAccent(kind),
+                    isSelected: allowedLinkKinds.contains(kind)
+                ) {
+                    if allowedLinkKinds.contains(kind) {
+                        allowedLinkKinds.remove(kind)
+                    } else {
+                        allowedLinkKinds.insert(kind)
+                    }
                 }
             }
-        } label: {
-            Label(linkKindMenuTitle, systemImage: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
         .help("筛选关系类型")
+    }
+
+    private func menuKindAccent(_ kind: LinkKind) -> Color {
+        switch kind {
+        case .dependency: return .secondary
+        case .sharedEvidence: return .teal
+        case .conflict: return .red
+        case .reference:
+            return colorScheme == .dark
+                ? Color(red: 0.64, green: 0.66, blue: 1.0)
+                : .indigo
+        }
     }
 
     private var linkKindMenuTitle: String {
@@ -539,19 +547,6 @@ struct RelationGraphView: View {
             return only.label
         }
         return "\(allowedLinkKinds.count) 类关联"
-    }
-
-    private func linkKindBinding(for kind: LinkKind) -> Binding<Bool> {
-        Binding(
-            get: { allowedLinkKinds.contains(kind) },
-            set: { isOn in
-                if isOn {
-                    allowedLinkKinds.insert(kind)
-                } else {
-                    allowedLinkKinds.remove(kind)
-                }
-            }
-        )
     }
 
     private var scopeSummary: some View {
@@ -657,16 +652,30 @@ struct RelationGraphView: View {
                                     animated: true
                                 )
                             },
+                            onResetZoom: {
+                                applyZoom(
+                                    1.0,
+                                    anchor: viewportCenterContentPoint(
+                                        viewport: proxy.size,
+                                        layout: currentLayout
+                                    ),
+                                    viewportAnchor: .center,
+                                    scrollProxy: scrollProxy,
+                                    animated: true
+                                )
+                            },
                             onCenterFocus: {
                                 centerFocus(
                                     viewport: proxy.size,
                                     scrollProxy: scrollProxy,
                                     animated: true
                                 )
-                            }
+                            },
+                            canZoomOut: zoom > 0.22 + 0.005,
+                            canZoomIn: zoom < 2.20 - 0.005
                         )
                         .padding(12)
-                        .offset(x: store.selectedNodeID != nil ? -348 : 0)
+                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -1251,6 +1260,7 @@ struct RelationGraphView: View {
         return ForEach(layout.edges.filter { shouldShowPill(for: $0.edge) }) { routed in
             let accent = pillAccent(for: routed.edge)
             let pillY = edgePillY(for: routed, placedByID: placedByID)
+            let maxWidth = edgePillMaxWidth(for: routed, placedByID: placedByID)
 
             HStack(spacing: 4) {
                 Image(systemName: routed.edge.kind.systemImage)
@@ -1264,16 +1274,39 @@ struct RelationGraphView: View {
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .frame(maxWidth: 144, alignment: .leading)
             .background(edgePillBackground, in: Capsule())
             .overlay {
                 Capsule().strokeBorder(accent.opacity(0.55), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.10), radius: 4, y: 1.5)
+            .frame(maxWidth: maxWidth, alignment: .center)
             .position(x: routed.labelPoint.x, y: pillY)
             .zIndex(4)
             .allowsHitTesting(false)
         }
+    }
+
+    private func edgePillMaxWidth(
+        for routed: RoutedRelationEdge,
+        placedByID: [UUID: PlacedRelationItem]
+    ) -> CGFloat {
+        guard let source = placedByID[routed.edge.sourceID],
+              let target = placedByID[routed.edge.targetID],
+              source.item.side != .lateral,
+              target.item.side != .lateral else {
+            return 220
+        }
+        // 横向相邻列之间的直线边，把胶囊宽度限制在两卡净空内，避免压住左右卡片；
+        // 顶部绕行弧线或纵向边不受两卡净空限制，完整使用 220pt。
+        let topClearOfCards = routed.labelPoint.y < min(source.rect.minY, target.rect.minY) - 6
+        if topClearOfCards {
+            return 220
+        }
+        let horizontalGap = max(target.rect.minX - source.rect.maxX, source.rect.minX - target.rect.maxX)
+        if horizontalGap > 40 {
+            return min(220, max(116, horizontalGap - 14))
+        }
+        return 220
     }
 
     private func edgePillY(
@@ -1424,6 +1457,7 @@ struct RelationGraphView: View {
         .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
         .allowsHitTesting(false)
     }
 }
@@ -1520,15 +1554,15 @@ private struct RelationCardView: View {
                 Label("切到\(projectNoun)级图谱", systemImage: "briefcase")
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if isHovered && lod == .detail {
+        .overlay(alignment: .topTrailing) {
+            if isHovered && lod == .detail && !isCenter {
                 Button(action: onRecenter) {
                     Label("设为中心", systemImage: "scope")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
-                        .background(.thinMaterial, in: Capsule())
+                        .background(.regularMaterial, in: Capsule())
                         .overlay {
                             Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 0.75)
                         }
@@ -1606,7 +1640,7 @@ private struct RelationCardView: View {
 
                 if item.isPerson {
                     indicator(
-                        systemImage: item.personKind == .natural ? "person.fill" : "building.2.fill",
+                        systemImage: personIcon,
                         color: accent
                     )
                     if item.conflictCount > 0 {
@@ -1691,7 +1725,7 @@ private struct RelationCardView: View {
     private var headerRow: some View {
         HStack(spacing: 5) {
             if item.isPerson {
-                Image(systemName: item.personKind == .natural ? "person.fill" : "building.2.fill")
+                Image(systemName: personIcon)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(accent)
             } else {
@@ -1726,7 +1760,7 @@ private struct RelationCardView: View {
         }
     }
 
-    private var personIcon: String { item.personKind == .natural ? "person.fill" : "building.2.fill" }
+    private var personIcon: String { item.personKind?.systemImage ?? "person.fill" }
 
     private var personKindBadge: some View {
         capsuleBadge(icon: personIcon, text: item.personKind?.label ?? "人员", tint: accent)

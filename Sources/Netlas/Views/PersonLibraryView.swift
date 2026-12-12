@@ -439,42 +439,19 @@ struct PersonLibraryView: View {
 
                     Spacer(minLength: 10)
 
-                    HStack(spacing: 8) {
-                        Button {
-                            commitEditsIfDirty(forPersonID: person.id)
-                            store.focusPersonInRelationGraph(person.id)
-                        } label: {
-                            Label("在关系图谱查看", systemImage: "network")
+                    let hasCases = store.caseCount(forPerson: person.id) > 0
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            filterCasesButton(for: person, disabled: !hasCases)
+                            viewInGraphButton(for: person)
+                            deletePersonButton
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-
-                        Button(role: .destructive) {
-                            showDeleteConfirm = true
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-                        .confirmationDialog(
-                            "删除人员「\(person.name)」？",
-                            isPresented: $showDeleteConfirm,
-                            titleVisibility: .visible
-                        ) {
-                            Button("删除并移除引用", role: .destructive) {
-                                editingPersonID = nil
-                                store.deletePerson(id: person.id)
-                                store.selectedPersonID = nil
+                        VStack(alignment: .trailing, spacing: 6) {
+                            HStack(spacing: 6) {
+                                filterCasesButton(for: person, disabled: !hasCases)
+                                viewInGraphButton(for: person)
                             }
-                            Button("取消", role: .cancel) {}
-                        } message: {
-                            if affectedNames.isEmpty {
-                                Text("该人员未被任何案件引用，删除后同时移除涉及他的人员关系。")
-                            } else {
-                                Text("该人员被 \(affectedNames.count) 个案件引用：\(affectedNames.joined(separator: "、"))。删除后这些案件中的当事人/经办人员引用与涉及他的人员关系将一并移除。")
-                            }
+                            deletePersonButton
                         }
                     }
                 }
@@ -501,6 +478,61 @@ struct PersonLibraryView: View {
             }
             .padding(16)
         }
+        .confirmationDialog(
+            "删除人员「\(person.name)」？",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("删除并移除引用", role: .destructive) {
+                editingPersonID = nil
+                store.deletePerson(id: person.id)
+                store.selectedPersonID = nil
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if affectedNames.isEmpty {
+                Text("该人员未被任何案件引用，删除后同时移除涉及他的人员关系。")
+            } else {
+                Text("该人员被 \(affectedNames.count) 个案件引用：\(affectedNames.joined(separator: "、"))。删除后这些案件中的当事人/经办人员引用与涉及他的人员关系将一并移除。")
+            }
+        }
+    }
+
+    private func filterCasesButton(for person: Person, disabled: Bool) -> some View {
+        Button {
+            commitEditsIfDirty(forPersonID: person.id)
+            store.filterByPerson(person.id, switchToWorkspace: true)
+        } label: {
+            Label("筛选此人案件", systemImage: "line.3.horizontal.decrease.circle")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(disabled)
+        .help(disabled ? "该人员暂未关联案件" : "在工作台按此人筛选全部关联案件")
+    }
+
+    private func viewInGraphButton(for person: Person) -> some View {
+        Button {
+            commitEditsIfDirty(forPersonID: person.id)
+            store.focusPersonInRelationGraph(person.id)
+        } label: {
+            Label("在关系图谱查看", systemImage: "network")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+    }
+
+    private var deletePersonButton: some View {
+        Button(role: .destructive) {
+            showDeleteConfirm = true
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
     }
 
     private func heroMetaPill(icon: String, text: String) -> some View {

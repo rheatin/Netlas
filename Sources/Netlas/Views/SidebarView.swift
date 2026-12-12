@@ -10,6 +10,7 @@ struct SidebarView: View {
 
     @State private var lastNonInboxView: AppView = .network
     @FocusState private var isSearchFocused: Bool
+    @State private var showFilterPopover = false
     @State private var showNewProjectSheet = false
     @State private var pendingDeleteProject: Project?
     @State private var isMultiSelectMode = false
@@ -23,10 +24,13 @@ struct SidebarView: View {
         let statsByProject = projectNodeStatsByID(now: now)
         let focusedGroup = store.activeCaseGroup
 
-        let availableUnits = unitItems(from: activeCases)
-        let availableBusinessProjects = store.availableBusinessProjects(in: activeCases)
-        let availableStages = store.availableCaseStages()
-        let unassignedActiveCount = activeCases.filter {
+        let dimensionPool = store.caseFilter.statusFilter == .includingArchived
+            ? store.data.projects
+            : activeCases
+        let availableUnits = unitItems(from: dimensionPool)
+        let availableBusinessProjects = store.availableBusinessProjects(in: dimensionPool)
+        let availableStages = store.availableCaseStages(in: dimensionPool)
+        let unassignedCount = dimensionPool.filter {
             projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
         }.count
         let visibleActiveCases: [Project] = {
@@ -41,14 +45,23 @@ struct SidebarView: View {
             }
         }()
         let visibleArchivedCases: [Project] = {
+            let applyStatus = store.caseFilter.statusFilter != .allActive
             if let focusedGroup {
                 let archivedByID = Dictionary(uniqueKeysWithValues: archivedCases.map { ($0.id, $0) })
                 return focusedGroup.projectIDs.compactMap { archivedByID[$0] }.filter {
-                    store.projectMatchesCaseFilter($0, applyingSelection: false)
+                    store.projectMatchesCaseFilter(
+                        $0,
+                        applyingSelection: false,
+                        applyingStatus: applyStatus
+                    )
                 }
             }
             return archivedCases.filter {
-                store.projectMatchesCaseFilter($0, applyingSelection: false)
+                store.projectMatchesCaseFilter(
+                    $0,
+                    applyingSelection: false,
+                    applyingStatus: applyStatus
+                )
             }
         }()
         let urgentCount = store.urgentBadgeCount(now: now)
@@ -161,14 +174,16 @@ struct SidebarView: View {
                 }
             } header: {
                 activeSectionHeader(
-                    activeCount: focusedGroup == nil ? activeCases.count : visibleActiveCases.count
+                    activeCount: (focusedGroup == nil && !store.caseFilter.hasFilterCriteria)
+                        ? activeCases.count
+                        : visibleActiveCases.count
                 )
             }
 
-            if !archivedCases.isEmpty && (store.caseFilter.isActive || !visibleArchivedCases.isEmpty) {
+            if !visibleArchivedCases.isEmpty {
                 Section {
                     DisclosureGroup(
-                        "\(store.vocabulary.archivedProjectsTitle) (\(focusedGroup == nil ? archivedCases.count : visibleArchivedCases.count))",
+                        "\(store.vocabulary.archivedProjectsTitle) (\(visibleArchivedCases.count))",
                         isExpanded: store.caseFilter.hasFilterCriteria
                             ? Binding.constant(true)
                             : $store.showArchivedProjects
@@ -219,10 +234,13 @@ struct SidebarView: View {
                     if !store.data.projects.isEmpty {
                         filterControlsBar(
                             availableUnits: availableUnits,
-                            unassignedCount: unassignedActiveCount,
+                            unassignedCount: unassignedCount,
                             availableBusinessProjects: availableBusinessProjects,
                             availableStages: availableStages
                         )
+                        if store.caseFilter.activePopoverCriteriaCount > 0 {
+                            activeFilterChipsStrip
+                        }
                     }
                 }
                 .onboardingTourAnchor(.sidebarFilters)
@@ -356,119 +374,121 @@ struct SidebarView: View {
         availableBusinessProjects: [(name: String, count: Int)],
         availableStages: [(stage: String, count: Int)]
     ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let popoverCount = store.caseFilter.activePopoverCriteriaCount
+        return HStack(spacing: 6) {
+            SidebarFilterTriggerButton(
+                title: popoverCount > 0 ? "筛选 · \(popoverCount)" : "筛选",
+                isActive: popoverCount > 0,
+                isPresented: $showFilterPopover
+            ) {
+                SidebarFilterPopover(
+                    store: store,
+                    availableUnits: availableUnits,
+                    unassignedCount: unassignedCount,
+                    availableBusinessProjects: availableBusinessProjects,
+                    availableStages: availableStages,
+                    onDismiss: { showFilterPopover = false }
+                )
+            }
+            .help("按时间范围、涉及人员、办理状态与案件维度全局筛选")
+
+            CapsuleFilterToggle(
+                title: "仅待办",
+                isActive: store.caseFilter.onlyWithActionableNodes,
+                horizontalPadding: 9
+            ) {
+                store.caseFilter.onlyWithActionableNodes.toggle()
+            }
+            .help("仅显示有未完成节点的案件")
+
+            Spacer(minLength: 4)
+
+            if store.caseFilter.hasFilterCriteria {
+                Button("重置") {
+                    store.resetCaseFilter()
+                    isMultiSelectMode = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .fixedSize()
+                .help("清除所有筛选条件并恢复全部在办案件")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, popoverCount > 0 ? 6 : 7)
+    }
+
+    private var activeFilterChipsStrip: some View {
+        let personNameMap = store.personNameMap
+        let sortedPersonIDs = store.caseFilter.personIDs.sorted { lhs, rhs in
+            let lName = personNameMap[lhs] ?? ""
+            let rName = personNameMap[rhs] ?? ""
+            if lName != rName { return lName.localizedStandardCompare(rName) == .orderedAscending }
+            return uuidLessThan(lhs, rhs)
+        }
+
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                if !availableUnits.isEmpty || unassignedCount > 0 {
-                    CapsuleMenuButton(
-                        title: unitFilterLabel,
-                        isActive: store.caseFilter.unit != nil,
-                        maxTextWidth: 74,
-                        horizontalPadding: 7,
-                        popoverMinWidth: 184
-                    ) { dismiss in
-                        CapsuleMenuOptionRow(
-                            title: "全部单位",
-                            isSelected: store.caseFilter.unit == nil
-                        ) {
-                            store.caseFilter.unit = nil
-                            dismiss()
-                        }
-                        if !availableUnits.isEmpty {
-                            Divider().padding(.vertical, 2)
-                            ForEach(availableUnits) { item in
-                                CapsuleMenuOptionRow(
-                                    title: item.unit,
-                                    trailingText: "\(item.count)",
-                                    isSelected: store.caseFilter.unit == item.unit
-                                ) {
-                                    store.caseFilter.unit = item.unit
-                                    dismiss()
-                                }
-                            }
-                        }
-                        if unassignedCount > 0 {
-                            Divider().padding(.vertical, 2)
-                            CapsuleMenuOptionRow(
-                                title: "未填单位",
-                                trailingText: "\(unassignedCount)",
-                                isSelected: store.caseFilter.unit == SidebarCaseFilter.unassignedUnitKey
-                            ) {
-                                store.caseFilter.unit = SidebarCaseFilter.unassignedUnitKey
-                                dismiss()
-                            }
-                        }
+                if let timeSummary = store.caseFilter.timeFilterSummary() {
+                    let chipTitle = store.caseFilter.timeBasis == .registrationDate
+                        ? "登记·\(timeSummary)"
+                        : timeSummary
+                    SidebarActiveFilterChip(
+                        systemImage: "calendar",
+                        title: chipTitle
+                    ) {
+                        store.caseFilter.timePreset = .all
+                        store.caseFilter.customStartDate = nil
+                        store.caseFilter.customEndDate = nil
                     }
-                    .help("按登记单位筛选")
                 }
 
-                if !availableBusinessProjects.isEmpty {
-                    CapsuleMenuButton(
-                        title: store.caseFilter.businessProject ?? "项目",
-                        isActive: store.caseFilter.businessProject != nil,
-                        maxTextWidth: 74,
-                        horizontalPadding: 7,
-                        popoverMinWidth: 204
-                    ) { dismiss in
-                        CapsuleMenuOptionRow(
-                            title: "全部项目",
-                            isSelected: store.caseFilter.businessProject == nil
-                        ) {
-                            store.caseFilter.businessProject = nil
-                            dismiss()
-                        }
-                        Divider().padding(.vertical, 2)
-                        ForEach(availableBusinessProjects, id: \.name) { item in
-                            CapsuleMenuOptionRow(
-                                title: item.name,
-                                trailingText: "\(item.count)",
-                                isSelected: store.caseFilter.businessProject == item.name
-                            ) {
-                                store.caseFilter.businessProject = item.name
-                                dismiss()
-                            }
-                        }
+                ForEach(sortedPersonIDs, id: \.self) { personID in
+                    let person = store.person(id: personID)
+                    SidebarActiveFilterChip(
+                        systemImage: person?.kind.systemImage ?? "person",
+                        title: person?.name ?? personNameMap[personID] ?? "未知人员"
+                    ) {
+                        store.caseFilter.personIDs.remove(personID)
                     }
-                    .help("按涉案工程 / 业务项目筛选")
                 }
 
-                if !availableStages.isEmpty {
-                    CapsuleMenuButton(
-                        title: store.caseFilter.stage ?? "阶段",
-                        isActive: store.caseFilter.stage != nil,
-                        maxTextWidth: 74,
-                        horizontalPadding: 7,
-                        popoverMinWidth: 172
-                    ) { dismiss in
-                        CapsuleMenuOptionRow(
-                            title: "全部阶段",
-                            isSelected: store.caseFilter.stage == nil
-                        ) {
-                            store.caseFilter.stage = nil
-                            dismiss()
-                        }
-                        Divider().padding(.vertical, 2)
-                        ForEach(availableStages, id: \.stage) { item in
-                            CapsuleMenuOptionRow(
-                                title: item.stage,
-                                trailingText: "\(item.count)",
-                                isSelected: store.caseFilter.stage == item.stage
-                            ) {
-                                store.caseFilter.stage = item.stage
-                                dismiss()
-                            }
-                        }
+                if store.caseFilter.statusFilter != .allActive {
+                    SidebarActiveFilterChip(
+                        systemImage: "flag",
+                        title: store.caseFilter.statusFilter.label
+                    ) {
+                        store.caseFilter.statusFilter = .allActive
                     }
-                    .help("按案件阶段筛选")
                 }
 
-                CapsuleFilterToggle(
-                    title: "仅待办",
-                    isActive: store.caseFilter.onlyWithActionableNodes,
-                    horizontalPadding: 7
-                ) {
-                    store.caseFilter.onlyWithActionableNodes.toggle()
+                if let unit = store.caseFilter.unit {
+                    SidebarActiveFilterChip(
+                        systemImage: "building.2",
+                        title: unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
+                    ) {
+                        store.caseFilter.unit = nil
+                    }
                 }
-                .help("仅显示有未完成节点的案件")
+
+                if let businessProject = store.caseFilter.businessProject {
+                    SidebarActiveFilterChip(
+                        systemImage: "folder",
+                        title: businessProject
+                    ) {
+                        store.caseFilter.businessProject = nil
+                    }
+                }
+
+                if let stage = store.caseFilter.stage {
+                    SidebarActiveFilterChip(
+                        systemImage: "list.number",
+                        title: stage
+                    ) {
+                        store.caseFilter.stage = nil
+                    }
+                }
             }
             .padding(.horizontal, 10)
         }
@@ -516,18 +536,6 @@ struct SidebarView: View {
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("退出多选模式")
-            }
-
-            if store.caseFilter.isActive {
-                Button("清除") {
-                    store.resetCaseFilter()
-                    isMultiSelectMode = false
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .fixedSize()
-                .help("清除侧栏筛选并恢复全部在办案件")
             }
         }
         .padding(.horizontal, 12)
@@ -755,11 +763,6 @@ struct SidebarView: View {
         .onboardingTourAnchor(.multiSelect)
     }
 
-    private var unitFilterLabel: String {
-        guard let unit = store.caseFilter.unit else { return "单位" }
-        return unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
-    }
-
     private func caseRowSubtitle(for project: Project) -> String? {
         let primary = project.effectiveCaseNumber
             ?? project.businessProject.trimmedNonEmpty
@@ -893,6 +896,829 @@ private struct SidebarUnitItem: Identifiable {
     let unit: String
     let count: Int
     var id: String { unit }
+}
+
+/// 侧栏顶部「筛选」24pt 胶囊触发按钮（与 `CapsuleMenuButton` 几何、描边与悬停态完全一致）。
+private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
+    let title: String
+    let isActive: Bool
+    @Binding var isPresented: Bool
+    @ViewBuilder let popoverContent: () -> PopoverContent
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+
+                Text(title)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.84))
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.accentColor.opacity(0.85) : Color.secondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(
+                Capsule().fill(
+                    isActive
+                        ? Color.accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
+                        : Color.primary.opacity(isHovered || isPresented ? 0.09 : 0.055)
+                )
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isActive
+                        ? Color.accentColor.opacity(0.38)
+                        : Color.primary.opacity(isHovered || isPresented ? 0.18 : 0.11),
+                    lineWidth: 1
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            popoverContent()
+        }
+    }
+}
+
+/// 侧栏已激活筛选条件的可移除 22pt 胶囊标签。
+private struct SidebarActiveFilterChip: View {
+    let systemImage: String
+    let title: String
+    let onRemove: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onRemove) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor.opacity(0.88))
+
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 148, alignment: .leading)
+
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color.accentColor.opacity(isHovered ? 1 : 0.72))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                Capsule().fill(Color.accentColor.opacity(isHovered ? 0.18 : 0.11))
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    Color.accentColor.opacity(isHovered ? 0.42 : 0.28),
+                    lineWidth: 1
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .help("点击移除「\(title)」筛选")
+    }
+}
+
+/// 侧栏统一全局筛选弹窗：时间范围 / 涉及人员 / 办理状态 / 案件维度。
+private struct SidebarFilterPopover: View {
+    @Bindable var store: AppStore
+    let availableUnits: [SidebarUnitItem]
+    let unassignedCount: Int
+    let availableBusinessProjects: [(name: String, count: Int)]
+    let availableStages: [(stage: String, count: Int)]
+    let onDismiss: () -> Void
+
+    @State private var personSearchText = ""
+    @State private var showStartDatePicker = false
+    @State private var showEndDatePicker = false
+
+    private let popoverWidth: CGFloat = 332
+    private let maxBodyHeight: CGFloat = 572
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            ViewThatFits(in: .vertical) {
+                sectionsBody
+                ScrollView(.vertical, showsIndicators: true) {
+                    sectionsBody
+                }
+                .frame(height: maxBodyHeight)
+            }
+            .frame(maxHeight: maxBodyHeight)
+        }
+        .frame(width: popoverWidth)
+        .frame(maxHeight: 620)
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        let count = store.caseFilter.activePopoverCriteriaCount
+        return HStack(spacing: 7) {
+            Text("筛选条件")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            if count > 0 {
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            if count > 0 {
+                Button("清空") {
+                    clearPopoverCriteria()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .help("清空弹窗内所有筛选维度")
+            }
+
+            Button("完成", action: onDismiss)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Sections Body
+
+    private var sectionsBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            timeRangeSection
+            Divider().opacity(0.6)
+            personsSection
+            Divider().opacity(0.6)
+            statusSection
+            Divider().opacity(0.6)
+            dimensionsSection
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func sectionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+    }
+
+    // MARK: - Section 1: 时间范围
+
+    private var timeRangeSection: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 4)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionLabel("时间范围")
+                Spacer(minLength: 4)
+                if store.caseFilter.timePreset != .all {
+                    Button("不限") {
+                        store.caseFilter.timePreset = .all
+                        store.caseFilter.customStartDate = nil
+                        store.caseFilter.customEndDate = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(CaseTimeFilterPreset.allCases) { preset in
+                    let isSelected = store.caseFilter.timePreset == preset
+                    let pillTint: Color = preset == .overdue ? .red : .accentColor
+                    FilterPopoverPill(
+                        title: preset.label,
+                        isSelected: isSelected,
+                        tint: pillTint
+                    ) {
+                        store.caseFilter.timePreset = preset
+                        if preset != .custom {
+                            store.caseFilter.customStartDate = nil
+                            store.caseFilter.customEndDate = nil
+                        }
+                    }
+                }
+            }
+
+            if store.caseFilter.timePreset != .all {
+                HStack(spacing: 4) {
+                    ForEach(CaseTimeFilterBasis.allCases) { basis in
+                        let isSelected = store.caseFilter.timeBasis == basis
+                        Button {
+                            store.caseFilter.timeBasis = basis
+                        } label: {
+                            Text(basis.label)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                                )
+                                .overlay {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
+                                    }
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+            }
+
+            if store.caseFilter.timePreset == .custom {
+                HStack(spacing: 8) {
+                    customDateField(
+                        label: "开始日期",
+                        date: $store.caseFilter.customStartDate,
+                        isPresented: $showStartDatePicker
+                    )
+                    customDateField(
+                        label: "结束日期",
+                        date: $store.caseFilter.customEndDate,
+                        isPresented: $showEndDatePicker
+                    )
+                }
+            }
+        }
+    }
+
+    private func customDateField(
+        label: String,
+        date: Binding<Date?>,
+        isPresented: Binding<Bool>
+    ) -> some View {
+        let pickerSelection = Binding<Date>(
+            get: { date.wrappedValue ?? Date() },
+            set: { date.wrappedValue = $0 }
+        )
+        return VStack(alignment: .leading, spacing: 3.5) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 5) {
+                Button {
+                    isPresented.wrappedValue.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(date.wrappedValue != nil ? Color.accentColor : Color.secondary)
+
+                        Text(date.wrappedValue.map(formatSlashDate) ?? "不限")
+                            .font(.system(size: 11.5, weight: date.wrappedValue != nil ? .medium : .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(date.wrappedValue != nil ? .primary : .secondary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 2)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: isPresented, arrowEdge: .bottom) {
+                    CalendarDatePicker(selection: pickerSelection) {
+                        isPresented.wrappedValue = false
+                    }
+                    .padding(12)
+                    .frame(width: 260)
+                }
+
+                if date.wrappedValue != nil {
+                    Button {
+                        date.wrappedValue = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清除\(label)")
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(0.68),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        date.wrappedValue != nil
+                            ? Color.accentColor.opacity(0.38)
+                            : Color.secondary.opacity(0.20),
+                        lineWidth: 1
+                    )
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Section 2: 涉及人员
+
+    private var personsSection: some View {
+        let trimmedQuery = personSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grouped = filteredPersonGroups(query: trimmedQuery)
+        let selectedIDs = sortedSelectedPersonIDs
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionLabel("涉及人员")
+                if !selectedIDs.isEmpty {
+                    Text("已选 \(selectedIDs.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                Spacer(minLength: 4)
+                if !selectedIDs.isEmpty {
+                    Button("清空") {
+                        store.caseFilter.personIDs.removeAll()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+
+                TextField("搜索当事人、律师或联系人…", text: $personSearchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+
+                if !personSearchText.isEmpty {
+                    Button {
+                        personSearchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(.quaternary.opacity(0.60), in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+            }
+
+            if !selectedIDs.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(selectedIDs, id: \.self) { personID in
+                            let person = store.person(id: personID)
+                            SidebarActiveFilterChip(
+                                systemImage: person?.kind.systemImage ?? "person",
+                                title: person?.name ?? store.personNameMap[personID] ?? "未知人员"
+                            ) {
+                                store.caseFilter.personIDs.remove(personID)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Group {
+                if grouped.isEmpty {
+                    Text(trimmedQuery.isEmpty ? "暂无涉案人员" : "未找到匹配的人员")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                } else {
+                    ViewThatFits(in: .vertical) {
+                        personGroupsList(grouped)
+                        ScrollView(.vertical, showsIndicators: true) {
+                            personGroupsList(grouped)
+                        }
+                        .frame(height: 112)
+                    }
+                    .frame(maxHeight: 112)
+                }
+            }
+            .background(
+                Color(nsColor: .textBackgroundColor).opacity(0.45),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+            }
+        }
+    }
+
+    private func personGroupsList(_ groups: [(title: String, persons: [Person])]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(groups, id: \.title) { group in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 3)
+
+                    ForEach(group.persons) { person in
+                        let isSelected = store.caseFilter.personIDs.contains(person.id)
+                        CapsuleMenuOptionRow(
+                            title: person.name,
+                            trailingText: "\(store.caseCount(forPerson: person.id)) 案",
+                            systemImage: person.kind.systemImage,
+                            iconColor: sidebarPersonKindTint(person.kind),
+                            isSelected: isSelected
+                        ) {
+                            if isSelected {
+                                store.caseFilter.personIDs.remove(person.id)
+                            } else {
+                                store.caseFilter.personIDs.insert(person.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(5)
+    }
+
+    private func filteredPersonGroups(query: String) -> [(title: String, persons: [Person])] {
+        let base = store.filterablePersonsGrouped
+        guard !query.isEmpty else { return base }
+        return base.compactMap { group in
+            let matches = group.persons.filter { $0.matches(query: query) }
+            return matches.isEmpty ? nil : (title: group.title, persons: matches)
+        }
+    }
+
+    private var sortedSelectedPersonIDs: [UUID] {
+        let names = store.personNameMap
+        return store.caseFilter.personIDs.sorted { lhs, rhs in
+            let lName = names[lhs] ?? ""
+            let rName = names[rhs] ?? ""
+            if lName != rName { return lName.localizedStandardCompare(rName) == .orderedAscending }
+            return uuidLessThan(lhs, rhs)
+        }
+    }
+
+    // MARK: - Section 3: 办理状态
+
+    private var statusSection: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 2)
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("办理状态")
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(CaseStatusFilter.allCases) { status in
+                    FilterPopoverPill(
+                        title: status.label,
+                        isSelected: store.caseFilter.statusFilter == status,
+                        tint: status == .monitoringOnly ? .teal : .accentColor
+                    ) {
+                        store.caseFilter.statusFilter = status
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Section 4: 案件维度
+
+    private var dimensionsSection: some View {
+        let hasUnitOptions = !availableUnits.isEmpty || unassignedCount > 0 || store.caseFilter.unit != nil
+        let hasProjectOptions = !availableBusinessProjects.isEmpty || store.caseFilter.businessProject != nil
+        let hasStageOptions = !availableStages.isEmpty || store.caseFilter.stage != nil
+
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("案件维度")
+
+            VStack(spacing: 7) {
+                dimensionRow("登记单位") {
+                    FilterPopoverSelectButton(
+                        title: currentUnitLabel,
+                        isPlaceholder: store.caseFilter.unit == nil,
+                        isActive: store.caseFilter.unit != nil,
+                        isDisabled: !hasUnitOptions,
+                        popoverMinWidth: 210
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部单位",
+                            isSelected: store.caseFilter.unit == nil
+                        ) {
+                            store.caseFilter.unit = nil
+                            dismiss()
+                        }
+                        if !availableUnits.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            ForEach(availableUnits) { item in
+                                CapsuleMenuOptionRow(
+                                    title: item.unit,
+                                    trailingText: "\(item.count)",
+                                    isSelected: store.caseFilter.unit == item.unit
+                                ) {
+                                    store.caseFilter.unit = item.unit
+                                    dismiss()
+                                }
+                            }
+                        }
+                        if unassignedCount > 0 {
+                            Divider().padding(.vertical, 2)
+                            CapsuleMenuOptionRow(
+                                title: "未填单位",
+                                trailingText: "\(unassignedCount)",
+                                isSelected: store.caseFilter.unit == SidebarCaseFilter.unassignedUnitKey
+                            ) {
+                                store.caseFilter.unit = SidebarCaseFilter.unassignedUnitKey
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+
+                dimensionRow("涉案项目") {
+                    FilterPopoverSelectButton(
+                        title: store.caseFilter.businessProject ?? (hasProjectOptions ? "全部项目" : "暂无项目"),
+                        isPlaceholder: store.caseFilter.businessProject == nil,
+                        isActive: store.caseFilter.businessProject != nil,
+                        isDisabled: !hasProjectOptions,
+                        popoverMinWidth: 224
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部项目",
+                            isSelected: store.caseFilter.businessProject == nil
+                        ) {
+                            store.caseFilter.businessProject = nil
+                            dismiss()
+                        }
+                        if !availableBusinessProjects.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            ForEach(availableBusinessProjects, id: \.name) { item in
+                                CapsuleMenuOptionRow(
+                                    title: item.name,
+                                    trailingText: "\(item.count)",
+                                    isSelected: store.caseFilter.businessProject == item.name
+                                ) {
+                                    store.caseFilter.businessProject = item.name
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                dimensionRow("程序阶段") {
+                    FilterPopoverSelectButton(
+                        title: store.caseFilter.stage ?? (hasStageOptions ? "全部阶段" : "暂无阶段"),
+                        isPlaceholder: store.caseFilter.stage == nil,
+                        isActive: store.caseFilter.stage != nil,
+                        isDisabled: !hasStageOptions,
+                        popoverMinWidth: 190
+                    ) { dismiss in
+                        CapsuleMenuOptionRow(
+                            title: "全部阶段",
+                            isSelected: store.caseFilter.stage == nil
+                        ) {
+                            store.caseFilter.stage = nil
+                            dismiss()
+                        }
+                        if !availableStages.isEmpty {
+                            Divider().padding(.vertical, 2)
+                            ForEach(availableStages, id: \.stage) { item in
+                                CapsuleMenuOptionRow(
+                                    title: item.stage,
+                                    trailingText: "\(item.count)",
+                                    isSelected: store.caseFilter.stage == item.stage
+                                ) {
+                                    store.caseFilter.stage = item.stage
+                                    dismiss()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func dimensionRow<Content: View>(
+        _ label: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 52, alignment: .leading)
+            content()
+        }
+    }
+
+    private var currentUnitLabel: String {
+        guard let unit = store.caseFilter.unit else {
+            return (availableUnits.isEmpty && unassignedCount == 0) ? "暂无单位" : "全部单位"
+        }
+        return unit == SidebarCaseFilter.unassignedUnitKey ? "未填单位" : unit
+    }
+
+    private func clearPopoverCriteria() {
+        store.caseFilter.timePreset = .all
+        store.caseFilter.timeBasis = .nodeDeadline
+        store.caseFilter.customStartDate = nil
+        store.caseFilter.customEndDate = nil
+        store.caseFilter.personIDs.removeAll()
+        store.caseFilter.statusFilter = .allActive
+        store.caseFilter.unit = nil
+        store.caseFilter.businessProject = nil
+        store.caseFilter.stage = nil
+    }
+
+    private func formatSlashDate(_ date: Date) -> String {
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return "\(comps.year ?? 0)/\(comps.month ?? 1)/\(comps.day ?? 1)"
+    }
+}
+
+/// 筛选弹窗内等宽圆角选项胶囊。
+private struct FilterPopoverPill: View {
+    let title: String
+    let isSelected: Bool
+    var tint: Color = .accentColor
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? tint : Color.primary.opacity(0.84))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
+                .padding(.horizontal, 4)
+                .background(
+                    Capsule().fill(
+                        isSelected
+                            ? tint.opacity(isHovered ? 0.20 : 0.14)
+                            : Color.primary.opacity(isHovered ? 0.09 : 0.055)
+                    )
+                )
+                .overlay {
+                    Capsule().strokeBorder(
+                        isSelected
+                            ? tint.opacity(0.42)
+                            : Color.primary.opacity(isHovered ? 0.16 : 0.10),
+                        lineWidth: 1
+                    )
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+/// 筛选弹窗内 `SubCard` 风格 28pt 下拉选择框（原生 Button + Popover，杜绝 `NSPopUpButton` 错位箭头）。
+private struct FilterPopoverSelectButton<PopoverContent: View>: View {
+    let title: String
+    var isPlaceholder: Bool = false
+    var isActive: Bool = false
+    var isDisabled: Bool = false
+    var popoverMinWidth: CGFloat = 184
+    var popoverMaxWidth: CGFloat = 290
+    var popoverMaxHeight: CGFloat = 260
+    @ViewBuilder let popoverContent: (@escaping () -> Void) -> PopoverContent
+
+    @State private var isPresented = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            guard !isDisabled else { return }
+            isPresented.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                    .foregroundStyle(
+                        isDisabled
+                            ? Color.secondary.opacity(0.6)
+                            : (isActive ? Color.accentColor : (isPlaceholder ? Color.secondary : Color.primary))
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.accentColor.opacity(0.85) : .secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
+            .background(
+                (isActive
+                    ? Color.accentColor.opacity(isHovered || isPresented ? 0.12 : 0.08)
+                    : Color(nsColor: .textBackgroundColor).opacity(isHovered || isPresented ? 0.80 : 0.65)),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isActive
+                            ? Color.accentColor.opacity(0.38)
+                            : Color.secondary.opacity(isHovered || isPresented ? 0.34 : 0.20),
+                        lineWidth: 1
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.55 : 1)
+        .onHover { isHovered = $0 }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 2) {
+                    popoverContent { isPresented = false }
+                }
+                .padding(6)
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        popoverContent { isPresented = false }
+                    }
+                    .padding(6)
+                }
+                .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
+                .frame(height: popoverMaxHeight)
+            }
+            .frame(maxHeight: popoverMaxHeight)
+        }
+    }
+}
+
+private func sidebarPersonKindTint(_ kind: PersonKind) -> Color {
+    switch kind {
+    case .natural: return .blue
+    case .legalEntity: return .indigo
+    case .otherOrganization: return .purple
+    case .lawyer: return .teal
+    case .internalContact: return .orange
+    }
 }
 
 private struct SidebarBottomIconButton: View {

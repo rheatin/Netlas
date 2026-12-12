@@ -7,18 +7,18 @@ struct NodeListView: View {
         case all
         case overdue
         case statutory
-        case waiting
-        case blocked
+        case hasDocuments
+        case hasAmount
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
-            case .all: return "全部"
+            case .all: return "全部节点"
             case .overdue: return "已逾期"
             case .statutory: return "法定死线"
-            case .waiting: return "等待中"
-            case .blocked: return "阻塞"
+            case .hasDocuments: return "含文档"
+            case .hasAmount: return "含金额"
             }
         }
 
@@ -27,8 +27,8 @@ struct NodeListView: View {
             case .all: return .accentColor
             case .overdue: return .red
             case .statutory: return .orange
-            case .waiting: return .orange
-            case .blocked: return .red
+            case .hasDocuments: return .blue
+            case .hasAmount: return .teal
             }
         }
     }
@@ -80,8 +80,10 @@ struct NodeListView: View {
     /// 列表呈现与 Excel 导出共用同一份，保证导出与所见一致。
     private func currentGroups(now: Date) -> [(project: Project, nodes: [Node])] {
         groupsMemo.resolve(key: groupsKey(now: now)) {
-            store.scopedProjects.compactMap { project -> (project: Project, nodes: [Node])? in
-                let nodes = filteredNodes(in: project, now: now)
+            let scopedNodesByProject = Dictionary(grouping: store.scopedNodes, by: \.projectID)
+            return store.scopedProjects.compactMap { project -> (project: Project, nodes: [Node])? in
+                let candidates = scopedNodesByProject[project.id] ?? []
+                let nodes = filteredNodes(in: project, candidates: candidates, now: now)
                 return nodes.isEmpty ? nil : (project: project, nodes: nodes)
             }
         }
@@ -389,7 +391,7 @@ struct NodeListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 TextField(
-                    "搜索节点、\(store.vocabulary.codeLabel)、当事人、文档…",
+                    "在当前范围内搜索节点、文档…",
                     text: $searchText
                 )
                     .textFieldStyle(.plain)
@@ -684,7 +686,33 @@ struct NodeListView: View {
         if documentCount > 0 {
             parts.append("文档 \(documentCount)")
         }
+        if let amount = node.amount {
+            let amountText = formattedAmountText(amount)
+            if let direction = node.paymentDirection {
+                parts.append("\(direction.label) \(amountText)")
+            } else {
+                parts.append(amountText)
+            }
+        }
         return parts.joined(separator: " · ")
+    }
+
+    private func formattedAmountText(_ amount: Double) -> String {
+        if amount >= 100_000_000 {
+            let yi = amount / 100_000_000
+            return abs(yi.rounded() - yi) < 0.05
+                ? String(format: "¥%.0f亿", yi)
+                : String(format: "¥%.1f亿", yi)
+        }
+        if amount >= 10_000 {
+            let wan = amount / 10_000
+            return abs(wan.rounded() - wan) < 0.05
+                ? String(format: "¥%.0f万", wan)
+                : String(format: "¥%.1f万", wan)
+        }
+        return abs(amount.rounded() - amount) < 0.005
+            ? String(format: "¥%.0f", amount)
+            : String(format: "¥%.2f", amount)
     }
 
     // MARK: - Filtering
@@ -710,10 +738,10 @@ struct NodeListView: View {
             return node.isOverdue(relativeTo: now)
         case .statutory:
             return node.deadlineKind == .statutory && !node.status.isTerminal
-        case .waiting:
-            return node.status == .waiting
-        case .blocked:
-            return node.status == .blocked
+        case .hasDocuments:
+            return !node.attachments.isEmpty || !node.documentLinks.isEmpty
+        case .hasAmount:
+            return node.amount != nil
         }
     }
 
@@ -722,28 +750,28 @@ struct NodeListView: View {
         let nodes = store.scopedNodes
         var overdue = 0
         var statutory = 0
-        var waiting = 0
-        var blocked = 0
+        var hasDocuments = 0
+        var hasAmount = 0
         for node in nodes {
             if node.isOverdue(relativeTo: now) { overdue += 1 }
             if node.deadlineKind == .statutory && !node.status.isTerminal { statutory += 1 }
-            if node.status == .waiting { waiting += 1 }
-            if node.status == .blocked { blocked += 1 }
+            if !node.attachments.isEmpty || !node.documentLinks.isEmpty { hasDocuments += 1 }
+            if node.amount != nil { hasAmount += 1 }
         }
         return [
             .all: nodes.count,
             .overdue: overdue,
             .statutory: statutory,
-            .waiting: waiting,
-            .blocked: blocked
+            .hasDocuments: hasDocuments,
+            .hasAmount: hasAmount
         ]
     }
 
-    private func filteredNodes(in project: Project, now: Date) -> [Node] {
+    private func filteredNodes(in project: Project, candidates: [Node], now: Date) -> [Node] {
         let query = trimmedQuery
         let projectMatches = !query.isEmpty && matchesProjectSearch(project, query: query)
 
-        let matched = store.nodes(in: project.id).filter { node in
+        let matched = candidates.filter { node in
             guard matchesQuickFilter(node, filter: quickFilter, now: now) else { return false }
             guard !query.isEmpty else { return true }
             if projectMatches { return true }

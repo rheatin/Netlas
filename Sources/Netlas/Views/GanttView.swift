@@ -112,6 +112,7 @@ struct GanttView: View {
                 let viewportMarkers = layout.groups.flatMap { group in
                     group.rows.map { row in
                         TimelineViewportMarker(
+                            nodeID: row.node.id,
                             minX: row.barRect.minX,
                             maxX: row.barRect.maxX,
                             startDate: row.node.start,
@@ -262,16 +263,16 @@ struct GanttView: View {
                     TimelineOffscreenCueBar(
                         markers: viewportMarkers,
                         visibleXRange: {
-                            let minX = scrollModel.offsetX - nodeListWidth
-                            let visibleWidth = max(1, proxy.size.width - effectiveInspectorInset)
+                            let minX = scrollModel.offsetX
+                            let visibleWidth = max(1, proxy.size.width - nodeListWidth - effectiveInspectorInset)
                             return (minX, minX + visibleWidth)
                         },
-                        earlierHelp: "视口左侧还有更早的节点，点击跳到最早处",
-                        laterHelp: "视口右侧还有更晚的节点，点击跳到最晚处",
-                        onEarlier: { date, _ in
+                        onEarlier: { date, _, isExtreme in
                             scrollTimeline(
                                 to: date,
-                                alignment: earlierRevealAlignment(viewport: proxy.size),
+                                alignment: isExtreme
+                                    ? earlierRevealAlignment(viewport: proxy.size)
+                                    : stepEarlierAlignment(viewport: proxy.size),
                                 viewport: proxy.size,
                                 layout: layout,
                                 scrollProxy: scrollProxy,
@@ -281,10 +282,12 @@ struct GanttView: View {
                                 )
                             )
                         },
-                        onLater: { date, _ in
+                        onLater: { date, _, isExtreme in
                             scrollTimeline(
                                 to: date,
-                                alignment: laterRevealAlignment(viewport: proxy.size),
+                                alignment: isExtreme
+                                    ? laterRevealAlignment(viewport: proxy.size)
+                                    : stepLaterAlignment(viewport: proxy.size),
                                 viewport: proxy.size,
                                 layout: layout,
                                 scrollProxy: scrollProxy,
@@ -580,9 +583,24 @@ struct GanttView: View {
         min(0.82, max(0.40, (nodeListWidth + 72) / max(viewport.width, 1)))
     }
 
-    /// 让最晚的隐藏节点落在视口右缘内侧约 72pt 处。
+    /// 让最晚的隐藏节点落在可见时间轴右缘内侧约 72pt 处（避让已打开的 Inspector）。
     private func laterRevealAlignment(viewport: CGSize) -> CGFloat {
-        max(0.58, 1 - 72 / max(viewport.width, 1))
+        let usableRight = max(nodeListWidth + 72, viewport.width - effectiveInspectorInset - 72)
+        return min(0.95, max(0.40, usableRight / max(viewport.width, 1)))
+    }
+
+    /// 单步向前：让紧邻左侧的上一阶段落在可见时间轴约 75% 处，从右向左自然展开历史阶段。
+    private func stepEarlierAlignment(viewport: CGSize) -> CGFloat {
+        let timelineVisibleWidth = max(1, viewport.width - nodeListWidth - effectiveInspectorInset)
+        let targetViewX = nodeListWidth + timelineVisibleWidth * 0.75
+        return min(0.92, max(0.20, targetViewX / max(viewport.width, 1)))
+    }
+
+    /// 单步向后：让紧邻右侧的下一阶段落在可见时间轴约 25% 处，从左向右自然展开后续阶段。
+    private func stepLaterAlignment(viewport: CGSize) -> CGFloat {
+        let timelineVisibleWidth = max(1, viewport.width - nodeListWidth - effectiveInspectorInset)
+        let targetViewX = nodeListWidth + timelineVisibleWidth * 0.25
+        return min(0.85, max(0.10, targetViewX / max(viewport.width, 1)))
     }
 
     private func currentVerticalAnchor(

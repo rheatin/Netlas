@@ -278,26 +278,26 @@ struct NetworkGraphView: View {
                             let usableWidth = max(1, visible.width - effectiveInspectorInset)
                             return visible.width > 0 ? (visible.minX, visible.minX + usableWidth) : nil
                         },
-                        earlierHelp: "视口左侧还有更早的节点，点击跳转",
-                        laterHelp: "视口右侧还有更晚的节点，点击跳转",
-                        onEarlier: { _, nodeID in
+                        onEarlier: { _, nodeID, isExtreme in
                             guard let nodeID else { return }
                             scrollToNode(
                                 nodeID,
                                 viewport: proxy.size,
                                 layout: layout,
                                 scrollProxy: scrollProxy,
-                                animated: true
+                                animated: true,
+                                horizontalAnchor: isExtreme ? 0.25 : 0.72
                             )
                         },
-                        onLater: { _, nodeID in
+                        onLater: { _, nodeID, isExtreme in
                             guard let nodeID else { return }
                             scrollToNode(
                                 nodeID,
                                 viewport: proxy.size,
                                 layout: layout,
                                 scrollProxy: scrollProxy,
-                                animated: true
+                                animated: true,
+                                horizontalAnchor: isExtreme ? 0.75 : 0.28
                             )
                         }
                     )
@@ -548,20 +548,22 @@ struct NetworkGraphView: View {
         }?.id
     }
 
-    /// 将选中节点滚动到视口居中位置（与缩放锚点同一套 UnitPoint 坐标数学，2D ScrollView 下确定生效）。
+    /// 将目标节点滚动到视口指定水平锚点位置（默认 0.5 居中；与缩放锚点同一套 UnitPoint 坐标数学，2D ScrollView 下确定生效）。
     private func scrollToNode(
         _ nodeID: UUID,
         viewport: CGSize,
         layout: NetworkLayout.Result,
         scrollProxy: ScrollViewProxy,
-        animated: Bool
+        animated: Bool,
+        horizontalAnchor: CGFloat = 0.5
     ) {
         guard let placed = layout.placed.first(where: { $0.node.id == nodeID }) else { return }
         let contentWidth = max(layout.size.width, viewport.width)
         let contentHeight = max(layout.size.height, viewport.height)
         let maxOffsetX = max(0, contentWidth - viewport.width)
         let maxOffsetY = max(0, contentHeight - viewport.height)
-        let targetOffsetX = placed.rect.midX - viewport.width / 2
+        let usableWidth = max(1, viewport.width - effectiveInspectorInset)
+        let targetOffsetX = placed.rect.midX - usableWidth * horizontalAnchor
         let targetOffsetY = placed.rect.midY - viewport.height / 2
         let fractionX = maxOffsetX > 0 ? min(1, max(0, targetOffsetX / maxOffsetX)) : 0
         let fractionY = maxOffsetY > 0 ? min(1, max(0, targetOffsetY / maxOffsetY)) : 0

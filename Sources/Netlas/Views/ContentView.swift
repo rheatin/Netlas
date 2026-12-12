@@ -97,61 +97,14 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Group {
-                    if AppView.workspaceViews.contains(currentView) {
-                        Picker("视图", selection: $currentView) {
-                            ForEach(AppView.workspaceViews) { view in
-                                Label(view.title, systemImage: view.systemImage).tag(view)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    } else {
-                        HStack(spacing: 6) {
-                            Button {
-                                currentView = lastWorkspaceView
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.uturn.backward")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("返回工作台")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                }
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 9)
-                                .frame(height: 24)
-                                .background(Color.accentColor.opacity(0.13), in: Capsule())
-                                .overlay {
-                                    Capsule().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .help("返回「\(lastWorkspaceView.title)」工作视图")
-
-                            HStack(spacing: 2) {
-                                ForEach(AppView.workspaceViews) { view in
-                                    Button {
-                                        currentView = view
-                                    } label: {
-                                        Image(systemName: view.systemImage)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 26, height: 22)
-                                            .contentShape(Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("切换到\(view.title)")
-                                }
-                            }
-                            .padding(.horizontal, 3)
-                            .frame(height: 24)
-                            .background(Color.primary.opacity(0.055), in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(Color.primary.opacity(0.11), lineWidth: 1)
-                            }
-                        }
+                Picker("视图", selection: workspaceViewSelection) {
+                    ForEach(AppView.workspaceViews) { view in
+                        Label(view.title, systemImage: view.systemImage)
+                            .tag(Optional(view))
                     }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
                 .onboardingTourAnchor(.viewSwitcher)
             }
             ToolbarItemGroup(placement: .primaryAction) {
@@ -208,11 +161,11 @@ struct ContentView: View {
                 lastWorkspaceView = newValue
             }
         }
-        .onChange(of: store.requestedView) { _, newValue in
-            if let view = newValue {
-                currentView = view
-                store.requestedView = nil
-            }
+        .onChange(of: store.requestedView) { _, _ in
+            consumeRequestedView()
+        }
+        .onChange(of: store.requestReturnToWorkspace) { _, _ in
+            consumeRequestedView()
         }
         .onChange(of: store.toggleInspectorTrigger) { _, _ in
             toggleInspector()
@@ -230,10 +183,7 @@ struct ContentView: View {
                 currentView = .network
                 store.showOnboardingSheet = true
             }
-            if let requestedView = store.requestedView {
-                currentView = requestedView
-                store.requestedView = nil
-            }
+            consumeRequestedView()
             if store.didFallbackToSeed { showSeedAlert = true }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
@@ -345,6 +295,26 @@ struct ContentView: View {
             RelationGraphView(store: store)
         case .persons:
             PersonLibraryView(store: store)
+        }
+    }
+
+    private var workspaceViewSelection: Binding<AppView?> {
+        Binding(
+            get: { AppView.workspaceViews.contains(currentView) ? currentView : nil },
+            set: { newValue in
+                if let newValue { currentView = newValue }
+            }
+        )
+    }
+
+    private func consumeRequestedView() {
+        if store.requestReturnToWorkspace {
+            currentView = lastWorkspaceView
+            store.requestReturnToWorkspace = false
+            store.requestedView = nil
+        } else if let view = store.requestedView {
+            currentView = view
+            store.requestedView = nil
         }
     }
 

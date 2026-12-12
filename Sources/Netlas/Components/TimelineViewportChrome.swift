@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -256,25 +257,49 @@ struct TimelineHoverDateOverlay: View {
 /// 视口外更早/更晚节点的高对比提示按钮。
 /// 用实色而不是灰色材质，避免在深色画布上被当成普通标签忽略。
 struct TimelineCuePill: View {
-    let title: String
+    enum Direction {
+        case earlier
+        case later
+    }
+
+    let direction: Direction
+    let count: Int
     let date: Date
-    let systemImage: String
     let tint: Color
     let help: String
     let action: () -> Void
 
     var body: some View {
+        let monthText = DateFormats.yearMonth.string(from: date)
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .bold))
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .monospacedDigit()
-                Text(DateFormats.yearMonth.string(from: date))
-                    .font(.system(size: 10.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.82))
+            HStack(spacing: 4.5) {
+                if direction == .earlier {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("更早 \(count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                    Text(monthText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.86))
+                } else {
+                    Text(monthText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.86))
+                    Text("·")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                    Text("更晚 \(count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 10, weight: .bold))
+                }
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
@@ -302,13 +327,14 @@ struct TimelineCuePill: View {
 
 /// 甘特/网络图共用的左右离屏节点提示栏。
 /// 仅在自身 `body` 内读取滚动模型的可见范围，滚动时不触发外层画布重建，且零额外数组分配。
+/// 默认单击按阶段单步推进到紧邻视口外的上一/下一节点，按住 `⌥ Option` 单击直达最早/最晚极值。
 struct TimelineOffscreenCueBar: View {
     let markers: [TimelineViewportMarker]
     let visibleXRange: () -> (minX: CGFloat, maxX: CGFloat)?
-    let earlierHelp: String
-    let laterHelp: String
-    let onEarlier: (Date, UUID?) -> Void
-    let onLater: (Date, UUID?) -> Void
+    var earlierHelp: String = "向前推进到上一阶段（按住 ⌥ 直达最早）"
+    var laterHelp: String = "向后推进到下一阶段（按住 ⌥ 直达最晚）"
+    let onEarlier: (Date, UUID?, Bool) -> Void
+    let onLater: (Date, UUID?, Bool) -> Void
 
     var body: some View {
         if let range = visibleXRange() {
@@ -319,24 +345,42 @@ struct TimelineOffscreenCueBar: View {
             )
             if !summary.isEmpty {
                 HStack(spacing: 8) {
-                    if summary.earlierCount > 0, let date = summary.earlierDate {
+                    if summary.earlierCount > 0,
+                       let extremeDate = summary.earlierDate,
+                       let stepDate = summary.earlierStepDate ?? summary.earlierDate {
                         TimelineCuePill(
-                            title: "更早 \(summary.earlierCount)",
-                            date: date,
-                            systemImage: "arrow.left",
+                            direction: .earlier,
+                            count: summary.earlierCount,
+                            date: stepDate,
                             tint: .orange,
                             help: earlierHelp,
-                            action: { onEarlier(date, summary.earlierNodeID) }
+                            action: {
+                                let isExtreme = NSEvent.modifierFlags.contains(.option)
+                                let targetDate = isExtreme ? extremeDate : stepDate
+                                let targetNodeID = isExtreme
+                                    ? summary.earlierNodeID
+                                    : (summary.earlierStepNodeID ?? summary.earlierNodeID)
+                                onEarlier(targetDate, targetNodeID, isExtreme)
+                            }
                         )
                     }
-                    if summary.laterCount > 0, let date = summary.laterDate {
+                    if summary.laterCount > 0,
+                       let extremeDate = summary.laterDate,
+                       let stepDate = summary.laterStepDate ?? summary.laterDate {
                         TimelineCuePill(
-                            title: "更晚 \(summary.laterCount)",
-                            date: date,
-                            systemImage: "arrow.right",
+                            direction: .later,
+                            count: summary.laterCount,
+                            date: stepDate,
                             tint: .blue,
                             help: laterHelp,
-                            action: { onLater(date, summary.laterNodeID) }
+                            action: {
+                                let isExtreme = NSEvent.modifierFlags.contains(.option)
+                                let targetDate = isExtreme ? extremeDate : stepDate
+                                let targetNodeID = isExtreme
+                                    ? summary.laterNodeID
+                                    : (summary.laterStepNodeID ?? summary.laterNodeID)
+                                onLater(targetDate, targetNodeID, isExtreme)
+                            }
                         )
                     }
                 }
@@ -599,13 +643,16 @@ struct ScopeStatusCapsule: View {
             )
         }
         if store.caseFilter.isActive {
+            let summaryText = store.caseFilter
+                .summaryParts(personNames: store.personNameMap)
+                .joined(separator: " · ")
             switch style {
             case .floatingGlass:
                 return Descriptor(
                     tint: .accentColor,
                     dotColor: nil,
                     icon: nil,
-                    title: "筛选：\(store.caseFilter.summaryText) (\(scopedProjectCount)案)",
+                    title: "筛选：\(summaryText) (\(scopedProjectCount)案)",
                     subtitle: nil,
                     help: "清除侧栏筛选，显示全部在办案件",
                     actionTitle: "",
@@ -616,7 +663,7 @@ struct ScopeStatusCapsule: View {
                     tint: .accentColor,
                     dotColor: nil,
                     icon: "line.3.horizontal.decrease.circle.fill",
-                    title: "侧栏筛选：\(store.caseFilter.summaryText)",
+                    title: "侧栏筛选：\(summaryText)",
                     subtitle: nil,
                     help: "清除侧栏筛选，显示全部在办案件节点",
                     actionTitle: "",
@@ -627,7 +674,7 @@ struct ScopeStatusCapsule: View {
                     tint: .accentColor,
                     dotColor: nil,
                     icon: "line.3.horizontal.decrease.circle.fill",
-                    title: "侧栏筛选中：\(store.caseFilter.summaryText) · 共 \(scopedProjectCount) 件\(store.vocabulary.projectNoun)",
+                    title: "侧栏筛选中：\(summaryText) · 共 \(scopedProjectCount) 件\(store.vocabulary.projectNoun)",
                     subtitle: nil,
                     help: "",
                     actionTitle: "清除筛选",

@@ -93,7 +93,7 @@ private enum OnboardingTourStep: String, CaseIterable, Identifiable {
         case .viewSwitcher:
             return "网络图、时间轴、列表、关系图谱共用同一案件范围。"
         case .sidebarFilters:
-            return "先搜索，再用单位、阶段和「仅待办」收窄右侧视图。"
+            return "先搜索，再用「筛选」（时间、人员、状态、维度）和「仅待办」收窄右侧视图。"
         case .multiSelect:
             return "按住 ⌘ 逐个点案件即加入多选，再点一次取消；也可点「多选」进入多选模式。单击其他案件回到单案。"
         case .caseSets:

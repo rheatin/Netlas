@@ -425,7 +425,7 @@ struct DeadlineInboxView: View {
                 .foregroundStyle(Color.accentColor)
                 .font(.system(size: 13))
             Text("当前仅显示「\(filterDisplayTitle(activeFilter))」相关事项")
-                .font(.system(size: 12.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
             Spacer()
             Button("显示全部") {
@@ -434,7 +434,7 @@ struct DeadlineInboxView: View {
                 }
             }
             .buttonStyle(.link)
-            .font(.system(size: 12.5, weight: .medium))
+            .font(NetlasTheme.TypeScale.bodySmallMedium)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -451,7 +451,7 @@ struct DeadlineInboxView: View {
                 .font(.system(size: 26))
                 .foregroundStyle(.secondary)
             Text("「\(filterDisplayTitle(activeFilter))」分类下暂无待处理事项")
-                .font(.system(size: 14, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodyMedium)
                 .foregroundStyle(.secondary)
             Button("查看全部") {
                 withAnimation(.snappy(duration: 0.2)) {
@@ -492,7 +492,7 @@ struct DeadlineInboxView: View {
                         if let sourceProject { caseBadge(sourceProject) }
                         if let sourceNode {
                             Text(sourceNode.title)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -502,20 +502,21 @@ struct DeadlineInboxView: View {
                         if let targetProject { caseBadge(targetProject) }
                         if let targetNode {
                             Text(targetNode.title)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(NetlasTheme.TypeScale.bodySmallSemibold)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                         }
                     }
 
                     Text(alert.message)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodyMedium)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text("触发于 \(DateFormats.shortWithTime.string(from: alert.createdAt))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .monospacedDigit()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
 
                 Spacer(minLength: 12)
@@ -560,11 +561,11 @@ struct DeadlineInboxView: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(tint)
 
                     Text(conflict.severity.label)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -616,7 +617,7 @@ struct DeadlineInboxView: View {
                         conflictNodePill(nodeA, project: projectA)
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, 8)
                             conflictNodePill(nodeB, project: projectB)
@@ -639,29 +640,34 @@ struct DeadlineInboxView: View {
                         .frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(project?.name ?? "未知\(store.vocabulary.projectNoun)")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.captionRegular)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                         Text(node.title)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
                     Text(DateFormats.nodeRange(node))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .monospacedDigit()
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(NetlasTheme.Control.fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
             .help("在 Inspector 中查看「\(node.title)」")
         }
     }
@@ -693,11 +699,11 @@ struct DeadlineInboxView: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
                     Image(systemName: iconName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(tint)
 
                     Text(conflict.kind.label)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -705,11 +711,11 @@ struct DeadlineInboxView: View {
 
                     if conflict.involvesArchivedProject {
                         Text("含归档案")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(Color.secondary.opacity(0.11), in: Capsule())
+                            .background(NetlasTheme.Control.fill, in: Capsule())
                     }
 
                     Spacer(minLength: 8)
@@ -744,7 +750,7 @@ struct DeadlineInboxView: View {
                         interestConflictProjectPill(conflict.ourProjectID)
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.up.arrow.down")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, 8)
                             interestConflictProjectPill(conflict.opposingProjectID)
@@ -768,25 +774,29 @@ struct DeadlineInboxView: View {
                         .fill(project.displayColor)
                         .frame(width: 7, height: 7)
                     Text(project.name)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if project.isArchived {
                         Text("已归档")
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.captionRegular)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(NetlasTheme.Control.fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
             .help("打开「\(project.name)」")
         }
     }
@@ -813,18 +823,21 @@ struct DeadlineInboxView: View {
                         if progress.total > 0 { checklistPill(done: progress.done, total: progress.total) }
                     }
                     Text(node.title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.section)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let summary = node.scopeSummary, !summary.isEmpty {
                         Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Text(DateFormats.nodeRange(node)).font(.caption).foregroundStyle(.secondary)
+                    Text(DateFormats.nodeRange(node))
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .monospacedDigit()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
                 Spacer(minLength: 12)
                 HStack(spacing: 10) {
                     Text(node.deadlineCountdownLabel(relativeTo: now))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(.red)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
@@ -887,7 +900,7 @@ struct DeadlineInboxView: View {
                     .fill((isAlarm ? Color.red : bellColor).opacity(0.14))
                     .frame(width: 32, height: 32)
                 Image(systemName: isAlarm ? "alarm.fill" : (isTodayOrPast ? "bell.badge.fill" : "bell.fill"))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySemibold)
                     .foregroundStyle(isAlarm ? Color.red : bellColor)
             }
 
@@ -895,7 +908,7 @@ struct DeadlineInboxView: View {
                 HStack(spacing: 8) {
                     if isAlarm {
                         Text("闹钟")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.red)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
@@ -904,7 +917,7 @@ struct DeadlineInboxView: View {
 
                     if escalation.isEscalated {
                         Text("未确认升级")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
@@ -914,12 +927,13 @@ struct DeadlineInboxView: View {
                     }
 
                     Text(item.rule.message)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
                     Text(DateFormats.shortWithTime.string(from: item.triggerDate))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
+                        .monospacedDigit()
                         .foregroundStyle(bellColor)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -966,7 +980,7 @@ struct DeadlineInboxView: View {
                 store: store,
                 nodeID: item.node.id,
                 ruleID: item.rule.id,
-                labelFont: .system(size: 11.5)
+                labelFont: NetlasTheme.TypeScale.caption
             )
 
             Button("完成提醒") {
@@ -1033,12 +1047,12 @@ struct DeadlineInboxView: View {
                 HStack(spacing: 6) {
                     if node.deadlineKind == .statutory {
                         Image(systemName: DeadlineKind.statutory.systemImage)
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.orange)
                             .help("法定死线")
                     }
                     Text(node.title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
@@ -1049,8 +1063,9 @@ struct DeadlineInboxView: View {
 
                 HStack(spacing: 6) {
                     Text(DateFormats.nodeRange(node))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .monospacedDigit()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                     if let summary = node.scopeSummary, !summary.isEmpty {
                         Text("·")
                             .font(.caption)
@@ -1071,7 +1086,7 @@ struct DeadlineInboxView: View {
                 }
 
                 Text(node.deadlineCountdownLabel(relativeTo: now))
-                    .font(.system(size: 11.5, weight: days == 0 ? .semibold : .medium))
+                    .font(days == 0 ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                     .foregroundStyle(countdownTint)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -1103,14 +1118,14 @@ struct DeadlineInboxView: View {
 
         return HStack(spacing: 12) {
             Image(systemName: "hourglass")
-                .font(.system(size: 13.5))
+                .font(NetlasTheme.TypeScale.body)
                 .foregroundStyle(.orange)
                 .frame(width: 20)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(node.title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let project {
@@ -1130,11 +1145,13 @@ struct DeadlineInboxView: View {
 
             VStack(alignment: .trailing, spacing: 2) {
                 Text(DateFormats.nodeRange(node))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .monospacedDigit()
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Text(node.deadlineCountdownLabel(relativeTo: now))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isOverdue ? Color.red : Color.secondary)
+                    .font(NetlasTheme.TypeScale.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Text.secondary)
             }
         }
         .padding(.horizontal, 14)
@@ -1201,34 +1218,32 @@ struct DeadlineInboxView: View {
             .padding(.vertical, verticalPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(cardSurfaceColor)
-            .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 4) }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 3) }
+            .clipShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: borderWidth)
             }
     }
 
     private var cardSurfaceColor: AnyShapeStyle {
-        colorScheme == .light
-            ? AnyShapeStyle(Color.white.opacity(0.86))
-            : AnyShapeStyle(.regularMaterial)
+        AnyShapeStyle(NetlasTheme.Surface.surface)
     }
 
     private var subtleBorderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+        NetlasTheme.Stroke.subtle
     }
 
     private func sectionHeader(_ title: String, count: Int, systemImage: String, tint: Color) -> some View {
         HStack(spacing: 7) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
                 .foregroundStyle(tint)
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(NetlasTheme.TypeScale.section)
                 .foregroundStyle(.primary)
             Text("\(count)")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7)
@@ -1244,7 +1259,7 @@ struct DeadlineInboxView: View {
                 .fill(project.displayColor)
                 .frame(width: 6, height: 6)
             Text(project.name)
-                .font(.system(size: 11, weight: .medium))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
@@ -1256,9 +1271,9 @@ struct DeadlineInboxView: View {
     private var statutoryPill: some View {
         HStack(spacing: 3) {
             Image(systemName: DeadlineKind.statutory.systemImage)
-                .font(.system(size: 9.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
             Text("法定死线")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
         }
         .foregroundStyle(.orange)
         .padding(.horizontal, 6)
@@ -1313,12 +1328,12 @@ private struct InboxKPICard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 4) {
                     Image(systemName: systemImage)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.section)
                         .foregroundStyle(accent)
                     Spacer(minLength: 4)
                     if isSelected {
                         Text("筛选中")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(accent)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -1340,7 +1355,7 @@ private struct InboxKPICard: View {
                             .minimumScaleFactor(0.85)
                         if let subtitle {
                             Text(subtitle)
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(.orange)
                                 .lineLimit(1)
@@ -1349,7 +1364,7 @@ private struct InboxKPICard: View {
                     }
 
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
@@ -1359,33 +1374,34 @@ private struct InboxKPICard: View {
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
             .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
                     .fill(cardSurfaceColor)
                     .overlay {
                         if isSelected {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
                                 .fill(accent.opacity(0.09))
                         } else if isHovered {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color.primary.opacity(0.025))
+                            RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
+                                .fill(NetlasTheme.Surface.surfaceRaised)
                         }
                     }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
                     .strokeBorder(
                         isSelected
-                            ? accent.opacity(0.75)
-                            : (isHovered ? (count > 0 ? accent.opacity(0.36) : Color.primary.opacity(0.20)) : subtleBorderColor),
+                            ? NetlasTheme.Stroke.accent(accent)
+                            : (isHovered ? NetlasTheme.Stroke.standard : subtleBorderColor),
                         lineWidth: isSelected ? 1.5 : 1
                     )
             }
             .shadow(
-                color: .black.opacity(isHovered ? 0.08 : 0.02),
-                radius: isHovered ? 6 : 2,
-                y: isHovered ? 2 : 1
+                color: .black.opacity(isHovered ? 0.08 : 0.0),
+                radius: isHovered ? 6 : 0,
+                y: isHovered ? 2 : 0
             )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .animation(NetlasTheme.Motion.hover, value: isHovered)
+            .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

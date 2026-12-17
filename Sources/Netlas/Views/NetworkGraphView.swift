@@ -423,15 +423,13 @@ struct NetworkGraphView: View {
     }
 
     private func intersectionPill(kind: LinkKind, text: String) -> some View {
-        let accent: Color = (kind == .reference && colorScheme == .dark)
-            ? Color(red: 0.64, green: 0.66, blue: 1.0)
-            : kind.color
+        let accent: Color = kind == .reference ? NetlasTheme.Semantic.reference : kind.color
         return HStack(spacing: 4) {
             Image(systemName: kind.systemImage)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(accent)
             Text(text)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -653,7 +651,7 @@ private struct NetworkViewportCanvasLayer: View {
                     width: bandX1 - bandX0,
                     height: NetworkLayout.axisHeight
                 )),
-                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                with: .color(NetlasTheme.Surface.headerBar.opacity(0.55))
             )
         }
 
@@ -666,7 +664,7 @@ private struct NetworkViewportCanvasLayer: View {
             if index % 2 == 0 {
                 context.fill(
                     Path(CGRect(x: x0, y: rect.minY, width: x1 - x0, height: rect.height)),
-                    with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+                    with: .color(NetlasTheme.Surface.surfaceSubtle.opacity(0.4))
                 )
             }
             laneDividers.move(to: CGPoint(x: x0, y: rect.maxY))
@@ -901,14 +899,14 @@ private struct NetworkFloatingLaneHeaders: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: 210, alignment: .leading)
             Text("\(nodesByProject[project.id]?.count ?? 0)")
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(
-            Color(nsColor: .windowBackgroundColor),
+            NetlasTheme.Surface.surfaceRaised,
             in: Capsule()
         )
         .overlay {
@@ -994,19 +992,10 @@ private struct LaneHeaderView: View {
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
             Text(project.name)
-                .font(.system(size: 13.5, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(project.isArchived ? .secondary : .primary)
             if isCrossCasePartner {
-                Text("跨案关联")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 0.75)
-                    }
+                NetlasPill(text: "跨案关联", style: .subtle, size: .compact)
             }
             if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
                 Text(caseNumber)
@@ -1020,21 +1009,15 @@ private struct LaneHeaderView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             if overdueCount > 0 {
-                Text("逾期 \(overdueCount)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Color.red.opacity(0.9), in: Capsule())
+                NetlasPill(
+                    text: "逾期 \(overdueCount)",
+                    style: .solid(NetlasTheme.Semantic.overdue.foreground),
+                    size: .compact,
+                    numeric: true
+                )
             }
             if project.isArchived {
-                Text("已归档")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                NetlasPill(text: "已归档", style: .subtle, size: .compact)
             }
             Button(action: onEdit) {
                 Image(systemName: "pencil")

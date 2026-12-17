@@ -46,31 +46,18 @@ struct NodeCardView: View {
         colorScheme == .dark
     }
 
-    private var badgeBackgroundOpacity: Double {
-        isDark ? 0.22 : 0.13
-    }
-
     private var statusDisplayColor: Color {
-        guard isDark else { return node.status.color }
         switch node.status {
-        case .inProgress: return Color(red: 0.34, green: 0.75, blue: 1.0)
-        case .blocked: return Color(red: 1.0, green: 0.42, blue: 0.42)
-        case .notStarted: return Color.primary.opacity(0.78)
-        case .skipped: return Color.primary.opacity(0.62)
+        case .blocked: return NetlasTheme.Semantic.overdue.foreground
+        case .inProgress: return NetlasTheme.Semantic.info.foreground
+        case .notStarted: return NetlasTheme.Text.secondary
+        case .skipped: return NetlasTheme.Text.tertiary
         case .waiting, .done: return node.status.color
         }
     }
 
-    private var linkChipTint: Color {
-        isDark ? Color(red: 0.64, green: 0.66, blue: 1.0) : .indigo
-    }
-
-    private var neutralChipTint: Color {
-        isDark ? Color.primary.opacity(0.78) : .secondary
-    }
-
     private var effectiveColor: Color {
-        isOverdue ? (isDark ? Color(red: 1.0, green: 0.42, blue: 0.42) : .red) : statusDisplayColor
+        isOverdue ? NetlasTheme.Semantic.overdue.foreground : statusDisplayColor
     }
 
     private var effectiveOpacity: Double {
@@ -105,46 +92,48 @@ struct NodeCardView: View {
     private var standardBody: some View {
         VStack(alignment: .leading, spacing: 4) {
             // 1. 标题行：状态图标 + 标题 + 法定死线盾牌
-            HStack(spacing: 5) {
+            HStack(spacing: NetlasTheme.Space.s4) {
                 Image(systemName: node.status.systemImage)
                     .foregroundStyle(effectiveColor)
                     .font(.system(size: 12, weight: .semibold))
                 Text(node.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isSkipped ? .secondary : .primary)
+                    .font(NetlasTheme.TypeScale.bodyMedium)
+                    .foregroundStyle(isSkipped ? NetlasTheme.Text.secondary : NetlasTheme.Text.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 2)
                 if isStatutoryActive {
                     Image(systemName: "exclamationmark.shield.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isOverdue ? .red : .orange)
+                        .foregroundStyle(isOverdue
+                            ? NetlasTheme.Semantic.overdue.foreground
+                            : NetlasTheme.Semantic.warning.foreground)
                 }
             }
 
             if !compact {
                 // 2. 可选父节点/条件分支行
                 if node.parentID != nil {
-                    HStack(spacing: 4) {
+                    HStack(spacing: NetlasTheme.Space.s4) {
                         Image(systemName: node.isBranch ? "arrow.triangle.branch" : "arrow.turn.down.right")
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                         Text(parentTitle ?? (node.isBranch ? "条件分支" : "子任务"))
                     }
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 }
 
                 // 3. 日期/时分 & 状态/逾期徽章行
-                HStack(spacing: 4) {
+                HStack(spacing: NetlasTheme.Space.s4) {
                     Image(systemName: node.kind.systemImage)
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                     Text(DateFormats.cardNodeRange(node))
-                        .font(.system(size: 11))
+                        .font(NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
-                        .foregroundStyle(isOverdue ? .red : .secondary)
+                        .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Text.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.88)
                         .allowsTightening(true)
@@ -187,29 +176,31 @@ struct NodeCardView: View {
                 .overlay {
                     if isStatutoryActive {
                         DiamondShape()
-                            .stroke(isOverdue ? Color.red.opacity(0.6) : Color.orange.opacity(0.75), lineWidth: 1.5)
+                            .stroke(isOverdue ? NetlasTheme.Semantic.overdue.foreground.opacity(0.6) : NetlasTheme.Semantic.warning.foreground.opacity(0.75), lineWidth: 1.5)
                             .frame(width: 20, height: 20)
                     }
                 }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(node.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isSkipped ? .secondary : .primary)
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                        .foregroundStyle(isSkipped ? NetlasTheme.Text.secondary : NetlasTheme.Text.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 2)
                     if isStatutoryActive {
                         Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(isOverdue ? .red : .orange)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isOverdue
+                                ? NetlasTheme.Semantic.overdue.foreground
+                                : NetlasTheme.Semantic.warning.foreground)
                     }
                 }
                 HStack(spacing: 3) {
                     Text(DateFormats.cardNodeRange(node))
-                        .font(.system(size: 10))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .monospacedDigit()
-                        .foregroundStyle(isOverdue ? .red : .secondary)
+                        .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Text.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.84)
                         .allowsTightening(true)
@@ -256,58 +247,47 @@ struct NodeCardView: View {
     // MARK: - 徽章与元数据胶囊
 
     private var statusBadge: some View {
-        Text(node.status.label)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(statusDisplayColor)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(statusDisplayColor.opacity(badgeBackgroundOpacity), in: Capsule())
+        NetlasPill(text: node.status.label, style: .subtle, size: .compact)
     }
 
     private var overdueBadge: some View {
-        Text(overdueBadgeText)
-            .font(.system(size: 10, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color.red.opacity(0.92), in: Capsule())
+        NetlasPill(
+            text: overdueBadgeText,
+            style: .solid(NetlasTheme.Semantic.overdue.foreground),
+            size: .compact,
+            numeric: true
+        )
     }
 
     private var metadataChipsRow: some View {
         HStack(spacing: 5) {
             let progress = node.checklistProgress
             if progress.total > 0 {
-                let allDone = progress.done == progress.total
                 metadataChip(
                     icon: "checkmark.square",
                     text: "\(progress.done)/\(progress.total)",
-                    tint: allDone ? .green : neutralChipTint
+                    tint: NetlasTheme.Text.secondary
                 )
             }
             if activeReminderCount > 0 {
                 metadataChip(
                     icon: "bell.fill",
                     text: "\(activeReminderCount)",
-                    tint: .orange
+                    tint: NetlasTheme.Semantic.warning.foreground
                 )
             }
             if linkCount > 0 {
                 metadataChip(
                     icon: "link",
                     text: "\(linkCount)",
-                    tint: linkChipTint
+                    tint: NetlasTheme.Text.secondary
                 )
             }
             if documentCount > 0 {
                 metadataChip(
                     icon: "paperclip",
                     text: "\(documentCount)",
-                    tint: neutralChipTint
+                    tint: NetlasTheme.Text.secondary
                 )
             }
             if let amount = node.amount {
@@ -317,7 +297,7 @@ struct NodeCardView: View {
                 metadataChip(
                     icon: nil,
                     text: "\(childCount) 项",
-                    tint: neutralChipTint
+                    tint: NetlasTheme.Text.secondary
                 )
             }
             Spacer(minLength: 0)
@@ -325,15 +305,10 @@ struct NodeCardView: View {
     }
 
     private func amountChip(_ amount: Double) -> some View {
-        let tint: Color = switch node.paymentDirection {
-        case .receivable: .teal
-        case .payable: .orange
-        case nil: neutralChipTint
-        }
-        return metadataChip(
+        metadataChip(
             icon: nil,
             text: compactAmountText(amount),
-            tint: tint
+            tint: NetlasTheme.Text.secondary
         )
     }
 
@@ -357,21 +332,21 @@ struct NodeCardView: View {
     }
 
     private func metadataChip(icon: String?, text: String, tint: Color) -> some View {
-        HStack(spacing: 2.5) {
+        HStack(spacing: NetlasTheme.Space.s2) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 8.5, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
             }
             Text(text)
-                .font(.system(size: 9.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.captionRegular)
                 .monospacedDigit()
         }
         .foregroundStyle(tint)
         .lineLimit(1)
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1.5)
-        .background(tint.opacity(badgeBackgroundOpacity), in: Capsule())
+        .padding(.horizontal, NetlasTheme.Space.s4)
+        .padding(.vertical, NetlasTheme.Space.s2)
+        .background(NetlasTheme.Control.fill, in: Capsule())
     }
 
     // MARK: - 悬停提示
@@ -411,49 +386,48 @@ private struct CardSurface: ViewModifier {
     let isSkipped: Bool
 
     func body(content: Content) -> some View {
-        let isDark = colorScheme == .dark
-        let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let baseFill = isDark
-            ? Color(nsColor: .controlBackgroundColor)
-            : Color(nsColor: .textBackgroundColor)
-        let tintBoost: Double = isHovered && !isSelected ? 0.03 : 0
+        let cardShape = RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+        let tone = NetlasTheme.Semantic.tone(for: accentColor, colorScheme: colorScheme)
+        let fill = isHovered && !isSelected
+            ? NetlasTheme.Surface.surfaceRaised
+            : NetlasTheme.Surface.surface
 
         content
             .background {
                 ZStack {
-                    baseFill
-                    (isOverdue
-                        ? Color.red.opacity((isDark ? 0.14 : 0.10) + tintBoost)
-                        : accentColor.opacity((isSkipped ? 0.04 : (isDark ? 0.12 : 0.09)) + tintBoost))
+                    fill
+                    if isOverdue {
+                        NetlasTheme.Semantic.overdue.background
+                    }
                 }
             }
             .overlay(alignment: .leading) {
+                // 单一 3pt 竖向语义色条：逾期用警示红，其余用状态色。
                 Rectangle()
-                    .fill(accentColor.opacity(isSkipped ? 0.45 : 1))
-                    .frame(width: 4)
+                    .fill(isOverdue
+                        ? NetlasTheme.Semantic.overdue.foreground
+                        : accentColor.opacity(isSkipped ? 0.45 : 0.9))
+                    .frame(width: 3)
             }
             .clipShape(cardShape)
             .overlay {
                 if isSelected {
                     cardShape
-                        .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                        .strokeBorder(NetlasTheme.Control.focusRing, lineWidth: 4)
+                    cardShape
+                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
                 } else if isOverdue {
                     cardShape
-                        .strokeBorder(Color.red.opacity(isHovered ? 1.0 : 0.85), lineWidth: 1.5)
+                        .strokeBorder(tone.border, lineWidth: 1.5)
                 } else if isSkipped {
                     cardShape
                         .strokeBorder(
-                            Color.secondary.opacity(isHovered ? 0.65 : 0.45),
+                            NetlasTheme.Stroke.standard,
                             style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
                         )
                 } else {
                     cardShape
-                        .strokeBorder(
-                            Color.primary.opacity(isHovered
-                                ? (isDark ? 0.28 : 0.22)
-                                : (isDark ? 0.14 : 0.11)),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                 }
             }
             .onHover { isHovered = $0 }

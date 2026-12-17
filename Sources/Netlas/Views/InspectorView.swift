@@ -123,7 +123,7 @@ struct InspectorView: View {
                         InspectorDangerCard(store: store, node: node, nodeID: nodeID)
                     }
                 }
-                .padding(14)
+                .padding(NetlasTheme.Space.s12)
             }
         }
         .background(WarmCanvasBackground())
@@ -290,13 +290,12 @@ private struct InspectorCard<Content: View>: View {
             }
             content
         }
-        .padding(.top, NetlasTheme.Space.s12)
+        .padding(NetlasTheme.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(NetlasTheme.Stroke.subtle)
-                .frame(height: 1)
-        }
+        .background(
+            NetlasTheme.Surface.surface,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+        )
     }
 }
 
@@ -320,6 +319,7 @@ private struct InspectorFieldLabel: View {
 
 private struct InspectorFieldSurface<Content: View>: View {
     let content: Content
+    @Environment(\.isFocused) private var isFocused
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
@@ -329,12 +329,15 @@ private struct InspectorFieldSurface<Content: View>: View {
         content
             .padding(NetlasTheme.Space.s8)
             .background(
-                NetlasTheme.Surface.surfaceSubtle,
+                NetlasTheme.Surface.input,
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                    .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 1)
+                    .strokeBorder(
+                        isFocused ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle,
+                        lineWidth: isFocused ? 1.5 : 0.75
+                    )
             }
     }
 }
@@ -359,11 +362,7 @@ private struct InspectorSelectPill: View {
         }
         .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.vertical, NetlasTheme.Space.s4)
-        .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-        }
+        .background(NetlasTheme.Surface.input, in: Capsule())
         .contentShape(Capsule())
     }
 }
@@ -689,13 +688,9 @@ private struct InspectorDateRow: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 1)
-                }
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, NetlasTheme.Space.s4)
+                .background(NetlasTheme.Surface.input, in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -804,14 +799,16 @@ private struct InspectorDateRow: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(
-                NetlasTheme.Surface.surfaceSubtle,
+                NetlasTheme.Surface.input,
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .strokeBorder(
-                        timeTextInvalid ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Stroke.standard,
-                        lineWidth: 1
+                        timeTextInvalid
+                            ? NetlasTheme.Semantic.overdue.foreground
+                            : (timeFieldFocused ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle),
+                        lineWidth: timeFieldFocused || timeTextInvalid ? 1.5 : 0.75
                     )
             }
             .focused($timeFieldFocused)
@@ -945,13 +942,9 @@ private struct InspectorDateRow: View {
         .buttonStyle(.plain)
         .font(NetlasTheme.TypeScale.caption)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 1)
-        }
+        .padding(.horizontal, NetlasTheme.Space.s6)
+        .padding(.vertical, NetlasTheme.Space.s2)
+        .background(NetlasTheme.Surface.input, in: Capsule())
     }
 }
 
@@ -1100,15 +1093,6 @@ private struct InspectorRemindersCard: View {
                                             : NetlasTheme.Control.fill,
                                         in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                                     )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                                            .strokeBorder(
-                                                isSelected
-                                                    ? NetlasTheme.Stroke.accent(Color.accentColor)
-                                                    : NetlasTheme.Stroke.subtle,
-                                                lineWidth: 1
-                                            )
-                                    }
                                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
@@ -2399,14 +2383,14 @@ private struct InstallmentGeneratorSheet: View {
             .padding(.horizontal, NetlasTheme.Space.s8)
             .padding(.vertical, NetlasTheme.Space.s4)
             .background(
-                NetlasTheme.Surface.surfaceSubtle,
+                NetlasTheme.Surface.input,
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .strokeBorder(
-                        isInvalid ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Stroke.standard,
-                        lineWidth: 1
+                        isInvalid ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Stroke.subtle,
+                        lineWidth: isInvalid ? 1.5 : 0.75
                     )
             }
             .onSubmit(onSubmit)

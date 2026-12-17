@@ -1489,9 +1489,7 @@ private struct RelationCardView: View {
     private var accent: Color { item.displayColor }
 
     private var archivedTint: Color {
-        colorScheme == .dark
-            ? Color.orange.opacity(0.95)
-            : Color(red: 0.62, green: 0.40, blue: 0.12)
+        NetlasTheme.Semantic.archived
     }
 
     var body: some View {

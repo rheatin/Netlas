@@ -342,11 +342,12 @@ struct SidebarView: View {
                 .foregroundStyle(NetlasTheme.Text.secondary)
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号或单位…",
+                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)或单位…",
                 text: $store.caseFilter.searchText
             )
                 .textFieldStyle(.plain)
                 .font(NetlasTheme.TypeScale.bodyMedium)
+                .help("支持搜索\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号、单位或当事人")
                 .focused($isSearchFocused)
                 .onAppear {
                     DispatchQueue.main.async {
@@ -373,10 +374,10 @@ struct SidebarView: View {
         }
         .padding(.horizontal, NetlasTheme.Space.s12)
         .padding(.vertical, NetlasTheme.Space.s6)
-        .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
+        .background(NetlasTheme.Surface.input, in: Capsule())
         .overlay {
             Capsule()
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
         }
         .padding(.horizontal, NetlasTheme.Space.s12)
         .padding(.top, NetlasTheme.Space.s8)
@@ -1962,10 +1963,6 @@ private struct SidebarActiveCaseRow: View {
                         .padding(.horizontal, NetlasTheme.Space.s4)
                         .padding(.vertical, NetlasTheme.Space.s2)
                         .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-                        }
                     }
                 }
 
@@ -1976,17 +1973,18 @@ private struct SidebarActiveCaseRow: View {
                         .lineLimit(1)
                 }
 
-                HStack(spacing: NetlasTheme.Space.s6) {
+                HStack(spacing: NetlasTheme.Space.s4) {
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(NetlasTheme.Control.fill)
-                            .frame(width: 28, height: 4)
+                            .frame(width: 18, height: 4)
                         if ratio > 0 {
                             Capsule()
                                 .fill(project.displayColor)
-                                .frame(width: max(4, 28 * ratio), height: 4)
+                                .frame(width: max(3, 18 * ratio), height: 4)
                         }
                     }
+                    .fixedSize()
 
                     Text("\(doneCount)/\(nodeCount)")
                         .font(NetlasTheme.TypeScale.captionRegular)
@@ -1994,9 +1992,9 @@ private struct SidebarActiveCaseRow: View {
                         .foregroundStyle(NetlasTheme.Text.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
+                        .layoutPriority(1)
 
-                    // 最多两枚克制胶囊：逾期优先，其次履行中；角色胶囊始终保留。
+                    // 最多两枚克制胶囊：逾期优先，其次履行中；角色胶囊可优雅收缩。
                     if overdueCount > 0 {
                         NetlasPill(
                             text: "逾\(overdueCount)",
@@ -2004,25 +2002,30 @@ private struct SidebarActiveCaseRow: View {
                             size: .compact,
                             numeric: true
                         )
-                        .layoutPriority(1.5)
+                        .layoutPriority(1)
                         .help("\(overdueCount) 个节点已逾期")
                     } else if project.caseStatus == .monitoring {
                         NetlasPill(text: "履行中", style: .tinted(.teal), size: .compact)
-                            .layoutPriority(1.5)
+                            .layoutPriority(1)
                             .help("案件处于履行监控中（调解/和解分期或执行跟进）")
                     }
 
                     if let role = project.effectivePartyRole {
-                        NetlasPill(text: role.label, style: .tinted(partyBadgeColor), size: .compact)
-                            .layoutPriority(0)
-                            .help(
-                                project.effectivePartySide.map {
-                                    "当事人归属：\($0.label)"
-                                } ?? "当事人诉讼地位"
-                            )
+                        NetlasPill(
+                            text: role.label,
+                            style: .tinted(partyBadgeColor),
+                            size: .compact,
+                            shrinkable: true
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                        .help(
+                            project.effectivePartySide.map {
+                                "当事人归属：\($0.label)"
+                            } ?? "当事人诉讼地位"
+                        )
                     }
-
-                    Spacer(minLength: 0)
                 }
                 .padding(.top, NetlasTheme.Space.s2)
             }

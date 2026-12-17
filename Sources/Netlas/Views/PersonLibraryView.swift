@@ -150,10 +150,10 @@ struct PersonLibraryView: View {
                     }
                     .padding(.horizontal, NetlasTheme.Space.s8)
                     .frame(height: 28)
-                    .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
+                    .background(NetlasTheme.Surface.input, in: Capsule())
                     .overlay {
                         Capsule()
-                            .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
+                            .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
                     }
 
                     Button {
@@ -775,10 +775,10 @@ struct PersonLibraryView: View {
 
     private var fieldSurface: some View {
         RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-            .fill(NetlasTheme.Surface.surfaceSubtle)
+            .fill(NetlasTheme.Surface.input)
             .overlay {
                 RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                    .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 1)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
             }
     }
 
@@ -1081,19 +1081,14 @@ struct PersonLibraryView: View {
     private func elevatedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(cardSurfaceStyle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(cardBorderColor, lineWidth: 1)
-            }
+            .background(
+                cardSurfaceStyle,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+            )
     }
 
     private var cardSurfaceStyle: AnyShapeStyle {
         AnyShapeStyle(NetlasTheme.Surface.surface)
-    }
-
-    private var cardBorderColor: Color {
-        NetlasTheme.Stroke.subtle
     }
 
     private func countPill(_ count: Int) -> some View {
@@ -1371,13 +1366,13 @@ private struct PersonRelationRow: View {
             .allowsHitTesting(isHovered)
             .help("删除该关系")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
         .background(
-            (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            (isHovered ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surface),
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onHover { isHovered = $0 }
     }
 }
@@ -1440,20 +1435,20 @@ private struct PersonCaseRow: View {
                     .foregroundStyle(isHovered ? .secondary : .tertiary)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
         .background(
-            (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            (isHovered ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surface),
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 .strokeBorder(
                     isHovered ? NetlasTheme.Stroke.accent(project.displayColor) : NetlasTheme.Stroke.subtle,
-                    lineWidth: 1
+                    lineWidth: 0.75
                 )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
     }

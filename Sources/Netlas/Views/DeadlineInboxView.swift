@@ -654,17 +654,16 @@ struct DeadlineInboxView: View {
                         .foregroundStyle(NetlasTheme.Text.tertiary)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(NetlasTheme.Control.fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, NetlasTheme.Space.s4)
+                .background(
+                    NetlasTheme.Surface.surfaceSubtle,
+                    in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                cornerRadius: NetlasTheme.Radius.md,
                 horizontalPadding: 0,
                 verticalPadding: 0
             ))

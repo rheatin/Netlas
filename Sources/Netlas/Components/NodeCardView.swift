@@ -169,7 +169,7 @@ struct NodeCardView: View {
     // MARK: - 里程碑卡（168×60）
 
     private var milestoneBody: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: NetlasTheme.Space.s6) {
             DiamondShape()
                 .fill(effectiveColor)
                 .frame(width: 15, height: 15)
@@ -196,17 +196,16 @@ struct NodeCardView: View {
                                 : NetlasTheme.Semantic.warning.foreground)
                     }
                 }
-                HStack(spacing: 3) {
+                HStack(spacing: NetlasTheme.Space.s4) {
+                    // 开庭时刻永不被截断：10pt 紧凑刻度 + 等宽数字 + 固有宽度 + 最高布局优先级。
                     Text(DateFormats.cardNodeRange(node))
-                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .font(NetlasTheme.TypeScale.captionCompact)
                         .monospacedDigit()
                         .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Text.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                        .allowsTightening(true)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-                    Spacer(minLength: 2)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
+                    Spacer(minLength: 0)
                     if let amount = node.amount {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 3) {
@@ -231,8 +230,8 @@ struct NodeCardView: View {
                 }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s6)
         .frame(width: NetworkLayout.milestoneWidth, height: NetworkLayout.milestoneHeight, alignment: .leading)
         .modifier(CardSurface(
             accentColor: effectiveColor,

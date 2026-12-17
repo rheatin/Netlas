@@ -79,6 +79,11 @@ extension NetlasTheme {
             light: netlasRGB(0.998, 0.992, 0.980),
             dark: netlasRGB(0.184, 0.170, 0.152)
         )
+        /// 可编辑输入控件底色：浅色近白抬升（明确「可输入」），深色微凹以与卡片区分。
+        static let input: Color = .netlasAdaptive(
+            light: netlasRGB(0.996, 0.994, 0.990),
+            dark: netlasRGB(0.115, 0.112, 0.108)
+        )
         /// 表头与时间轴刻度带：与 canvas 同温，不突兀。
         static let headerBar: Color = .netlasAdaptive(
             light: netlasRGB(0.953, 0.941, 0.920),
@@ -177,6 +182,11 @@ extension NetlasTheme {
             light: (0.40, 0.38, 0.36),
             dark: (0.72, 0.69, 0.65)
         )
+        /// 归档标记的暖棕色：浅色深棕、深色暖橙，避免在 UI 层再写死 RGB。
+        static let archived: Color = .netlasAdaptive(
+            light: netlasRGB(0.62, 0.40, 0.12),
+            dark: netlasRGB(1.0, 0.62, 0.30)
+        )
 
         /// 任意项目色 / 状态色 → 语义四件套。
         static func tone(for color: Color, colorScheme: ColorScheme) -> NetlasTone {
@@ -197,6 +207,9 @@ extension NetlasTheme {
     enum TypeScale {
         static let caption: Font = .system(size: 11, weight: .medium)
         static let captionRegular: Font = .system(size: 11, weight: .regular)
+        /// 画布极紧凑徽标 / 时间戳（10pt，严格整数）。
+        static let captionCompact: Font = .system(size: 10, weight: .medium)
+        static let captionCompactRegular: Font = .system(size: 10, weight: .regular)
         static let bodySmall: Font = .system(size: 12, weight: .regular)
         static let bodySmallMedium: Font = .system(size: 12, weight: .medium)
         static let bodySmallSemibold: Font = .system(size: 12, weight: .semibold)
@@ -263,6 +276,8 @@ struct NetlasPill: View {
     var size: NetlasPillSize = .compact
     var systemImage: String? = nil
     var numeric: Bool = false
+    /// 允许在窄行内收缩截断（默认保持固有宽度）。
+    var shrinkable: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -296,7 +311,7 @@ struct NetlasPill: View {
     }
 
     var body: some View {
-        let hPad: CGFloat = size == .compact ? NetlasTheme.Space.s6 : NetlasTheme.Space.s8
+        let hPad: CGFloat = size == .compact ? 4 : NetlasTheme.Space.s8
         let vPad: CGFloat = size == .compact ? NetlasTheme.Space.s2 : NetlasTheme.Space.s4
         HStack(spacing: NetlasTheme.Space.s4) {
             if let systemImage {
@@ -304,8 +319,9 @@ struct NetlasPill: View {
                     .font(.system(size: size == .compact ? 9 : 10, weight: .semibold))
             }
             Text(text)
-                .font(NetlasTheme.TypeScale.caption)
+                .font(size == .compact ? NetlasTheme.TypeScale.captionCompact : NetlasTheme.TypeScale.caption)
                 .lineLimit(1)
+                .truncationMode(.tail)
                 .modifier(NetlasNumericModifier(enabled: numeric))
         }
         .foregroundStyle(foreground)
@@ -315,7 +331,19 @@ struct NetlasPill: View {
         .overlay {
             Capsule().strokeBorder(border, lineWidth: 0.75)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .modifier(NetlasPillSizing(shrinkable: shrinkable))
+    }
+}
+
+private struct NetlasPillSizing: ViewModifier {
+    let shrinkable: Bool
+
+    func body(content: Content) -> some View {
+        if shrinkable {
+            content
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 

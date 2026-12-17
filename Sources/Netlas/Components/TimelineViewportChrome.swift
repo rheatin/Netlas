@@ -30,9 +30,12 @@ struct TimelineViewportHeader: View {
                     let isFirst = index == firstVisibleIndex
                     let label = (isFirst || mark.isYearStart) ? mark.yearLabel : mark.label
                     Text(label)
-                        .font(isFirst ? NetlasTheme.TypeScale.caption.weight(.bold) : NetlasTheme.TypeScale.captionRegular)
+                        .font(isFirst ? NetlasTheme.TypeScale.captionCompact.weight(.bold) : NetlasTheme.TypeScale.captionCompact)
                         .foregroundStyle(isFirst ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
-                        .frame(width: weekWidth, alignment: .leading)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .allowsTightening(true)
+                        .frame(width: max(1, weekWidth - NetlasTheme.Space.s4), alignment: .leading)
                         .padding(.leading, NetlasTheme.Space.s4)
                         .offset(x: headerWidth + mark.x - offsetX, y: 0)
                         .frame(height: GanttLayout.weekHeaderHeight)

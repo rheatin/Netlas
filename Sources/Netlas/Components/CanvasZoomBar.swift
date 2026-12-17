@@ -35,7 +35,7 @@ struct CanvasZoomBar: View {
                 )
 
                 Rectangle()
-                    .fill(Color.primary.opacity(0.16))
+                    .fill(NetlasTheme.Stroke.standard)
                     .frame(width: 1, height: 14)
 
                 ZoomBarIconButton(
@@ -54,12 +54,12 @@ struct CanvasZoomBar: View {
                     )
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
+            .padding(.horizontal, NetlasTheme.Space.s6)
+            .padding(.vertical, NetlasTheme.Space.s4)
             .glassEffect(.regular, in: .capsule)
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
             }
             .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             .fixedSize()
@@ -83,11 +83,11 @@ private struct ZoomBarIconButton: View {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    Color.primary.opacity(isDisabled ? 0.28 : (isHovered ? 0.96 : 0.80))
+                    NetlasTheme.Text.primary.opacity(isDisabled ? 0.28 : (isHovered ? 0.96 : 0.80))
                 )
                 .frame(width: 24, height: 24)
                 .background(
-                    Circle().fill(Color.primary.opacity(isHovered && !isDisabled ? 0.10 : 0))
+                    Circle().fill(isHovered && !isDisabled ? NetlasTheme.Control.hover : .clear)
                 )
                 .contentShape(Circle())
         }
@@ -109,14 +109,14 @@ private struct ZoomBarPercentButton: View {
             action?()
         } label: {
             Text("\(zoomPercent)%")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                .monospacedDigit()
+                .font(NetlasTheme.TypeScale.caption)
+                .netlasNumeric()
                 .foregroundStyle(
-                    Color.primary.opacity(isHovered && action != nil ? 0.96 : 0.82)
+                    NetlasTheme.Text.primary.opacity(isHovered && action != nil ? 0.96 : 0.82)
                 )
                 .frame(width: 44, height: 22)
                 .background(
-                    Capsule().fill(Color.primary.opacity(isHovered && action != nil ? 0.09 : 0))
+                    Capsule().fill(isHovered && action != nil ? NetlasTheme.Control.hover : .clear)
                 )
                 .contentShape(Capsule())
         }

@@ -68,9 +68,9 @@ struct InspectorSlideHost: NSViewRepresentable {
             drawer.layer?.backgroundColor = NSColor.clear.cgColor
             drawer.layer?.masksToBounds = false
             drawer.layer?.shadowColor = NSColor.black.cgColor
-            drawer.layer?.shadowRadius = 12
+            drawer.layer?.shadowRadius = 14
             drawer.layer?.shadowOpacity = 0.14
-            drawer.layer?.shadowOffset = CGSize(width: -3, height: 0)
+            drawer.layer?.shadowOffset = CGSize(width: -4, height: 0)
             drawer.isHidden = true
 
             let hosting = NSHostingView(
@@ -246,7 +246,7 @@ private struct InspectorDrawerContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .leading) {
                 Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.65))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(width: 1)
             }
     }
@@ -261,6 +261,11 @@ private final class InspectorDrawerView: NSView {
         hostingView?.frame = bounds
         resizeHandle?.frame = NSRect(x: 0, y: 0, width: 6, height: bounds.height)
         layer?.shadowPath = CGPath(rect: bounds, transform: nil)
+        // 柔和阴影：浅色下克制避免脏边，深色下略深以拉开与画布的层次。
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.shadowRadius = 14
+        layer?.shadowOpacity = isDark ? 0.34 : 0.14
+        layer?.shadowOffset = CGSize(width: -4, height: 0)
     }
 }
 

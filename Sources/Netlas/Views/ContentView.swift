@@ -446,7 +446,7 @@ private struct DetailTopBanners: View {
     var body: some View {
         let hasAlarm = !store.activeAlarms.isEmpty
         if hasAlarm || activeSafetyMessage != nil {
-            VStack(spacing: 6) {
+            VStack(spacing: NetlasTheme.Space.s6) {
                 if hasAlarm {
                     AlarmOverlayBanner(store: store)
                 }
@@ -454,31 +454,31 @@ private struct DetailTopBanners: View {
                     safetyBanner(message)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, NetlasTheme.Space.s12)
+            .padding(.vertical, NetlasTheme.Space.s8)
             .frame(maxWidth: .infinity, alignment: .center)
             .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
             .background(.bar)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
             }
         }
     }
 
     private func safetyBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
+        HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
             Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
 
             Text(message)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.primary)
+                .font(NetlasTheme.TypeScale.bodySmall)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: NetlasTheme.Space.s6)
 
             if store.didFallbackToSeed {
                 Button("开始新数据") {
@@ -497,19 +497,26 @@ private struct DetailTopBanners: View {
                 safetyBannerDismissed = true
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: NetlasTheme.Space.s4,
+                verticalPadding: NetlasTheme.Space.s2
+            ))
             .help("暂时隐藏提示")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
+        .background(
+            NetlasTheme.Surface.surfaceRaised,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.accent(NetlasTheme.Semantic.warning.foreground), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+        .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
     }
 }
 

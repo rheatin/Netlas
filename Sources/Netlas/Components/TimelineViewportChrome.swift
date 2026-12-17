@@ -21,7 +21,7 @@ struct TimelineViewportHeader: View {
         let firstVisibleIndex = resolveFirstVisibleIndex(in: range)
 
         ZStack(alignment: .topLeading) {
-            Color(nsColor: .controlBackgroundColor)
+            NetlasTheme.Surface.headerBar
                 .frame(width: effectiveWidth, height: GanttLayout.weekHeaderHeight)
 
             ForEach(range, id: \.self) { index in
@@ -30,10 +30,10 @@ struct TimelineViewportHeader: View {
                     let isFirst = index == firstVisibleIndex
                     let label = (isFirst || mark.isYearStart) ? mark.yearLabel : mark.label
                     Text(label)
-                        .font(isFirst ? .caption.bold() : .caption)
-                        .foregroundStyle(isFirst ? .primary : .secondary)
+                        .font(isFirst ? NetlasTheme.TypeScale.caption.weight(.bold) : NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(isFirst ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
                         .frame(width: weekWidth, alignment: .leading)
-                        .padding(.leading, 4)
+                        .padding(.leading, NetlasTheme.Space.s4)
                         .offset(x: headerWidth + mark.x - offsetX, y: 0)
                         .frame(height: GanttLayout.weekHeaderHeight)
                 }
@@ -43,12 +43,11 @@ struct TimelineViewportHeader: View {
                 let badgeX = headerWidth + todayX - 44 - offsetX
                 if badgeX >= -60 && badgeX <= effectiveWidth + 60 {
                     Text("今天")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.red, in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, NetlasTheme.Space.s4)
+                        .padding(.vertical, NetlasTheme.Space.s2)
+                        .background(NetlasTheme.Semantic.overdue.foreground, in: RoundedRectangle(cornerRadius: 4))
                         .frame(width: 40, alignment: .trailing)
                         .offset(x: badgeX, y: 3)
                 }
@@ -57,7 +56,7 @@ struct TimelineViewportHeader: View {
         .frame(width: effectiveWidth, height: GanttLayout.weekHeaderHeight, alignment: .topLeading)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 1)
         }
         .clipped()
@@ -227,26 +226,26 @@ struct TimelineHoverDateOverlay: View {
                     max(22, proxy.size.height - 22)
                 )
 
-                HStack(spacing: 5) {
+                HStack(spacing: NetlasTheme.Space.s4) {
                     Image(systemName: "calendar")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
                     Text(DateFormats.fullDay.string(from: date))
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(NetlasTheme.Text.primary)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, NetlasTheme.Space.s4)
                 .background(
-                    Color(nsColor: .windowBackgroundColor).opacity(0.97),
+                    NetlasTheme.Surface.surfaceRaised,
                     in: Capsule()
                 )
                 .overlay {
                     Capsule()
-                        .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.1)
+                        .strokeBorder(NetlasTheme.Stroke.accent(Color.accentColor), lineWidth: 1)
                 }
-                .shadow(color: .black.opacity(0.16), radius: 7, y: 2)
+                .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
                 .position(x: x, y: y)
             }
             .allowsHitTesting(false)
@@ -272,38 +271,38 @@ struct TimelineCuePill: View {
     var body: some View {
         let monthText = DateFormats.yearMonth.string(from: date)
         Button(action: action) {
-            HStack(spacing: 4.5) {
+            HStack(spacing: NetlasTheme.Space.s4) {
                 if direction == .earlier {
                     Image(systemName: "arrow.left")
                         .font(.system(size: 10, weight: .bold))
                     Text("更早 \(count)")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .monospacedDigit()
                     Text("·")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.white.opacity(0.68))
                     Text(monthText)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.86))
                 } else {
                     Text(monthText)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.86))
                     Text("·")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.white.opacity(0.68))
                     Text("更晚 \(count)")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .monospacedDigit()
                     Image(systemName: "arrow.right")
                         .font(.system(size: 10, weight: .bold))
                 }
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s4)
             .background(
                 Capsule().fill(
                     LinearGradient(
@@ -315,9 +314,9 @@ struct TimelineCuePill: View {
             )
             .overlay {
                 Capsule()
-                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
             }
-            .shadow(color: tint.opacity(0.34), radius: 6, y: 2)
+            .shadow(color: tint.opacity(0.30), radius: 8, y: 3)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -432,9 +431,8 @@ extension LinkKind {
         case .conflict:
             return (.red, StrokeStyle(lineWidth: variant == .gantt ? 2.2 : 2.4, lineCap: cap, dash: [4, 3]))
         case .reference:
-            let color: Color = (variant != .gantt && colorScheme == .dark)
-                ? Color(red: 0.60, green: 0.62, blue: 1.0)
-                : .indigo.opacity(0.85)
+            let color: Color = NetlasTheme.Semantic.reference
+                .opacity(variant != .gantt && colorScheme == .dark ? 1.0 : 0.85)
             let dash: [CGFloat] = variant == .relation ? [2, 4] : [3, 4]
             return (color, StrokeStyle(lineWidth: variant == .gantt ? 1.6 : 1.8, lineCap: cap, dash: dash))
         }
@@ -491,46 +489,46 @@ struct ScopeStatusCapsule: View {
             case .floatingGlass, .toolbarChip:
                 let isGlass = if case .floatingGlass = style { true } else { false }
                 Button(action: desc.action) {
-                    HStack(spacing: isGlass ? 6 : 5) {
-                        leadingBadge(desc, dotSize: isGlass ? 7 : 6.5, iconSize: isGlass ? 11 : 11.5, iconWeight: isGlass ? .semibold : .regular)
+                    HStack(spacing: isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4) {
+                        leadingBadge(desc, dotSize: isGlass ? 7 : 6, iconSize: 11, iconWeight: isGlass ? .semibold : .regular)
                         Text(desc.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.primary)
+                            .font(NetlasTheme.TypeScale.bodySmallMedium)
+                            .foregroundStyle(NetlasTheme.Text.primary)
                             .lineLimit(1)
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: isGlass ? 12 : 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .padding(.horizontal, isGlass ? 12 : 10)
-                    .padding(.vertical, isGlass ? 6 : 5)
+                    .padding(.horizontal, NetlasTheme.Space.s12)
+                    .padding(.vertical, isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4)
                     .modifier(ScopeChipChrome(isGlass: isGlass, tint: desc.tint))
                 }
                 .buttonStyle(.plain)
                 .help(desc.help)
 
             case .banner:
-                HStack(spacing: 10) {
+                HStack(spacing: NetlasTheme.Space.s8) {
                     leadingBadge(desc, dotSize: 8, iconSize: 12, iconWeight: .semibold)
                     Text(desc.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                        .foregroundStyle(NetlasTheme.Text.primary)
                         .lineLimit(1)
                     if let subtitle = desc.subtitle {
                         Text(subtitle)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: NetlasTheme.Space.s8)
                     Button(desc.actionTitle, action: desc.action)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.horizontal, NetlasTheme.Space.s16)
+                .padding(.vertical, NetlasTheme.Space.s8)
                 .background(desc.tint.opacity(0.08), in: Capsule())
-                .overlay { Capsule().strokeBorder(desc.tint.opacity(0.28), lineWidth: 1) }
+                .overlay { Capsule().strokeBorder(NetlasTheme.Stroke.accent(desc.tint), lineWidth: 1) }
             }
         }
     }
@@ -543,11 +541,11 @@ struct ScopeStatusCapsule: View {
             if isGlass {
                 content
                     .glassEffect(.regular.interactive(), in: .capsule)
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             } else {
                 content
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay { Capsule().strokeBorder(tint.opacity(0.35), lineWidth: 1) }
+                    .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
+                    .overlay { Capsule().strokeBorder(NetlasTheme.Stroke.accent(tint), lineWidth: 1) }
             }
         }
     }
@@ -861,17 +859,17 @@ struct CapsuleMenuOptionRow: View {
             guard !isDisabled else { return }
             action()
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: NetlasTheme.Space.s8) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(isDisabled ? Color.secondary.opacity(0.45) : (isSelected ? Color.accentColor : iconColor))
                         .frame(width: 15, alignment: .center)
                 }
 
                 Text(title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isDisabled ? .tertiary : .primary)
+                    .font(isSelected ? NetlasTheme.TypeScale.bodySmallSemibold : NetlasTheme.TypeScale.bodySmall)
+                    .foregroundStyle(isDisabled ? NetlasTheme.Text.tertiary : NetlasTheme.Text.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -879,29 +877,29 @@ struct CapsuleMenuOptionRow: View {
 
                 if let trailingText {
                     Text(trailingText)
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .font(NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
 
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Color.accentColor)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .fill(
                         isHovered && !isDisabled
                             ? Color.accentColor.opacity(0.14)
-                            : (isSelected ? Color.primary.opacity(0.05) : Color.clear)
+                            : (isSelected ? NetlasTheme.Control.fill : Color.clear)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -941,15 +939,15 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
                 }
 
                 Text(title)
-                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.84))
+                    .font(isActive ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(isActive ? accentColor : NetlasTheme.Text.primary.opacity(0.84))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: maxTextWidth, alignment: .leading)
 
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(isActive ? accentColor.opacity(0.85) : .secondary)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isActive ? accentColor.opacity(0.85) : NetlasTheme.Text.secondary)
             }
             .padding(.horizontal, horizontalPadding)
             .frame(height: 24)
@@ -957,14 +955,14 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
                 Capsule().fill(
                     isActive
                         ? accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
-                        : Color.primary.opacity(isHovered || isPresented ? 0.09 : 0.055)
+                        : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
             )
             .overlay {
                 Capsule().strokeBorder(
                     isActive
-                        ? accentColor.opacity(0.38)
-                        : Color.primary.opacity(isHovered || isPresented ? 0.18 : 0.11),
+                        ? NetlasTheme.Stroke.accent(accentColor)
+                        : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
                     lineWidth: 1
                 )
             }
@@ -980,7 +978,7 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     popoverContent { isPresented = false }
                 }
-                .padding(6)
+                .padding(NetlasTheme.Space.s6)
                 .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
 
                 ScrollView {
@@ -1023,8 +1021,8 @@ struct CapsuleFilterToggle: View {
                 }
 
                 Text(title)
-                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.84))
+                    .font(isActive ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(isActive ? accentColor : NetlasTheme.Text.primary.opacity(0.84))
                     .lineLimit(1)
             }
             .padding(.horizontal, horizontalPadding)
@@ -1033,14 +1031,14 @@ struct CapsuleFilterToggle: View {
                 Capsule().fill(
                     isActive
                         ? accentColor.opacity(isHovered ? 0.20 : 0.14)
-                        : Color.primary.opacity(isHovered ? 0.09 : 0.055)
+                        : (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
             )
             .overlay {
                 Capsule().strokeBorder(
                     isActive
-                        ? accentColor.opacity(0.38)
-                        : Color.primary.opacity(isHovered ? 0.18 : 0.11),
+                        ? NetlasTheme.Stroke.accent(accentColor)
+                        : (isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
                     lineWidth: 1
                 )
             }
@@ -1262,13 +1260,13 @@ struct ModalSheetChrome<Header: View, Content: View, Footer: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             header()
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .padding(.horizontal, NetlasTheme.Space.s20)
+                .padding(.vertical, NetlasTheme.Space.s12)
             Divider()
             content()
             Divider()
             footer()
-                .padding(.horizontal, 20)
+                .padding(.horizontal, NetlasTheme.Space.s20)
                 .padding(.vertical, footerVerticalPadding)
         }
     }
@@ -1344,7 +1342,7 @@ struct WorkspaceTemplateGrid: View {
         let selected = store.data.workspaceTemplate == template
         let vocabulary = template.vocabulary
         let isChips = footerStyle == .chips
-        let radius: CGFloat = isChips ? 12 : 10
+        let radius: CGFloat = isChips ? NetlasTheme.Radius.lg : NetlasTheme.Radius.md
 
         return Button { store.setWorkspaceTemplate(template) } label: {
             VStack(alignment: .leading, spacing: isChips ? 8 : 7) {
@@ -1353,7 +1351,7 @@ struct WorkspaceTemplateGrid: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                     Text(template.title)
-                        .font(.system(size: isChips ? 13.5 : 13, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                     Spacer(minLength: 4)
                     if selected {
@@ -1363,8 +1361,8 @@ struct WorkspaceTemplateGrid: View {
                     }
                 }
                 Text(template.subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -1373,12 +1371,12 @@ struct WorkspaceTemplateGrid: View {
                     HStack(spacing: 5) {
                         ForEach([vocabulary.projectNoun, vocabulary.codeLabel, vocabulary.hardDeadlineLabel], id: \.self) { text in
                             Text(text)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
                                 .lineLimit(1)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                .padding(.horizontal, NetlasTheme.Space.s6)
+                                .padding(.vertical, NetlasTheme.Space.s2)
+                                .background(NetlasTheme.Control.fill, in: Capsule())
                         }
                     }
                 } else {
@@ -1389,22 +1387,22 @@ struct WorkspaceTemplateGrid: View {
                                 Text(label).foregroundStyle(.tertiary)
                                 Text(value).foregroundStyle(.secondary)
                             }
-                            .font(.system(size: 9.5))
+                            .font(NetlasTheme.TypeScale.captionRegular)
                             .lineLimit(1)
                         }
                     }
                 }
             }
-            .padding(isChips ? 12 : 11)
+            .padding(NetlasTheme.Space.s12)
             .frame(maxWidth: .infinity, minHeight: isChips ? 128 : 130, alignment: .topLeading)
             .background(
-                selected ? Color.accentColor.opacity(isChips ? 0.09 : 0.08) : Color.primary.opacity(0.035),
+                selected ? Color.accentColor.opacity(isChips ? 0.09 : 0.08) : NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: radius, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(
-                        selected ? Color.accentColor.opacity(isChips ? 0.6 : 0.55) : Color.primary.opacity(0.13),
+                        selected ? Color.accentColor.opacity(isChips ? 0.6 : 0.55) : NetlasTheme.Stroke.subtle,
                         lineWidth: selected ? (isChips ? 1.5 : 1.4) : 1
                     )
             }

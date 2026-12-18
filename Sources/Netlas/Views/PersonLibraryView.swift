@@ -178,12 +178,6 @@ struct PersonLibraryView: View {
                             .background(
                                 Circle().fill(isAddButtonHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                             )
-                            .overlay {
-                                Circle().strokeBorder(
-                                    isAddButtonHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle,
-                                    lineWidth: 1
-                                )
-                            }
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -225,12 +219,14 @@ struct PersonLibraryView: View {
                                     )
                                 )
                                 .overlay {
-                                    Capsule().strokeBorder(
-                                        isSelected
-                                            ? pillTint.opacity(isConflictPill ? 0.9 : 0.38)
-                                            : (isConflictPill ? Color.red.opacity(0.24) : NetlasTheme.Stroke.subtle),
-                                        lineWidth: 1
-                                    )
+                                    if isSelected || isConflictPill {
+                                        Capsule().strokeBorder(
+                                            isSelected
+                                                ? pillTint.opacity(isConflictPill ? 0.9 : 0.38)
+                                                : Color.red.opacity(0.24),
+                                            lineWidth: 1
+                                        )
+                                    }
                                 }
                             }
                             .buttonStyle(.plain)
@@ -1450,13 +1446,6 @@ private struct PersonCaseRow: View {
             (isHovered ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surface),
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                .strokeBorder(
-                    isHovered ? NetlasTheme.Stroke.accent(project.displayColor) : NetlasTheme.Stroke.subtle,
-                    lineWidth: 0.75
-                )
-        }
         .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }

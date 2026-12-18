@@ -969,14 +969,6 @@ private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
                         : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
             )
-            .overlay {
-                Capsule().strokeBorder(
-                    isActive
-                        ? Color.accentColor.opacity(0.38)
-                        : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                    lineWidth: 1
-                )
-            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1020,12 +1012,6 @@ private struct SidebarActiveFilterChip: View {
             .background(
                 Capsule().fill(Color.accentColor.opacity(isHovered ? 0.18 : 0.11))
             )
-            .overlay {
-                Capsule().strokeBorder(
-                    Color.accentColor.opacity(isHovered ? 0.42 : 0.28),
-                    lineWidth: 1
-                )
-            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1390,10 +1376,6 @@ private struct SidebarFilterPopover: View {
                 NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-            }
         }
     }
 
@@ -1708,15 +1690,6 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
                     : (isHovered || isPresented ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surfaceSubtle)),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        isActive
-                            ? Color.accentColor.opacity(0.38)
-                            : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                        lineWidth: 1
-                    )
-            }
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1771,12 +1744,6 @@ private struct SidebarBottomIconButton: View {
                 .background(
                     Circle().fill(isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
-                .overlay {
-                    Circle().strokeBorder(
-                        isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle,
-                        lineWidth: 1
-                    )
-                }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

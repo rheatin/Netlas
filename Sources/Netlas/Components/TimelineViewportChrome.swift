@@ -244,10 +244,6 @@ struct TimelineHoverDateOverlay: View {
                     NetlasTheme.Surface.surfaceRaised,
                     in: Capsule()
                 )
-                .overlay {
-                    Capsule()
-                        .strokeBorder(NetlasTheme.Stroke.accent(Color.accentColor), lineWidth: 1)
-                }
                 .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
                 .position(x: x, y: y)
             }
@@ -315,10 +311,6 @@ struct TimelineCuePill: View {
                     )
                 )
             )
-            .overlay {
-                Capsule()
-                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
-            }
             .shadow(color: tint.opacity(0.30), radius: 8, y: 3)
             .contentShape(Capsule())
         }
@@ -531,7 +523,6 @@ struct ScopeStatusCapsule: View {
                 .padding(.horizontal, NetlasTheme.Space.s16)
                 .padding(.vertical, NetlasTheme.Space.s8)
                 .background(desc.tint.opacity(0.08), in: Capsule())
-                .overlay { Capsule().strokeBorder(NetlasTheme.Stroke.accent(desc.tint), lineWidth: 1) }
             }
         }
     }
@@ -548,7 +539,6 @@ struct ScopeStatusCapsule: View {
             } else {
                 content
                     .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
-                    .overlay { Capsule().strokeBorder(NetlasTheme.Stroke.accent(tint), lineWidth: 1) }
             }
         }
     }
@@ -924,6 +914,8 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
     var popoverMaxWidth: CGFloat = 300
     var popoverMaxHeight: CGFloat = 320
     var isDisabled: Bool = false
+    /// 嵌入统一胶囊控制条时去除独立胶囊描边，仅保留含蓄的悬停 / 激活底色。
+    var isFlush: Bool = false
     @ViewBuilder let popoverContent: (@escaping () -> Void) -> PopoverContent
 
     @State private var isPresented = false
@@ -956,18 +948,24 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
             .frame(height: 24)
             .background(
                 Capsule().fill(
-                    isActive
-                        ? accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
-                        : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
+                    isFlush
+                        ? (isActive
+                            ? accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
+                            : (isHovered || isPresented ? NetlasTheme.Control.hover : .clear))
+                        : (isActive
+                            ? accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
+                            : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill))
                 )
             )
             .overlay {
-                Capsule().strokeBorder(
-                    isActive
-                        ? NetlasTheme.Stroke.accent(accentColor)
-                        : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                    lineWidth: 1
-                )
+                if !isFlush {
+                    Capsule().strokeBorder(
+                        isActive
+                            ? NetlasTheme.Stroke.accent(accentColor)
+                            : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
+                        lineWidth: 1
+                    )
+                }
             }
             .contentShape(Capsule())
         }
@@ -1007,6 +1005,8 @@ struct CapsuleFilterToggle: View {
     var iconColor: Color? = nil
     var horizontalPadding: CGFloat = 9
     var isDisabled: Bool = false
+    /// 嵌入统一胶囊控制条时去除独立胶囊描边，仅保留含蓄的悬停 / 激活底色。
+    var isFlush: Bool = false
     let action: () -> Void
 
     @State private var isHovered = false
@@ -1032,18 +1032,24 @@ struct CapsuleFilterToggle: View {
             .frame(height: 24)
             .background(
                 Capsule().fill(
-                    isActive
-                        ? accentColor.opacity(isHovered ? 0.20 : 0.14)
-                        : (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
+                    isFlush
+                        ? (isActive
+                            ? accentColor.opacity(isHovered ? 0.20 : 0.14)
+                            : (isHovered ? NetlasTheme.Control.hover : .clear))
+                        : (isActive
+                            ? accentColor.opacity(isHovered ? 0.20 : 0.14)
+                            : (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill))
                 )
             )
             .overlay {
-                Capsule().strokeBorder(
-                    isActive
-                        ? NetlasTheme.Stroke.accent(accentColor)
-                        : (isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                    lineWidth: 1
-                )
+                if !isFlush {
+                    Capsule().strokeBorder(
+                        isActive
+                            ? NetlasTheme.Stroke.accent(accentColor)
+                            : (isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
+                        lineWidth: 1
+                    )
+                }
             }
             .contentShape(Capsule())
         }

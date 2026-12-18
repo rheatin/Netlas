@@ -931,10 +931,6 @@ struct GanttView: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
     }
 

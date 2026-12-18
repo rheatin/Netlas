@@ -682,9 +682,5 @@ struct WorkspaceSettingsSheet: View {
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
     }
 }

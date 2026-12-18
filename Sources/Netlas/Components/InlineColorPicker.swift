@@ -86,10 +86,6 @@ struct InlineColorPicker: View {
         }
         .frame(height: 118)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-        }
         .accessibilityLabel("饱和度与明度取色区")
     }
 
@@ -121,10 +117,6 @@ struct InlineColorPicker: View {
         }
         .frame(height: 14)
         .clipShape(Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-        }
         .accessibilityLabel("色相条")
     }
 

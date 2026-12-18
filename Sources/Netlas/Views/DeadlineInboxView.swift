@@ -441,10 +441,6 @@ struct DeadlineInboxView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(subtleBorderColor, lineWidth: 1)
-        }
     }
 
     private var filteredEmptyCard: some View {
@@ -466,10 +462,6 @@ struct DeadlineInboxView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(subtleBorderColor, lineWidth: 1)
-        }
     }
 
     // MARK: - Section 1: 跨案联动提醒
@@ -487,7 +479,7 @@ struct DeadlineInboxView: View {
         let targetProject = targetNode.flatMap { store.project(with: $0.projectID) }
         let isSelected = store.selectedNodeID == alert.targetNodeID
 
-        return stripedCard(stripe: .indigo, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: isSelected ? .accentColor : subtleBorderColor, borderWidth: isSelected ? 2 : 1) {
+        return stripedCard(stripe: .indigo, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: .accentColor, borderWidth: isSelected ? 2 : 0) {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -788,10 +780,6 @@ struct DeadlineInboxView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(NetlasTheme.Control.fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                }
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
@@ -817,7 +805,7 @@ struct DeadlineInboxView: View {
         let progress = node.checklistProgress
         let isSelected = store.selectedNodeID == node.id
 
-        return stripedCard(stripe: .red, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: isSelected ? .accentColor : subtleBorderColor, borderWidth: isSelected ? 2 : 1) {
+        return stripedCard(stripe: .red, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: .accentColor, borderWidth: isSelected ? 2 : 0) {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -1199,10 +1187,6 @@ struct DeadlineInboxView: View {
             }
             .background(cardSurfaceColor)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(subtleBorderColor, lineWidth: 1)
-            }
         }
     }
 
@@ -1224,8 +1208,10 @@ struct DeadlineInboxView: View {
             .overlay(alignment: .leading) { Rectangle().fill(stripe).frame(width: 3) }
             .clipShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: borderWidth)
+                if borderWidth > 0 {
+                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: borderWidth)
+                }
             }
     }
 
@@ -1396,9 +1382,10 @@ private struct InboxKPICard: View {
                     .strokeBorder(
                         isSelected
                             ? NetlasTheme.Stroke.accent(accent)
-                            : (isHovered ? NetlasTheme.Stroke.standard : (isQuietZero ? subtleBorderColor.opacity(0.55) : subtleBorderColor)),
+                            : (isHovered ? NetlasTheme.Stroke.standard : subtleBorderColor),
                         lineWidth: isSelected ? 1.5 : 1
                     )
+                    .opacity(isQuietZero ? 0 : 1)
             }
             .shadow(
                 color: .black.opacity(isHovered ? 0.08 : 0.0),

@@ -209,12 +209,6 @@ struct DocumentManagerSheet: View {
                 (isSelected ? tint.opacity(0.14) : Color.primary.opacity(0.045)),
                 in: Capsule()
             )
-            .overlay {
-                Capsule().strokeBorder(
-                    isSelected ? tint.opacity(0.35) : Color.secondary.opacity(0.12),
-                    lineWidth: 0.75
-                )
-            }
         }
         .buttonStyle(.plain)
     }

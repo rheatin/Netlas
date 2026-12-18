@@ -140,10 +140,6 @@ struct CaseLedgerImportSheet: View {
         }
         .frame(maxWidth: .infinity, minHeight: 52)
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(tint.opacity(0.14), lineWidth: 1)
-        }
     }
 
     // MARK: - Options
@@ -236,10 +232,6 @@ struct CaseLedgerImportSheet: View {
             Color.primary.opacity(0.035),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
     }
 
     // MARK: - Anomaly Review Checklist
@@ -457,10 +449,6 @@ struct CaseLedgerImportSheet: View {
                 Color.primary.opacity(0.025),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-            }
         }
     }
 

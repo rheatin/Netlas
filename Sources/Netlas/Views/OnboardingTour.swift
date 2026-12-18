@@ -230,10 +230,6 @@ struct OnboardingTourView: View {
         // 高度由内容撑开（上/下留白一致），不再固定 168pt 导致底部大片空白。
         .frame(width: rect.width, alignment: .topLeading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
         .offset(x: rect.minX, y: rect.minY)
     }
@@ -278,10 +274,6 @@ struct OnboardingTourView: View {
         .padding(18)
         .frame(width: 360, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
         .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
     }

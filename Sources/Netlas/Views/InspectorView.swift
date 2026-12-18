@@ -1500,13 +1500,6 @@ private struct InspectorDocumentsCard: View {
                     NetlasTheme.Surface.surfaceSubtle,
                     in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                        .strokeBorder(
-                            NetlasTheme.Stroke.standard,
-                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                        )
-                }
 
                 Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
                     .font(.caption2)

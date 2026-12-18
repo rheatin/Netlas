@@ -414,10 +414,6 @@ struct NodeListView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
     }
 
@@ -480,10 +476,6 @@ struct NodeListView: View {
             .padding(.vertical, 6)
             .frame(maxWidth: 260)
             .background(.regularMaterial, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -514,12 +506,6 @@ struct NodeListView: View {
                                     : AnyShapeStyle(.regularMaterial),
                                 in: Capsule()
                             )
-                            .overlay {
-                                if !isSelected {
-                                    Capsule()
-                                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                                }
-                            }
                         }
                         .buttonStyle(.plain)
                     }

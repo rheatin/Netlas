@@ -440,10 +440,6 @@ struct NetworkGraphView: View {
         .padding(.vertical, 3.5)
         .frame(maxWidth: 172)
         .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(accent.opacity(0.75), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.12), radius: 4, y: 1.5)
     }
 
@@ -911,10 +907,6 @@ private struct NetworkFloatingLaneHeaders: View {
             NetlasTheme.Surface.surfaceRaised,
             in: Capsule()
         )
-        .overlay {
-            Capsule()
-                .strokeBorder(project.displayColor.opacity(0.42), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.14), radius: 4, y: 1.5)
     }
 }

@@ -424,9 +424,6 @@ private struct CardSurface: ViewModifier {
                             NetlasTheme.Stroke.standard,
                             style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
                         )
-                } else {
-                    cardShape
-                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                 }
             }
             .onHover { isHovered = $0 }

@@ -1010,10 +1010,6 @@ struct ProjectEditorSheet: View {
                     Color.accentColor.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
-                }
             }
 
             if !showFinancials {
@@ -1606,10 +1602,6 @@ struct ProjectEditorSheet: View {
             Color.primary.opacity(0.03),
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
         .padding(.vertical, 2)
     }
 

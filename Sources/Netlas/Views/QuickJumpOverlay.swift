@@ -83,10 +83,6 @@ struct QuickJumpOverlay: View {
                 .frame(maxHeight: 460)
                 .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
-                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                }
                 .shadow(color: .black.opacity(0.28), radius: 26, y: 12)
                 .onKeyPress(.downArrow) {
                     moveSelection(by: 1, rows: currentRows())

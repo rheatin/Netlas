@@ -1267,27 +1267,15 @@ struct RelationGraphView: View {
             let pillY = edgePillY(for: routed, placedByID: placedByID)
             let maxWidth = edgePillMaxWidth(for: routed, placedByID: placedByID)
 
-            HStack(spacing: 4) {
-                Image(systemName: routed.edge.kind.systemImage)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(accent)
-                Text(pillText(for: routed.edge))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(edgePillBackground, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(accent.opacity(0.55), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.10), radius: 4, y: 1.5)
-            .frame(maxWidth: maxWidth, alignment: .center)
+            RelationEdgeLabelView(
+                systemImage: routed.edge.kind.systemImage,
+                text: pillText(for: routed.edge),
+                expandedText: fullPillText(for: routed.edge),
+                accent: accent,
+                maxWidth: maxWidth
+            )
             .position(x: routed.labelPoint.x, y: pillY)
-            .zIndex(4)
-            .allowsHitTesting(false)
+            .zIndex(30)
         }
     }
 
@@ -1361,6 +1349,20 @@ struct RelationGraphView: View {
             return label
         }
         return "\(edge.linkCount) 处交集"
+    }
+
+    private func fullPillText(for edge: RelationEdge) -> String {
+        var parts: [String] = []
+        let relationTitle = edge.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        parts.append(relationTitle.isEmpty ? edge.kind.label : relationTitle)
+        if isCaseMode && edge.linkCount > 1 {
+            parts.append("\(edge.linkCount) 处交集")
+        }
+        let note = edge.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            parts.append(note)
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func pillAccent(for edge: RelationEdge) -> Color {
@@ -1936,5 +1938,47 @@ extension RelationCardView: Equatable {
             && lhs.projectNoun == rhs.projectNoun
             && lhs.primaryLinkKind == rhs.primaryLinkKind
             && lhs.colorScheme == rhs.colorScheme
+    }
+}
+
+/// 关系图连线标签：静止时单行紧凑胶囊，悬停展开为完整类型 + 备注抬升卡片。
+private struct RelationEdgeLabelView: View {
+    let systemImage: String
+    let text: String
+    let expandedText: String
+    let accent: Color
+    let maxWidth: CGFloat
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let expanded = isHovered
+        let corner = expanded ? NetlasTheme.Radius.md : 11
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        HStack(alignment: expanded ? .top : .center, spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(expanded ? expandedText : text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(expanded ? nil : 1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: expanded)
+        }
+        .padding(.horizontal, expanded ? NetlasTheme.Space.s8 : 7)
+        .padding(.vertical, expanded ? NetlasTheme.Space.s6 : 3)
+        .frame(maxWidth: expanded ? 260 : maxWidth, alignment: .leading)
+        .background(NetlasTheme.Surface.surfaceRaised, in: shape)
+        .overlay {
+            shape.strokeBorder(
+                expanded ? NetlasTheme.Stroke.standard : accent.opacity(0.55),
+                lineWidth: expanded ? 0.75 : 1
+            )
+        }
+        .shadow(color: .black.opacity(expanded ? 0.18 : 0.10), radius: expanded ? 10 : 4, y: expanded ? 4 : 1.5)
+        .contentShape(shape)
+        .onHover { isHovered = $0 }
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
     }
 }

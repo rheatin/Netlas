@@ -768,6 +768,12 @@ struct GanttView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .overlay(alignment: .center) {
+                    if let drag, drag.deltaDays != 0 {
+                        originalSlotGhost(width: 22, height: 22, cornerRadius: 5)
+                            .offset(x: -moveOffset)
+                    }
+                }
                 .offset(x: moveOffset)
                 .position(x: nodeListWidth + center.x, y: center.y)
             } else {
@@ -807,6 +813,16 @@ struct GanttView: View {
                     }
                 }
                 .frame(width: previewWidth + 4, height: row.barRect.height + 4)
+                .overlay(alignment: .topLeading) {
+                    if let drag, drag.deltaDays != 0 {
+                        originalSlotGhost(
+                            width: row.barRect.width,
+                            height: row.barRect.height,
+                            cornerRadius: 6
+                        )
+                        .offset(x: 2 - moveOffset, y: 2)
+                    }
+                }
                 .position(
                     x: nodeListWidth + row.barRect.minX + previewWidth / 2 + moveOffset,
                     y: row.y
@@ -866,6 +882,20 @@ struct GanttView: View {
         }
     }
 
+    private func originalSlotGhost(width: CGFloat, height: CGFloat, cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return shape
+            .fill(Color.accentColor.opacity(0.05))
+            .overlay {
+                shape.strokeBorder(
+                    Color.accentColor.opacity(0.45),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
+            }
+            .frame(width: max(width, 10), height: max(height, 8))
+            .allowsHitTesting(false)
+    }
+
     private func previewPill(node: Node, drag: ActiveBarDrag) -> some View {
         let shifted = NodeScheduleMath.shiftedDates(
             for: node,
@@ -882,17 +912,30 @@ struct GanttView: View {
             let endText = DateFormats.weekday.string(from: shifted.end)
             dateText = startText == endText ? startText : "\(startText) – \(endText)"
         }
-        return Text("\(dateText) (\(signedDaysLabel(drag.deltaDays)))")
-            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        let calendar = Calendar.current
+        let hitsWeekend = calendar.isDateInWeekend(shifted.start)
+            || calendar.isDateInWeekend(shifted.end)
+        return HStack(spacing: 4) {
+            Text("\(dateText) (\(signedDaysLabel(drag.deltaDays)))")
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            if hitsWeekend {
+                Text("周末")
+                    .font(NetlasTheme.TypeScale.captionCompact)
+                    .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(NetlasTheme.Semantic.warning.background, in: Capsule())
             }
-            .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
     }
 
     private func signedDaysLabel(_ days: Int) -> String {

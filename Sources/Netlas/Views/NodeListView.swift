@@ -212,24 +212,68 @@ struct NodeListView: View {
         activeSelectedIDs: Set<UUID>,
         selectedNodes: [Node]
     ) -> some View {
-        List(selection: listSelectionBinding) {
-            groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isMultiSelectMode {
-                batchBar(
-                    visibleIDs: visibleIDs,
-                    activeSelectedIDs: activeSelectedIDs,
-                    selectedNodes: selectedNodes
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+        let orderedIDs = grouped.flatMap { $0.nodes.map(\.id) }
+
+        return ScrollViewReader { proxy in
+            List(selection: listSelectionBinding) {
+                groupedSections(grouped, now: now, activeSelectedIDs: activeSelectedIDs)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isMultiSelectMode {
+                    batchBar(
+                        visibleIDs: visibleIDs,
+                        activeSelectedIDs: activeSelectedIDs,
+                        selectedNodes: selectedNodes
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+            .background(WarmCanvasBackground())
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(.downArrow) {
+                guard !isSearchFocused else { return .ignored }
+                moveListSelection(by: 1, orderedIDs: orderedIDs, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                guard !isSearchFocused else { return .ignored }
+                moveListSelection(by: -1, orderedIDs: orderedIDs, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.space) {
+                guard !isSearchFocused, let id = store.selectedNodeID else { return .ignored }
+                store.toggleNodeDone(id)
+                return .handled
+            }
+            .onKeyPress(.return, phases: .down) { press in
+                guard !isSearchFocused,
+                      press.modifiers.contains(.command),
+                      let id = store.selectedNodeID else { return .ignored }
+                store.focusInRelationGraph(.node(id))
+                return .handled
             }
         }
-        .scrollContentBackground(.hidden)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
-        .background(WarmCanvasBackground())
+    }
+
+    private func moveListSelection(by step: Int, orderedIDs: [UUID], proxy: ScrollViewProxy) {
+        guard !orderedIDs.isEmpty else { return }
+        let currentIndex = store.selectedNodeID.flatMap { orderedIDs.firstIndex(of: $0) }
+        let nextIndex: Int
+        if let currentIndex {
+            nextIndex = min(max(currentIndex + step, 0), orderedIDs.count - 1)
+        } else {
+            nextIndex = step > 0 ? 0 : orderedIDs.count - 1
+        }
+        let targetID = orderedIDs[nextIndex]
+        store.selectedNodeID = targetID
+        withAnimation(NetlasTheme.Motion.snap) {
+            proxy.scrollTo(targetID, anchor: .center)
+        }
     }
 
     @ViewBuilder
@@ -243,6 +287,7 @@ struct NodeListView: View {
                 ForEach(group.nodes) { node in
                     interactiveRow(node, now: now, activeSelectedIDs: activeSelectedIDs)
                         .tag(node.id)
+                        .id(node.id)
                         .contextMenu { NodeContextMenu(store: store, node: node, includeChildActions: false) }
                 }
             } header: {

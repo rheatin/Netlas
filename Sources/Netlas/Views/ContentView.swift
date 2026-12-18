@@ -93,6 +93,31 @@ struct ContentView: View {
                 .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 .zIndex(5)
             }
+            .overlay(alignment: .bottomTrailing) {
+                if let feedback = store.transientFeedback {
+                    ActionToastView(
+                        feedback: feedback,
+                        onUndo: {
+                            store.undo()
+                            store.showFeedback(
+                                icon: "arrow.uturn.backward",
+                                tint: NetlasTheme.Semantic.info.foreground,
+                                message: "已撤销",
+                                canUndo: false,
+                                duration: 2.0
+                            )
+                        },
+                        onDismiss: { store.dismissFeedback() }
+                    )
+                    .padding(.bottom, isCanvasView ? 58 : 16)
+                    .padding(.trailing, 16)
+                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(8)
+                    .onHover { store.setFeedbackHovered($0) }
+                }
+            }
+            .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
             .frame(minWidth: 560, minHeight: 500)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)

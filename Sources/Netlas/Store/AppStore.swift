@@ -3,6 +3,29 @@ import SwiftUI
 import AppKit
 import Observation
 
+/// 轻量瞬时操作反馈（纯 UI 状态，不进入持久化数据，也不污染撤销栈）。
+struct TransientFeedback: Equatable, Identifiable {
+    let id: UUID
+    let icon: String
+    let tint: Color
+    let message: String
+    let canUndo: Bool
+
+    init(
+        id: UUID = UUID(),
+        icon: String,
+        tint: Color = .accentColor,
+        message: String,
+        canUndo: Bool = false
+    ) {
+        self.id = id
+        self.icon = icon
+        self.tint = tint
+        self.message = message
+        self.canUndo = canUndo
+    }
+}
+
 /// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
 struct ProjectEditorPartyInput {
     var existingPersonID: UUID?
@@ -100,6 +123,8 @@ final class AppStore {
     var relationFocus: RelationFocus?
     /// 是否显示全局快速定位浮层（⌘K）。
     var showQuickJump: Bool = false
+    /// 右下角瞬时操作反馈（纯 UI 状态；绝不递增 dataRevision、不落盘、不入撤销栈）。
+    var transientFeedback: TransientFeedback?
     /// 菜单 ⌘⌥I 触发节点详情显隐；ContentView 消费后按工具栏同一逻辑切换。
     var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
@@ -152,6 +177,9 @@ final class AppStore {
     @ObservationIgnored private var lastUndoTime: Date = .distantPast
     @ObservationIgnored private var acknowledgedAlarmKeys: Set<String> = []
     @ObservationIgnored private var alarmTickerTask: Task<Void, Never>?
+    @ObservationIgnored private var feedbackDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var feedbackPaused = false
+    @ObservationIgnored private var pinsFeedbackForDemo = false
 
     // MARK: - O(1) 索引缓存（按 dataRevision 懒刷新）
 
@@ -291,6 +319,67 @@ final class AppStore {
         self.calendarAuthState = calendarSync.authorization
         configureReminderScheduler()
         syncRemindersAndBadge()
+        let args = ProcessInfo.processInfo.arguments
+        if self.useSeedOnly,
+           let index = args.firstIndex(of: "-demoToast"),
+           index + 1 < args.count,
+           args[index + 1] == "YES" {
+            pinsFeedbackForDemo = true
+            transientFeedback = TransientFeedback(
+                icon: "trash",
+                tint: Color.red,
+                message: "已删除节点「一审举证期限」",
+                canUndo: true
+            )
+        }
+    }
+
+    // MARK: - 瞬时操作反馈
+
+    func showFeedback(
+        icon: String,
+        tint: Color = .accentColor,
+        message: String,
+        canUndo: Bool = false,
+        duration: Double = 4.0
+    ) {
+        feedbackDismissTask?.cancel()
+        feedbackPaused = false
+        transientFeedback = TransientFeedback(icon: icon, tint: tint, message: message, canUndo: canUndo)
+        if duration > 0 {
+            scheduleFeedbackDismiss(after: duration)
+        }
+    }
+
+    func setFeedbackHovered(_ hovered: Bool) {
+        guard transientFeedback != nil else {
+            feedbackPaused = false
+            return
+        }
+        if hovered {
+            feedbackPaused = true
+            feedbackDismissTask?.cancel()
+        } else if feedbackPaused {
+            feedbackPaused = false
+            scheduleFeedbackDismiss(after: 2.0)
+        }
+    }
+
+    func dismissFeedback() {
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = nil
+        feedbackPaused = false
+        transientFeedback = nil
+    }
+
+    private func scheduleFeedbackDismiss(after seconds: Double) {
+        guard !pinsFeedbackForDemo else { return }
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            guard !Task.isCancelled else { return }
+            self?.dismissFeedback()
+        }
     }
 
     private func configureReminderScheduler() {
@@ -3029,8 +3118,33 @@ final class AppStore {
 
     func setStatus(_ nodeID: UUID, _ status: NodeStatus) {
         guard var node = node(with: nodeID) else { return }
+        let title = node.title
         node.status = status
         updateNode(node)
+        if status == .done {
+            showFeedback(
+                icon: "checkmark.circle.fill",
+                tint: Color.green,
+                message: "已完成「\(title)」",
+                canUndo: true
+            )
+        }
+    }
+
+    /// 列表键盘导航用：切换节点完成态（完成时由 `setStatus` 给出统一反馈）。
+    func toggleNodeDone(_ nodeID: UUID) {
+        guard let node = node(with: nodeID) else { return }
+        if node.status == .done {
+            setStatus(nodeID, .notStarted)
+            showFeedback(
+                icon: "circle",
+                tint: Color.secondary,
+                message: "已恢复未完成「\(node.title)」",
+                canUndo: true
+            )
+        } else {
+            setStatus(nodeID, .done)
+        }
     }
 
     /// 甘特拖拽改期的原子入口：里程碑归并为单日，无变化不落撤销帧。
@@ -3041,10 +3155,25 @@ final class AppStore {
         let existing = data.nodes[index]
         let normalizedEnd = existing.isMilestone ? start : max(start, end)
         guard existing.start != start || existing.end != normalizedEnd else { return }
+        let oldStart = existing.start
+        let title = existing.title
         recordUndoSnapshot()
         data.nodes[index].start = start
         data.nodes[index].end = normalizedEnd
         save()
+        let calendar = Calendar.current
+        let dayDelta = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: oldStart),
+            to: calendar.startOfDay(for: start)
+        ).day ?? 0
+        let deltaText = dayDelta == 0 ? "同日" : (dayDelta > 0 ? "+\(dayDelta)天" : "\(dayDelta)天")
+        showFeedback(
+            icon: "calendar.badge.clock",
+            tint: .accentColor,
+            message: "已改期「\(title)」(\(deltaText))",
+            canUndo: true
+        )
     }
 
     /// 批量改状态：至多一帧撤销、一次落盘；完成态仍按同一条 `notifyOnSourceDone` 逻辑触发联动告警。
@@ -3063,6 +3192,12 @@ final class AppStore {
             }
         }
         save()
+        showFeedback(
+            icon: "checkmark.circle.fill",
+            tint: status == .done ? Color.green : Color.accentColor,
+            message: "已更新 \(indices.count) 个节点状态",
+            canUndo: true
+        )
     }
 
     /// 批量顺延：保留时分，里程碑保持单日；零天或无可改节点直接返回。
@@ -3082,6 +3217,12 @@ final class AppStore {
             data.nodes[index].end = shifted.end
         }
         save()
+        showFeedback(
+            icon: "calendar.badge.clock",
+            tint: .accentColor,
+            message: "已顺延 \(indices.count) 个节点",
+            canUndo: true
+        )
     }
 
     /// 批量删除：与 `deleteNode` 保持同一级联语义（不删磁盘原件），一帧撤销可整体恢复。
@@ -3116,6 +3257,12 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: "已删除 \(targetIDs.count) 个节点",
+            canUndo: true
+        )
     }
 
     /// 一个节点刚变为 `.done` 时的跨案/下游联动告警（幂等防重，批处理与单条编辑共用）。
@@ -3233,6 +3380,7 @@ final class AppStore {
     }
 
     func deleteNode(_ nodeID: UUID) {
+        let title = node(with: nodeID)?.title
         recordUndoSnapshot()
         data.nodes.removeAll { $0.id == nodeID }
         for i in data.nodes.indices where data.nodes[i].parentID == nodeID {
@@ -3252,6 +3400,13 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        let message = title.map { "已删除节点「\($0)」" } ?? "已删除节点"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     // MARK: - 文档与卷宗
@@ -3764,6 +3919,12 @@ final class AppStore {
         data.links.removeAll { $0.id == linkID }
         data.triggeredAlerts.removeAll { $0.linkID == linkID }
         save()
+        showFeedback(
+            icon: "link.badge.minus",
+            tint: Color.secondary,
+            message: "已移除关联",
+            canUndo: true
+        )
     }
 
     func resolveAlert(_ alertID: UUID) {

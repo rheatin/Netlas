@@ -224,7 +224,7 @@ struct NetworkGraphView: View {
 
                     LegendView()
                         .padding(12)
-                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil, extra: 176)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen, extra: 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -237,7 +237,7 @@ struct NetworkGraphView: View {
                     )
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                     .padding(.trailing, 14)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
@@ -269,7 +269,7 @@ struct NetworkGraphView: View {
                         canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                     )
                     .padding(12)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .overlay(alignment: .top) {
                     TimelineOffscreenCueBar(
@@ -303,7 +303,7 @@ struct NetworkGraphView: View {
                         }
                     )
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                 }
                 .overlay {

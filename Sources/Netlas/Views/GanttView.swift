@@ -228,7 +228,7 @@ struct GanttView: View {
                     )
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + GanttLayout.weekHeaderHeight + 10)
                     .padding(.trailing, 14)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
@@ -258,7 +258,7 @@ struct GanttView: View {
                         canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                     )
                     .padding(12)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .overlay(alignment: .top) {
                     TimelineOffscreenCueBar(
@@ -301,7 +301,7 @@ struct GanttView: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.leading, nodeListWidth)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + GanttLayout.weekHeaderHeight + 10)
                 }
                 .overlay {

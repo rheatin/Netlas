@@ -215,7 +215,7 @@ struct DeadlineInboxView: View {
                 .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
                 .padding(.bottom, NetlasTheme.Space.s24)
                 .frame(maxWidth: .infinity)
-                .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
             }
         }
         .netlasTopToolbarFeather()

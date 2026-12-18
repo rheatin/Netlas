@@ -350,7 +350,7 @@ struct PersonLibraryView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
-                .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "person.2")

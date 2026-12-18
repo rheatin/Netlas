@@ -9326,6 +9326,19 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         let nodesBefore = newNodeStore.data.nodes.count
         let linksBefore = newNodeStore.data.links.count
         let revisionBefore = newNodeStore.dataRevision
+
+        newNodeStore.selectedNodeID = nil
+        let openedWithoutSelection = newNodeStore.requestNewNode(projectID: seedProject.id)
+        let inspectorOpensOnDraft = openedWithoutSelection
+            && newNodeStore.selectedNodeID == nil
+            && newNodeStore.isInspectorOpen
+        newNodeStore.cancelNewNodeDraft()
+        let inspectorClosesOnCancel = newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.selectedNodeID == nil
+            && !newNodeStore.isInspectorOpen
+        let draftOnlyDidNotMutate = newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+
         newNodeStore.selectedNodeID = existingPred.id
 
         let opened = newNodeStore.requestNewNode(projectID: seedProject.id)
@@ -9385,6 +9398,9 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
             && newNodeStore.data.links.count == linksBefore + 1
             && newNodeStore.transientFeedback?.canUndo == true
             && newNodeStore.transientFeedback?.message.contains("已创建节点「一审举证期限」") == true
+        let inspectorStaysOpenOnCommit = newNodeStore.isInspectorOpen
+            && newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.selectedNodeID == createdNode?.id
 
         newNodeStore.undo()
         let nodeRemoved = createdNode.map { newNodeStore.node(with: $0.id) == nil } ?? false
@@ -9401,11 +9417,14 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", blankDidNotMutate)
         check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退",
               commitOK && undoClean)
+        check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据",
+              inspectorOpensOnDraft && inspectorClosesOnCancel && draftOnlyDidNotMutate && inspectorStaysOpenOnCommit)
     } else {
         check("43.1 requestNewNode 仅打开 pendingNewNodeDraft，不改变 nodes/links/dataRevision", false)
         check("43.2 cancelNewNodeDraft 清空草稿且不改变 nodes/links", false)
         check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", false)
         check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退", false)
+        check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据", false)
     }
     _ = anchorNow
 }

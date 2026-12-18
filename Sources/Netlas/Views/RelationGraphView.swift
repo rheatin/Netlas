@@ -387,7 +387,7 @@ struct RelationGraphView: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 2)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
     }
 
     private func unifiedControlBarPill(scrollable: Bool) -> some View {
@@ -692,7 +692,7 @@ struct RelationGraphView: View {
                             canZoomIn: zoom < 2.20 - 0.005
                         )
                         .padding(12)
-                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -1462,7 +1462,7 @@ struct RelationGraphView: View {
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
         .allowsHitTesting(false)
     }
 }

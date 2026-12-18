@@ -231,7 +231,7 @@ struct NodeListView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+            .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
             .background(WarmCanvasBackground())
             .focusable()
             .focusEffectDisabled()
@@ -562,7 +562,7 @@ struct NodeListView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
         .background(WarmCanvasBackground())
     }
 

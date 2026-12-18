@@ -162,6 +162,11 @@ final class AppStore {
     var pendingClearWorkspace: Bool = false
     /// 待确认的新建节点草稿（纯 UI 态：不递增 dataRevision、不落盘、不入撤销栈）。
     var pendingNewNodeDraft: NewNodeDraft?
+
+    /// 右侧 Inspector 抽屉当前是否应处于展开态（编辑已有节点或新建节点草稿）。
+    var isInspectorOpen: Bool {
+        pendingNewNodeDraft != nil || selectedNodeID != nil
+    }
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     var requestedView: AppView?
     /// 请求切回用户上次使用的工作台视图（如从人员库「筛选此人案件」返回时保留上次甘特/网络图/列表）。
@@ -353,11 +358,14 @@ final class AppStore {
                 canUndo: true
             )
         }
-        if self.useSeedOnly,
-           let index = args.firstIndex(of: "-demoNewNodeSheet"),
-           index + 1 < args.count,
-           args[index + 1] == "YES" {
-            _ = requestNewNode()
+        if self.useSeedOnly {
+            let demoNewNodeFlags = ["-demoNewNodeSheet", "-demoNewNodeDrawer"]
+            if demoNewNodeFlags.contains(where: { flag in
+                guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return false }
+                return args[index + 1] == "YES"
+            }) {
+                _ = requestNewNode()
+            }
         }
     }
 
@@ -1045,6 +1053,10 @@ final class AppStore {
 
     /// 菜单 ⌘⌥I：请求切换节点详情（Inspector）显隐。
     func requestToggleInspector() {
+        if pendingNewNodeDraft != nil {
+            cancelNewNodeDraft()
+            return
+        }
         toggleInspectorTrigger &+= 1
     }
 
@@ -3421,8 +3433,8 @@ final class AppStore {
                 )
             )
         }
-        selectedNodeID = node.id
         pendingNewNodeDraft = nil
+        selectedNodeID = node.id
         save()
         showFeedback(
             icon: "plus.circle.fill",

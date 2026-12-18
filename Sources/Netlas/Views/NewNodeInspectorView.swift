@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// 新建节点确认弹窗：所有字段先在内存草稿中编辑，点击「确认创建」前绝不写入数据或磁盘。
-struct NewNodeSheet: View {
+/// 右侧 Inspector 抽屉中的新建节点确认草稿：点击「确认创建」前绝不写入数据或磁盘。
+struct NewNodeInspectorView: View {
     let store: AppStore
     let initialDraft: NewNodeDraft
 
-    @Environment(\.dismiss) private var dismiss
     @State private var draft: NewNodeDraft
     @State private var showProjectPopover = false
     @State private var showProceedingPopover = false
@@ -53,25 +52,23 @@ struct NewNodeSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
             Rectangle()
                 .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 0.5)
-            content
+            ScrollView(.vertical) {
+                content
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Rectangle()
                 .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 0.5)
             footer
         }
-        .frame(width: 440)
         .background(WarmCanvasBackground())
         .onAppear {
             DispatchQueue.main.async {
                 isTitleFocused = true
-            }
-        }
-        .onDisappear {
-            if store.pendingNewNodeDraft?.id == draft.id {
-                store.cancelNewNodeDraft()
             }
         }
         .onChange(of: draft.kind) { _, newKind in
@@ -98,28 +95,29 @@ struct NewNodeSheet: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(sheetTitle)
-                    .font(NetlasTheme.TypeScale.title)
-                    .foregroundStyle(NetlasTheme.Text.primary)
-                if let parentTitle = draft.parentTitle {
-                    NetlasPill(
-                        text: "隶属于：\(parentTitle)",
-                        style: .subtle,
-                        size: .compact,
-                        shrinkable: true
-                    )
-                }
+        HStack(spacing: NetlasTheme.Space.s8) {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 8, height: 8)
+            Text(sheetTitle)
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .lineLimit(1)
+            if let parentTitle = draft.parentTitle {
+                NetlasPill(
+                    text: "隶属于：\(parentTitle)",
+                    style: .subtle,
+                    size: .compact,
+                    shrinkable: true
+                )
             }
-            Spacer(minLength: NetlasTheme.Space.s8)
+            Spacer(minLength: NetlasTheme.Space.s6)
             Button {
                 cancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(NetlasTheme.Text.secondary)
-                    .frame(width: 14, height: 14)
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
                 role: .ghost,
@@ -127,10 +125,11 @@ struct NewNodeSheet: View {
                 horizontalPadding: 5,
                 verticalPadding: 5
             ))
-            .help("关闭")
+            .help("取消新建")
         }
-        .padding(.horizontal, NetlasTheme.Space.s20)
-        .padding(.vertical, NetlasTheme.Space.s16)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
+        .background(NetlasTheme.Surface.headerBar)
     }
 
     // MARK: - Content
@@ -146,8 +145,8 @@ struct NewNodeSheet: View {
             }
             notesSection
         }
-        .padding(.horizontal, NetlasTheme.Space.s20)
-        .padding(.vertical, NetlasTheme.Space.s16)
+        .padding(NetlasTheme.Space.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var titleSection: some View {
@@ -320,29 +319,22 @@ struct NewNodeSheet: View {
 
     private var kindSection: some View {
         formSection("类型与性质") {
-            HStack(alignment: .top, spacing: NetlasTheme.Space.s12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    fieldLabel("类型")
-                    CapsuleSegmentedPicker(
-                        items: kindChoices.map {
-                            CapsuleSegmentedPicker<NodeKind>.Item(value: $0, title: $0.label)
-                        },
-                        selection: $draft.kind,
-                        accentColor: .accentColor
-                    )
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    fieldLabel("期限性质")
-                    CapsuleSegmentedPicker(
-                        items: DeadlineKind.allCases.map {
-                            CapsuleSegmentedPicker<DeadlineKind>.Item(value: $0, title: $0.label)
-                        },
-                        selection: $draft.deadlineKind,
-                        accentColor: deadlineAccent
-                    )
-                }
-                Spacer(minLength: 0)
-            }
+            fieldLabel("类型")
+            CapsuleSegmentedPicker(
+                items: kindChoices.map {
+                    CapsuleSegmentedPicker<NodeKind>.Item(value: $0, title: $0.label)
+                },
+                selection: $draft.kind,
+                accentColor: .accentColor
+            )
+            fieldLabel("期限性质")
+            CapsuleSegmentedPicker(
+                items: DeadlineKind.allCases.map {
+                    CapsuleSegmentedPicker<DeadlineKind>.Item(value: $0, title: $0.label)
+                },
+                selection: $draft.deadlineKind,
+                accentColor: deadlineAccent
+            )
             if draft.deadlineKind == .statutory {
                 Label("将按\(store.vocabulary.hardDeadlineLabel)纳入逾期与升级提醒", systemImage: "exclamationmark.shield.fill")
                     .font(NetlasTheme.TypeScale.caption)
@@ -449,12 +441,15 @@ struct NewNodeSheet: View {
 
     // MARK: - Footer
 
-    private var footer: some View {
+    private var shortcutHint: some View {
+        Text("↩ 确认 · Esc 取消")
+            .font(NetlasTheme.TypeScale.captionCompact)
+            .foregroundStyle(NetlasTheme.Text.tertiary)
+            .lineLimit(1)
+    }
+
+    private var footerActionButtons: some View {
         HStack(spacing: NetlasTheme.Space.s8) {
-            Text("↩ 确认创建 · Esc 取消")
-                .font(NetlasTheme.TypeScale.captionCompact)
-                .foregroundStyle(NetlasTheme.Text.tertiary)
-            Spacer(minLength: NetlasTheme.Space.s8)
             Button("取消") {
                 cancel()
             }
@@ -466,6 +461,7 @@ struct NewNodeSheet: View {
             ))
             .font(NetlasTheme.TypeScale.bodySmallMedium)
             .keyboardShortcut(.cancelAction)
+            .help("取消（Esc）")
 
             Button("确认创建") {
                 commit()
@@ -480,9 +476,25 @@ struct NewNodeSheet: View {
             .keyboardShortcut(.defaultAction)
             .disabled(!canCommit)
             .opacity(canCommit ? 1 : 0.58)
+            .help("确认创建（回车）")
         }
-        .padding(.horizontal, NetlasTheme.Space.s20)
-        .padding(.vertical, NetlasTheme.Space.s12)
+    }
+
+    private var footer: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: NetlasTheme.Space.s8) {
+                shortcutHint
+                Spacer(minLength: NetlasTheme.Space.s8)
+                footerActionButtons
+            }
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Spacer(minLength: 0)
+                footerActionButtons
+            }
+        }
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, 10)
+        .background(NetlasTheme.Surface.headerBar)
     }
 
     // MARK: - Shared Chrome
@@ -515,13 +527,10 @@ struct NewNodeSheet: View {
 
     private func cancel() {
         store.cancelNewNodeDraft()
-        dismiss()
     }
 
     private func commit() {
         guard canCommit else { return }
-        if store.commitNewNodeDraft(draft) != nil {
-            dismiss()
-        }
+        _ = store.commitNewNodeDraft(draft)
     }
 }

@@ -111,7 +111,7 @@ struct ContentView: View {
                     )
                     .padding(.bottom, isCanvasView ? 58 : 16)
                     .padding(.trailing, 16)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(8)
                     .onHover { store.setFeedbackHovered($0) }
@@ -125,7 +125,11 @@ struct ContentView: View {
         .frame(minWidth: 1100, minHeight: 700)
         .environment(\.showOnboardingTour, bindableStore.showOnboardingSheet)
         .onExitCommand {
-            store.selectedNodeID = nil
+            if store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
+            } else {
+                store.selectedNodeID = nil
+            }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -193,6 +197,11 @@ struct ContentView: View {
                 lastWorkspaceView = newValue
             }
         }
+        .onChange(of: store.selectedNodeID) { _, newValue in
+            if newValue != nil, store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
+            }
+        }
         .onChange(of: store.requestedView) { _, _ in
             consumeRequestedView()
         }
@@ -220,9 +229,6 @@ struct ContentView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
             saveWindowSize(newSize)
-        }
-        .sheet(item: $bindableStore.pendingNewNodeDraft) { draft in
-            NewNodeSheet(store: store, initialDraft: draft)
         }
         .sheet(isPresented: $bindableStore.showNewProjectSheet) {
             ProjectEditorSheet(store: store)
@@ -368,6 +374,7 @@ struct ContentView: View {
             || args.contains("-perfLedger")
             || args.contains("-perfScroll")
             || args.contains("-demoNewNodeSheet")
+            || args.contains("-demoNewNodeDrawer")
     }
 
     private func handleUpdateStateChange(_ state: UpdateState) {
@@ -389,6 +396,10 @@ struct ContentView: View {
 
     /// 工具栏按钮与菜单 ⌘⌥I 共用的 Inspector 显隐逻辑。
     private func toggleInspector() {
+        if store.pendingNewNodeDraft != nil {
+            store.cancelNewNodeDraft()
+            return
+        }
         if let selected = store.selectedNodeID {
             lastInspectorNodeID = selected
             store.selectedNodeID = nil
@@ -493,7 +504,7 @@ private struct DetailTopBanners: View {
             .padding(.horizontal, NetlasTheme.Space.s12)
             .padding(.top, NetlasTheme.Space.s4)
             .frame(maxWidth: .infinity, alignment: .center)
-            .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+            .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
         }
     }
 
@@ -597,6 +608,7 @@ private struct InspectorSlideBridge: View {
         InspectorSlideHost(
             store: store,
             selectedNodeID: store.selectedNodeID,
+            pendingNewNodeDraft: store.pendingNewNodeDraft,
             width: InspectorLayoutMetrics.clampedWidth(inspectorWidth),
             onWidthCommit: { finalWidth in
                 inspectorWidth = Double(InspectorLayoutMetrics.clampedWidth(finalWidth))
@@ -615,8 +627,11 @@ private struct InspectorToggleButton: View {
     @Binding var lastInspectorNodeID: UUID?
 
     var body: some View {
+        let isOpen = store.isInspectorOpen
         Button {
-            if let selected = store.selectedNodeID {
+            if store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
+            } else if let selected = store.selectedNodeID {
                 lastInspectorNodeID = selected
                 store.selectedNodeID = nil
             } else if let lastInspectorNodeID,
@@ -626,6 +641,6 @@ private struct InspectorToggleButton: View {
         } label: {
             Label("节点详情", systemImage: "sidebar.trailing")
         }
-        .help("显示或收起节点详情")
+        .help(isOpen ? "收起右侧节点详情" : "显示或收起节点详情")
     }
 }

@@ -6,6 +6,7 @@ import QuartzCore
 @MainActor
 final class InspectorPanelModel: ObservableObject {
     @Published var nodeID: UUID?
+    @Published var pendingDraft: NewNodeDraft?
 }
 
 /// 把 Inspector 放进独立的 NSHostingView，并用 CALayer 位移动画滑入/滑出。
@@ -13,6 +14,7 @@ final class InspectorPanelModel: ObservableObject {
 struct InspectorSlideHost: NSViewRepresentable {
     let store: AppStore
     let selectedNodeID: UUID?
+    let pendingNewNodeDraft: NewNodeDraft?
     let width: CGFloat
     let onWidthCommit: (Double) -> Void
 
@@ -27,6 +29,7 @@ struct InspectorSlideHost: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.update(
             selectedNodeID: selectedNodeID,
+            pendingNewNodeDraft: pendingNewNodeDraft,
             width: width,
             onWidthCommit: onWidthCommit
         )
@@ -113,6 +116,7 @@ struct InspectorSlideHost: NSViewRepresentable {
 
         func update(
             selectedNodeID: UUID?,
+            pendingNewNodeDraft: NewNodeDraft?,
             width: CGFloat,
             onWidthCommit: @escaping (Double) -> Void
         ) {
@@ -127,12 +131,23 @@ struct InspectorSlideHost: NSViewRepresentable {
 
             let isInitialUpdate = !didApplyInitialSelection
             didApplyInitialSelection = true
+            let shouldOpen = (pendingNewNodeDraft != nil || selectedNodeID != nil)
 
-            if let selectedNodeID {
+            if let pendingNewNodeDraft {
+                if panelModel.pendingDraft != pendingNewNodeDraft {
+                    panelModel.pendingDraft = pendingNewNodeDraft
+                }
+                if !isOpen {
+                    setOpen(true, animated: !isInitialUpdate)
+                }
+            } else if let selectedNodeID {
+                if panelModel.pendingDraft != nil {
+                    panelModel.pendingDraft = nil
+                }
                 if panelModel.nodeID != selectedNodeID {
                     panelModel.nodeID = selectedNodeID
                 }
-                if !isOpen {
+                if shouldOpen && !isOpen {
                     setOpen(true, animated: !isInitialUpdate)
                 }
             } else if isOpen {
@@ -242,14 +257,21 @@ private struct InspectorDrawerContent: View {
     @ObservedObject var panelModel: InspectorPanelModel
 
     var body: some View {
-        InspectorView(store: store, nodeID: panelModel.nodeID)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresSafeArea()
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(NetlasTheme.Stroke.subtle)
-                    .frame(width: 1)
+        Group {
+            if let draft = panelModel.pendingDraft {
+                NewNodeInspectorView(store: store, initialDraft: draft)
+                    .id(draft.id)
+            } else {
+                InspectorView(store: store, nodeID: panelModel.nodeID)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle)
+                .frame(width: 1)
+        }
     }
 }
 

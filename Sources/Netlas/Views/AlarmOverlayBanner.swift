@@ -107,7 +107,8 @@ struct AlarmOverlayBanner: View {
                     store.acknowledgeAlarm(nodeID: alarm.nodeID, ruleID: alarm.ruleID)
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.sm,
+                    role: .ghost,
+                    shape: .roundedRect(NetlasTheme.Radius.sm),
                     horizontalPadding: NetlasTheme.Space.s8,
                     verticalPadding: NetlasTheme.Space.s4
                 ))

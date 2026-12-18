@@ -244,6 +244,7 @@ private struct InspectorDrawerContent: View {
     var body: some View {
         InspectorView(store: store, nodeID: panelModel.nodeID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
             .overlay(alignment: .leading) {
                 Rectangle()
                     .fill(NetlasTheme.Stroke.subtle)

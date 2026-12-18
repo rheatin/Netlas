@@ -88,7 +88,7 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(NetlasTheme.Surface.surface)
-        .navigationTitle("人员库")
+        .navigationTitle("")
         .onAppear {
             if store.selectedPersonID == nil, let first = filteredPersons.first {
                 store.selectedPersonID = first.id
@@ -140,11 +140,11 @@ struct PersonLibraryView: View {
                             Button {
                                 searchText = ""
                             } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(NetlasTheme.TypeScale.bodySmall)
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                             .help("清空搜索")
                         }
                     }
@@ -240,7 +240,7 @@ struct PersonLibraryView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
             .padding(.bottom, 9)
             .background(NetlasTheme.Surface.headerBar)
 
@@ -347,7 +347,9 @@ struct PersonLibraryView: View {
                                 }
                             }
                         }
-                        .padding(24)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 24)
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
                         .frame(maxWidth: 1080, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
@@ -365,6 +367,7 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .netlasTopToolbarFeather()
     }
 
     // MARK: - Hero Header Card
@@ -524,9 +527,14 @@ struct PersonLibraryView: View {
             showDeleteConfirm = true
         } label: {
             Label("删除", systemImage: "trash")
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(NetlasInteractiveButtonStyle(
+            role: .destructive,
+            shape: .capsule,
+            horizontalPadding: NetlasTheme.Space.s12,
+            verticalPadding: NetlasTheme.Space.s6
+        ))
         .fixedSize()
     }
 
@@ -1335,7 +1343,8 @@ private struct PersonRelationRow: View {
                 }
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                role: .ghost,
+                shape: .roundedRect(NetlasTheme.Radius.sm),
                 horizontalPadding: NetlasTheme.Space.s4,
                 verticalPadding: NetlasTheme.Space.s2
             ))
@@ -1352,15 +1361,15 @@ private struct PersonRelationRow: View {
 
             Button(action: onDelete) {
                 Image(systemName: "trash")
-                    .font(.system(size: 11))
-                    .foregroundStyle(NetlasTheme.Text.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 16, height: 16)
+                    .contentShape(Circle())
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
-                horizontalPadding: 0,
-                verticalPadding: 0
+                role: .destructiveGhost,
+                shape: .circle,
+                horizontalPadding: 4,
+                verticalPadding: 4
             ))
             .opacity(isHovered ? 1 : 0)
             .allowsHitTesting(isHovered)

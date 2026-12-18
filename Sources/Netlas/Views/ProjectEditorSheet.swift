@@ -692,9 +692,14 @@ struct ProjectEditorSheet: View {
                     removeProceeding(id: rowID)
                 } label: {
                     Image(systemName: "minus.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .destructiveGhost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
+                ))
                 .help("移除此程序阶段")
             }
 
@@ -871,9 +876,14 @@ struct ProjectEditorSheet: View {
                             removePartyDraft(id: draft.id)
                         } label: {
                             Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 13))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(NetlasInteractiveButtonStyle(
+                            role: .destructiveGhost,
+                            shape: .circle,
+                            horizontalPadding: 4,
+                            verticalPadding: 4
+                        ))
                         .padding(.bottom, 5)
                         .help("移除该\(vocabulary.stakeholderLabel)")
                     }
@@ -1345,9 +1355,14 @@ struct ProjectEditorSheet: View {
                             handlerDrafts.removeAll { $0.id == draft.id }
                         } label: {
                             Image(systemName: "minus.circle.fill")
+                                .font(.system(size: 13))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(NetlasInteractiveButtonStyle(
+                            role: .destructiveGhost,
+                            shape: .circle,
+                            horizontalPadding: 4,
+                            verticalPadding: 4
+                        ))
                         .padding(.bottom, 5)
                         .help("移除此经办人员")
                     }

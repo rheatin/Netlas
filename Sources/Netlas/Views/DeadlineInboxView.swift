@@ -212,12 +212,14 @@ struct DeadlineInboxView: View {
                 }
                 .frame(maxWidth: 920, alignment: .leading)
                 .padding(.horizontal, 28)
-                .padding(.vertical, 24)
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
+                .padding(.bottom, NetlasTheme.Space.s24)
                 .frame(maxWidth: .infinity)
                 .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
             }
         }
-        .navigationTitle("提醒总览")
+        .netlasTopToolbarFeather()
+        .navigationTitle("")
     }
 
     private func inboxSnapshotKey(focusedID: UUID?, now: Date) -> Int {
@@ -663,7 +665,8 @@ struct DeadlineInboxView: View {
                 .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.md,
+                role: .ghost,
+                shape: .roundedRect(NetlasTheme.Radius.md),
                 horizontalPadding: 0,
                 verticalPadding: 0
             ))
@@ -792,7 +795,8 @@ struct DeadlineInboxView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                role: .ghost,
+                shape: .roundedRect(NetlasTheme.Radius.sm),
                 horizontalPadding: 0,
                 verticalPadding: 0
             ))

@@ -67,8 +67,12 @@ struct SidebarView: View {
         let urgentCount = store.urgentBadgeCount(now: now)
         let hasOverdue = !store.overdueNodes(now: now).isEmpty
 
-        List {
-            Section {
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
+                // MARK: 工作台
+                sectionCaption("工作台")
+                    .padding(.top, NetlasTheme.Space.s4)
+
                 SidebarNavRow(
                     icon: "bell.badge.fill",
                     iconColor: urgentCount > 0 ? (hasOverdue ? .red : .orange) : .secondary,
@@ -83,8 +87,6 @@ struct SidebarView: View {
                         currentView = .inbox
                     }
                 )
-                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                .listRowSeparator(.hidden)
                 .onboardingTourAnchor(.reminders)
 
                 SidebarNavRow(
@@ -106,19 +108,15 @@ struct SidebarView: View {
                         }
                     }
                 )
-                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                .listRowSeparator(.hidden)
 
                 ForEach(store.data.savedCaseGroups) { group in
-                    SidebarNavRow(
-                        icon: "folder.fill",
-                        iconColor: .accentColor,
-                        title: group.name,
-                        badgeText: "\(savedGroupValidCount(group))",
-                        badgeColor: .secondary,
-                        badgeEmphasis: false,
+                    let groupCases = group.projectIDs.compactMap { store.project(with: $0) }
+                    SidebarCaseGroupDeckRow(
+                        name: group.name,
+                        caseCount: savedGroupValidCount(group),
+                        cases: groupCases,
                         isSelected: isSavedGroupSelected(group),
-                        action: {
+                        onSelect: {
                             store.applyCaseGroup(group.id)
                             isMultiSelectMode = false
                             if currentView == .inbox || currentView == .persons {
@@ -132,8 +130,6 @@ struct SidebarView: View {
                             isMultiSelectMode = false
                         }
                     }
-                    .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                    .listRowSeparator(.hidden)
                 }
 
                 SidebarNavRow(
@@ -150,44 +146,34 @@ struct SidebarView: View {
                         currentView = .persons
                     }
                 )
-                .listRowInsets(EdgeInsets(top: 1.5, leading: 6, bottom: 1.5, trailing: 6))
-                .listRowSeparator(.hidden)
-            } header: {
-                sectionCaption("工作台")
-            }
 
-            Section {
+                // MARK: 在办案件
+                activeSectionHeader(
+                    activeCount: (focusedGroup == nil && !store.caseFilter.hasFilterCriteria)
+                        ? activeCases.count
+                        : visibleActiveCases.count
+                )
+                .padding(.top, NetlasTheme.Space.s8)
+
                 if visibleActiveCases.isEmpty {
                     Text(!store.caseFilter.isActive
                          ? "暂无\(store.vocabulary.activeProjectsTitle)"
                          : "未找到匹配的\(store.vocabulary.projectNoun)")
                         .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-                        .listRowSeparator(.hidden)
+                        .padding(.horizontal, NetlasTheme.Space.s8)
+                        .padding(.vertical, NetlasTheme.Space.s6)
                 } else {
                     ForEach(visibleActiveCases) { project in
                         activeCaseRow(for: project, statsByProject: statsByProject)
                     }
                 }
-            } header: {
-                activeSectionHeader(
-                    activeCount: (focusedGroup == nil && !store.caseFilter.hasFilterCriteria)
-                        ? activeCases.count
-                        : visibleActiveCases.count
-                )
-            }
 
-            if !visibleArchivedCases.isEmpty {
-                Section {
-                    DisclosureGroup(
-                        "\(store.vocabulary.archivedProjectsTitle) (\(visibleArchivedCases.count))",
-                        isExpanded: store.caseFilter.hasFilterCriteria
-                            ? Binding.constant(true)
-                            : $store.showArchivedProjects
-                    ) {
+                // MARK: 已归档案件
+                if !visibleArchivedCases.isEmpty {
+                    archivedSectionHeader(count: visibleArchivedCases.count)
+                        .padding(.top, NetlasTheme.Space.s8)
+                    if store.caseFilter.hasFilterCriteria || store.showArchivedProjects {
                         ForEach(visibleArchivedCases) { project in
                             SidebarArchivedCaseRow(
                                 project: project,
@@ -214,19 +200,15 @@ struct SidebarView: View {
                                     pendingDeleteProject = project
                                 }
                             )
-                            .listRowInsets(EdgeInsets(top: 1.5, leading: 2, bottom: 1.5, trailing: 2))
-                            .listRowSeparator(.hidden)
                         }
                     }
-                    .font(NetlasTheme.TypeScale.bodySmallMedium)
-                    .foregroundStyle(.secondary)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
-                    .listRowSeparator(.hidden)
                 }
             }
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.top, NetlasTheme.Space.s2)
+            .padding(.bottom, NetlasTheme.Space.s20)
         }
-        .listStyle(.sidebar)
-        .scrollEdgeEffectStyle(.none, for: .top)
+        .background(NetlasTheme.Surface.headerBar)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 // 默认态只有：搜索框 + 单行筛选/仅待办，活跃提示只在真正生效时出现。
@@ -332,7 +314,7 @@ struct SidebarView: View {
         Rectangle()
             .fill(NetlasTheme.Stroke.subtle)
             .frame(height: 1)
-            .padding(.horizontal, NetlasTheme.Space.s12)
+            .padding(.horizontal, NetlasTheme.Space.s8)
     }
 
     private var searchBar: some View {
@@ -360,14 +342,15 @@ struct SidebarView: View {
                 Button {
                     store.caseFilter.searchText = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(NetlasTheme.TypeScale.bodySmall)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.sm,
-                    horizontalPadding: NetlasTheme.Space.s2,
-                    verticalPadding: NetlasTheme.Space.s2
+                    role: .ghost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
                 ))
                 .help("清空筛选")
             }
@@ -379,7 +362,7 @@ struct SidebarView: View {
             Capsule()
                 .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.top, NetlasTheme.Space.s8)
         .padding(.bottom, NetlasTheme.Space.s6)
     }
@@ -425,7 +408,8 @@ struct SidebarView: View {
                     isMultiSelectMode = false
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.sm,
+                    role: .ghost,
+                    shape: .roundedRect(NetlasTheme.Radius.sm),
                     horizontalPadding: NetlasTheme.Space.s6,
                     verticalPadding: NetlasTheme.Space.s4
                 ))
@@ -435,7 +419,7 @@ struct SidebarView: View {
                 .help("清除所有筛选条件并恢复全部在办案件")
             }
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.bottom, popoverCount > 0 ? NetlasTheme.Space.s6 : NetlasTheme.Space.s8)
     }
 
@@ -510,9 +494,9 @@ struct SidebarView: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, NetlasTheme.Space.s8)
         }
-        .padding(.bottom, 7)
+        .padding(.bottom, NetlasTheme.Space.s6)
     }
 
     private func activeFilterSyncBar(activeCount: Int) -> some View {
@@ -542,7 +526,7 @@ struct SidebarView: View {
                     store.clearCaseSelection()
                     isMultiSelectMode = false
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
@@ -551,14 +535,14 @@ struct SidebarView: View {
                 Button("完成") {
                     isMultiSelectMode = false
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("退出多选模式")
             }
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.bottom, NetlasTheme.Space.s6)
     }
 
@@ -584,12 +568,12 @@ struct SidebarView: View {
                 store.clearCaseFocus()
                 isMultiSelectMode = false
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
             .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
             .help("退出案件集，回到全部在办案件")
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.bottom, NetlasTheme.Space.s6)
     }
 
@@ -608,12 +592,13 @@ struct SidebarView: View {
             .foregroundStyle(Color.accentColor)
         }
         .buttonStyle(NetlasInteractiveButtonStyle(
-            cornerRadius: NetlasTheme.Radius.md,
+            role: .accent,
+            shape: .roundedRect(NetlasTheme.Radius.md),
             horizontalPadding: NetlasTheme.Space.s8,
             verticalPadding: NetlasTheme.Space.s4,
             fillsWidth: true
         ))
-        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.bottom, NetlasTheme.Space.s6)
         .help("将当前多选案件保存为命名案件集")
         .onboardingTourAnchor(.caseSets)
@@ -629,14 +614,14 @@ struct SidebarView: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s4)
         .background(NetlasTheme.Control.fill, in: RoundedRectangle(
-            cornerRadius: 8,
+            cornerRadius: NetlasTheme.Radius.md,
             style: .continuous
         ))
-        .padding(.horizontal, 10)
-        .padding(.bottom, 6)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.bottom, NetlasTheme.Space.s6)
     }
 
     private var matchingSavedGroup: SavedCaseGroup? {
@@ -717,10 +702,10 @@ struct SidebarView: View {
                 }
                 .onboardingTourAnchor(.settings)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s8)
         }
-        .background(.bar)
+        .background(NetlasTheme.Surface.headerBar)
     }
 
     // MARK: - Section Caption
@@ -730,8 +715,33 @@ struct SidebarView: View {
             .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .textCase(nil)
-            .padding(.leading, 4)
-            .padding(.top, 4)
+            .padding(.horizontal, NetlasTheme.Space.s4)
+            .padding(.top, NetlasTheme.Space.s4)
+    }
+
+    private func archivedSectionHeader(count: Int) -> some View {
+        let forceExpanded = store.caseFilter.hasFilterCriteria
+        let isExpanded = forceExpanded || store.showArchivedProjects
+        return Button {
+            guard !forceExpanded else { return }
+            store.showArchivedProjects.toggle()
+        } label: {
+            HStack(spacing: NetlasTheme.Space.s4) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .frame(width: 12)
+                Text("\(store.vocabulary.archivedProjectsTitle) (\(count))")
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, NetlasTheme.Space.s4)
+            .padding(.vertical, NetlasTheme.Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(forceExpanded)
     }
 
     private func activeSectionHeader(activeCount: Int) -> some View {
@@ -778,7 +788,7 @@ struct SidebarView: View {
                     ? "已选 \(selectionCount) 案；点击继续多选，普通单击其他案件将只聚焦该案"
                     : "按住 ⌘ 点案件直接多选；也可点此进入多选模式"))
         }
-        .padding(.trailing, 8)
+        .padding(.horizontal, NetlasTheme.Space.s4)
         .onboardingTourAnchor(.multiSelect)
     }
 
@@ -836,8 +846,6 @@ struct SidebarView: View {
                 pendingDeleteProject = project
             }
         )
-        .listRowInsets(EdgeInsets(top: 2.5, leading: 6, bottom: 2.5, trailing: 6))
-        .listRowSeparator(.hidden)
     }
 
     private func projectUnitKey(_ project: Project) -> String {
@@ -1078,7 +1086,7 @@ private struct SidebarFilterPopover: View {
                 Button("清空") {
                     clearPopoverCriteria()
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(NetlasTheme.Text.secondary)
                 .help("清空弹窗内所有筛选维度")
@@ -1130,7 +1138,7 @@ private struct SidebarFilterPopover: View {
                         store.caseFilter.customStartDate = nil
                         store.caseFilter.customEndDate = nil
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                     .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
@@ -1252,11 +1260,11 @@ private struct SidebarFilterPopover: View {
                     Button {
                         date.wrappedValue = nil
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                     .help("清除\(label)")
                 }
             }
@@ -1303,7 +1311,7 @@ private struct SidebarFilterPopover: View {
                     Button("清空") {
                         store.caseFilter.personIDs.removeAll()
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                     .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
@@ -1322,11 +1330,11 @@ private struct SidebarFilterPopover: View {
                     Button {
                         personSearchText = ""
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                 }
             }
             .padding(.horizontal, 9)
@@ -1805,11 +1813,11 @@ private struct SidebarNavRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: NetlasTheme.Space.s8) {
             Image(systemName: icon)
-                .font(NetlasTheme.TypeScale.bodySemibold)
+                .font(NetlasTheme.TypeScale.bodyMedium)
                 .foregroundStyle(iconColor)
-                .frame(width: 20, alignment: .center)
+                .frame(width: 20, height: 20, alignment: .center)
 
             Text(title)
                 .font(isSelected ? NetlasTheme.TypeScale.bodySemibold : NetlasTheme.TypeScale.bodyMedium)
@@ -1849,7 +1857,124 @@ private struct SidebarNavRow: View {
     }
 }
 
-/// 自持有 hover 状态的在办案件行；统计由父视图一次遍历后注入。
+/// 案件集叠层卡片：背卡露边（背卡层数随案件数 0/1/2）+ 前 3 个案件的叠放迷你首字徽标，
+/// 悬停时徽标扇开、背卡微微上浮。自持有 hover 状态，不触发侧栏整体重建。
+private struct SidebarCaseGroupDeckRow: View {
+    let name: String
+    let caseCount: Int
+    let cases: [Project]
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    private var peekCount: Int {
+        if cases.count >= 3 { return 2 }
+        if cases.count == 2 { return 1 }
+        return 0
+    }
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if peekCount >= 2 {
+                peekLayer(
+                    inset: 12,
+                    y: isHovered ? -9.5 : -7,
+                    tint: cases[2].displayColor,
+                    fill: NetlasTheme.Surface.surfaceSubtle
+                )
+            }
+            if peekCount >= 1 {
+                peekLayer(
+                    inset: 6,
+                    y: isHovered ? -5 : -3.5,
+                    tint: cases[1].displayColor,
+                    fill: NetlasTheme.Surface.surface
+                )
+            }
+            mainCard
+        }
+        .padding(.top, peekCount >= 2 ? 11 : (peekCount == 1 ? 6 : 0))
+        .animation(NetlasTheme.Motion.snap, value: isHovered)
+        .onHover { isHovered = $0 }
+    }
+
+    private func peekLayer(inset: CGFloat, y: CGFloat, tint: Color, fill: Color) -> some View {
+        cardShape
+            .fill(fill)
+            .overlay { cardShape.fill(tint.opacity(0.06)) }
+            .overlay { cardShape.strokeBorder(tint.opacity(0.42), lineWidth: 0.75) }
+            .padding(.horizontal, inset)
+            .frame(height: 22)
+            .offset(y: y)
+    }
+
+    private var mainCard: some View {
+        HStack(spacing: NetlasTheme.Space.s8) {
+            monogramChips
+
+            Text(name)
+                .font(NetlasTheme.TypeScale.bodyMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: NetlasTheme.Space.s4)
+
+            Text("\(caseCount)")
+                .font(NetlasTheme.TypeScale.caption)
+                .monospacedDigit()
+                .foregroundStyle(NetlasTheme.Text.secondary)
+        }
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s6)
+        .background {
+            ZStack {
+                cardShape.fill(NetlasTheme.Surface.surface)
+                SidebarRowSelectionBackground(
+                    isSelected: isSelected,
+                    isHovered: isHovered,
+                    cornerRadius: NetlasTheme.Radius.md
+                )
+            }
+        }
+        .contentShape(cardShape)
+        .onTapGesture(perform: onSelect)
+    }
+
+    @ViewBuilder
+    private var monogramChips: some View {
+        if cases.isEmpty {
+            Image(systemName: "square.stack.3d.up")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(NetlasTheme.Text.secondary)
+                .frame(width: 20, height: 20)
+        } else {
+            HStack(spacing: isHovered ? -4 : -7) {
+                ForEach(Array(cases.prefix(3).enumerated()), id: \.element.id) { _, project in
+                    NetlasCaseMonogramBadge(
+                        name: project.name,
+                        color: project.displayColor,
+                        size: .mini
+                    )
+                    .padding(1.5)
+                    .background(
+                        NetlasTheme.Surface.surface,
+                        in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
+                    )
+                }
+            }
+            .animation(NetlasTheme.Motion.snap, value: isHovered)
+            .frame(minWidth: 20, alignment: .leading)
+        }
+    }
+}
+
+/// 自持有 hover 状态的在办案件行：紧凑两行密度 + 首字徽标（进度细线 / 状态圆点）。
+/// 统计由父视图一次遍历后注入；hover 时右侧计数切换为 + / ⋯ 快捷操作。
 private struct SidebarActiveCaseRow: View {
     let project: Project
     let partyText: String?
@@ -1870,8 +1995,14 @@ private struct SidebarActiveCaseRow: View {
 
     @State private var isHovered = false
 
-    private var ratio: CGFloat {
-        nodeCount > 0 ? CGFloat(doneCount) / CGFloat(nodeCount) : 0
+    private var ratio: Double {
+        nodeCount > 0 ? Double(doneCount) / Double(nodeCount) : 0
+    }
+
+    private var statusDot: Color? {
+        if overdueCount > 0 { return NetlasTheme.Semantic.overdue.foreground }
+        if project.caseStatus == .monitoring { return .teal }
+        return nil
     }
 
     private var partyBadgeColor: Color {
@@ -1900,101 +2031,47 @@ private struct SidebarActiveCaseRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                    .fill(project.displayColor.opacity(0.14))
-                    .frame(width: 28, height: 28)
+        HStack(alignment: .center, spacing: NetlasTheme.Space.s8) {
+            leadingBadge
 
-                Image(systemName: "briefcase.fill")
-                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
-                    .foregroundStyle(project.displayColor)
-            }
-            .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
+                // 第 1 行：案件名 + 右侧计数（悬停原地切为两枚紧致图标，不改行高、不包实白大胶囊）
                 HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
                     Text(project.name)
                         .font(NetlasTheme.TypeScale.bodyMedium)
                         .foregroundStyle(NetlasTheme.Text.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .layoutPriority(1)
 
-                    if isMultiSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .fixedSize()
-                            .help("已加入多选聚焦")
+                    Spacer(minLength: NetlasTheme.Space.s4)
+
+                    if isHovered && !isMultiSelectMode {
+                        hoverActions
+                    } else {
+                        Text("\(doneCount)/\(nodeCount)")
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .netlasNumeric()
+                            .foregroundStyle(NetlasTheme.Text.tertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .frame(minHeight: 20)
+
+                // 第 2 行：副标题（案号/档案号）+ 克制状态胶囊
+                HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
+                    if let partyText {
+                        Text(partyText)
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(0)
                     }
 
                     Spacer(minLength: 0)
-                }
-                .overlay(alignment: .trailing) {
-                    if isHovered {
-                        HStack(spacing: NetlasTheme.Space.s2) {
-                            Button(action: onCreateNode) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .frame(width: 20, height: 18)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NetlasInteractiveButtonStyle(
-                                cornerRadius: NetlasTheme.Radius.sm,
-                                horizontalPadding: 0,
-                                verticalPadding: 0
-                            ))
-                            .help("在「\(project.name)」新建节点")
 
-                            Button(action: onEdit) {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 11))
-                                    .frame(width: 20, height: 18)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NetlasInteractiveButtonStyle(
-                                cornerRadius: NetlasTheme.Radius.sm,
-                                horizontalPadding: 0,
-                                verticalPadding: 0
-                            ))
-                            .help("编辑案件信息")
-                        }
-                        .foregroundStyle(NetlasTheme.Text.secondary)
-                        .padding(.horizontal, NetlasTheme.Space.s4)
-                        .padding(.vertical, NetlasTheme.Space.s2)
-                        .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
-                    }
-                }
-
-                if let partyText {
-                    Text(partyText)
-                        .font(NetlasTheme.TypeScale.captionRegular)
-                        .foregroundStyle(NetlasTheme.Text.secondary)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: NetlasTheme.Space.s4) {
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(NetlasTheme.Control.fill)
-                            .frame(width: 18, height: 4)
-                        if ratio > 0 {
-                            Capsule()
-                                .fill(project.displayColor)
-                                .frame(width: max(3, 18 * ratio), height: 4)
-                        }
-                    }
-                    .fixedSize()
-
-                    Text("\(doneCount)/\(nodeCount)")
-                        .font(NetlasTheme.TypeScale.captionRegular)
-                        .netlasNumeric()
-                        .foregroundStyle(NetlasTheme.Text.secondary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-
-                    // 最多两枚克制胶囊：逾期优先，其次履行中；角色胶囊可优雅收缩。
                     if overdueCount > 0 {
                         NetlasPill(
                             text: "逾\(overdueCount)",
@@ -2002,11 +2079,9 @@ private struct SidebarActiveCaseRow: View {
                             size: .compact,
                             numeric: true
                         )
-                        .layoutPriority(1)
                         .help("\(overdueCount) 个节点已逾期")
                     } else if project.caseStatus == .monitoring {
                         NetlasPill(text: "履行中", style: .tinted(.teal), size: .compact)
-                            .layoutPriority(1)
                             .help("案件处于履行监控中（调解/和解分期或执行跟进）")
                     }
 
@@ -2027,7 +2102,6 @@ private struct SidebarActiveCaseRow: View {
                         )
                     }
                 }
-                .padding(.top, NetlasTheme.Space.s2)
             }
         }
         .padding(.horizontal, NetlasTheme.Space.s8)
@@ -2063,9 +2137,61 @@ private struct SidebarActiveCaseRow: View {
             Button("删除\(projectNoun)", role: .destructive, action: onDelete)
         }
     }
+
+    @ViewBuilder
+    private var leadingBadge: some View {
+        if isMultiSelectMode {
+            Image(systemName: isMultiSelected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isMultiSelected ? Color.accentColor : NetlasTheme.Text.secondary)
+                .frame(width: 20, height: 20)
+        } else {
+            NetlasCaseMonogramBadge(
+                name: project.name,
+                color: project.displayColor,
+                progressRatio: ratio,
+                statusDot: statusDot
+            )
+        }
+    }
+
+    private var hoverActions: some View {
+        HStack(spacing: NetlasTheme.Space.s2) {
+            Button(action: onCreateNode) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
+            .help("在「\(project.name)」新建节点")
+
+            Button(action: onEdit) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
+            .help("编辑案件信息")
+        }
+        .foregroundStyle(NetlasTheme.Text.secondary)
+        .fixedSize()
+        .transition(.opacity)
+    }
 }
 
-/// 自持有 hover 状态的归档案件行。
+/// 自持有 hover 状态的归档案件行：与在办行同一 20pt 首字徽标 + 两行紧凑结构。
 private struct SidebarArchivedCaseRow: View {
     let project: Project
     let partyText: String?
@@ -2081,15 +2207,11 @@ private struct SidebarArchivedCaseRow: View {
 
     var body: some View {
         HStack(spacing: NetlasTheme.Space.s8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                    .fill(project.displayColor.opacity(0.12))
-                    .frame(width: 22, height: 22)
-
-                Image(systemName: "briefcase.fill")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(project.displayColor.opacity(0.65))
-            }
+            NetlasCaseMonogramBadge(
+                name: project.name,
+                color: project.displayColor
+            )
+            .opacity(isSelected ? 1 : 0.72)
 
             VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
                 Text(project.name)

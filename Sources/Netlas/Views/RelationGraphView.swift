@@ -102,8 +102,10 @@ struct RelationGraphView: View {
 
                 graphArea
             }
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
         }
-        .navigationTitle("关系图谱")
+        .netlasTopToolbarFeather()
+        .navigationTitle("")
     }
 
     // MARK: - Focus Resolution
@@ -571,7 +573,8 @@ struct RelationGraphView: View {
                 includeArchived = true
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                role: .accent,
+                shape: .capsule,
                 horizontalPadding: NetlasTheme.Space.s6,
                 verticalPadding: NetlasTheme.Space.s4
             ))
@@ -1564,7 +1567,8 @@ private struct RelationCardView: View {
                         }
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.xl,
+                    role: .subtle,
+                    shape: .capsule,
                     horizontalPadding: 0,
                     verticalPadding: 0
                 ))

@@ -241,6 +241,11 @@ extension NetlasTheme {
         static let xl: CGFloat = 14
     }
 
+    /// 共享布局度量：浮动 Liquid Glass 工具栏高度，用于各视图顶部安全避让。
+    enum Layout {
+        static let floatingToolbarHeight: CGFloat = 52
+    }
+
     enum Motion {
         static let hover: Animation = .easeOut(duration: 0.14)
         static let snap: Animation = .snappy(duration: 0.22)
@@ -359,17 +364,76 @@ private struct NetlasNumericModifier: ViewModifier {
     }
 }
 
+/// 按钮语义角色：决定静止 / 悬停 / 按下三态的底色、描边与前景色。
+enum NetlasButtonRole {
+    /// 默认：图标 / 内联 / 关闭 / 菜单按钮。静止完全透明，仅悬停 / 按下出现中性底色。
+    case ghost
+    /// 独立次按钮：静止保留单层轻底（绝不放进已有胶囊容器内）。
+    case subtle
+    /// 主要建设性 CTA：清晰强调底色 + 强调前景。
+    case accent
+    /// 谨慎 / 解绑 / 半风险操作：暖琥珀底色 + 警示前景。
+    case warning
+    /// 显著破坏性 CTA：静止即柔红底 + 红描边 + 鲜明红字，悬停 / 按下加深。
+    case destructive
+    /// 行内破坏性图标按钮：静止透明（零方框！）但图标明确警示红，悬停 / 按下渐显圆形柔红底。
+    case destructiveGhost
+}
+
+/// 按钮几何形状。
+enum NetlasButtonShape {
+    case roundedRect(CGFloat)
+    case capsule
+    case circle
+}
+
 /// 可交互按钮的通用样式：自带悬停 / 按下反馈与柔和过渡，替代无反馈的 `.buttonStyle(.plain)`。
 struct NetlasInteractiveButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = NetlasTheme.Radius.md
-    var horizontalPadding: CGFloat = NetlasTheme.Space.s8
-    var verticalPadding: CGFloat = NetlasTheme.Space.s4
+    var role: NetlasButtonRole = .ghost
+    var shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md)
+    var horizontalPadding: CGFloat
+    var verticalPadding: CGFloat
     var fillsWidth: Bool = false
+
+    init(
+        role: NetlasButtonRole = .ghost,
+        shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md),
+        horizontalPadding: CGFloat? = nil,
+        verticalPadding: CGFloat? = nil,
+        fillsWidth: Bool = false
+    ) {
+        self.role = role
+        self.shape = shape
+        if case .circle = shape {
+            let pad = horizontalPadding ?? verticalPadding ?? 0
+            self.horizontalPadding = pad
+            self.verticalPadding = verticalPadding ?? pad
+        } else {
+            self.horizontalPadding = horizontalPadding ?? NetlasTheme.Space.s8
+            self.verticalPadding = verticalPadding ?? NetlasTheme.Space.s4
+        }
+        self.fillsWidth = fillsWidth
+    }
+
+    init(
+        role: NetlasButtonRole = .ghost,
+        cornerRadius: CGFloat,
+        horizontalPadding: CGFloat = NetlasTheme.Space.s8,
+        verticalPadding: CGFloat = NetlasTheme.Space.s4,
+        fillsWidth: Bool = false
+    ) {
+        self.role = role
+        self.shape = .roundedRect(cornerRadius)
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.fillsWidth = fillsWidth
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         NetlasInteractiveButtonBody(
             configuration: configuration,
-            cornerRadius: cornerRadius,
+            role: role,
+            shape: shape,
             horizontalPadding: horizontalPadding,
             verticalPadding: verticalPadding,
             fillsWidth: fillsWidth
@@ -379,32 +443,225 @@ struct NetlasInteractiveButtonStyle: ButtonStyle {
 
 private struct NetlasInteractiveButtonBody: View {
     let configuration: ButtonStyleConfiguration
-    let cornerRadius: CGFloat
+    let role: NetlasButtonRole
+    let shape: NetlasButtonShape
     let horizontalPadding: CGFloat
     let verticalPadding: CGFloat
     let fillsWidth: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
+    private var isDark: Bool { colorScheme == .dark }
+    private var isActive: Bool { isHovered || configuration.isPressed }
+
+    private var resolvedShape: AnyShape {
+        switch shape {
+        case .roundedRect(let r):
+            return AnyShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+        case .capsule:
+            return AnyShape(Capsule())
+        case .circle:
+            return AnyShape(Circle())
+        }
+    }
+
     private var fill: Color {
-        if configuration.isPressed { return NetlasTheme.Control.pressed }
-        if isHovered { return NetlasTheme.Control.hover }
-        return NetlasTheme.Control.fill
+        let pressed = configuration.isPressed
+        switch role {
+        case .ghost:
+            if pressed { return NetlasTheme.Control.pressed }
+            if isHovered { return NetlasTheme.Control.hover }
+            return .clear
+        case .subtle:
+            if pressed { return NetlasTheme.Control.pressed }
+            if isHovered { return NetlasTheme.Control.hover }
+            return NetlasTheme.Control.fill
+        case .accent:
+            if pressed { return Color.accentColor.opacity(isDark ? 0.34 : 0.24) }
+            if isHovered { return Color.accentColor.opacity(isDark ? 0.26 : 0.18) }
+            return Color.accentColor.opacity(isDark ? 0.18 : 0.12)
+        case .warning:
+            if pressed { return NetlasTheme.Semantic.warning.foreground.opacity(isDark ? 0.30 : 0.20) }
+            if isHovered { return NetlasTheme.Semantic.warning.foreground.opacity(isDark ? 0.22 : 0.14) }
+            return NetlasTheme.Semantic.warning.background
+        case .destructive:
+            if pressed { return Color.red.opacity(isDark ? 0.36 : 0.24) }
+            if isHovered { return Color.red.opacity(isDark ? 0.28 : 0.18) }
+            return NetlasTheme.Semantic.overdue.background
+        case .destructiveGhost:
+            if pressed { return Color.red.opacity(isDark ? 0.30 : 0.20) }
+            if isHovered { return NetlasTheme.Semantic.overdue.background }
+            return .clear
+        }
+    }
+
+    private var border: Color? {
+        switch role {
+        case .accent:
+            if isActive { return Color.accentColor.opacity(isDark ? 0.55 : 0.42) }
+            return Color.accentColor.opacity(isDark ? 0.36 : 0.24)
+        case .warning:
+            if isActive { return NetlasTheme.Semantic.warning.foreground.opacity(0.65) }
+            return NetlasTheme.Semantic.warning.border
+        case .destructive:
+            if isActive { return NetlasTheme.Semantic.overdue.foreground.opacity(0.65) }
+            return NetlasTheme.Semantic.overdue.border
+        case .destructiveGhost:
+            return isActive ? NetlasTheme.Semantic.overdue.border : nil
+        case .subtle:
+            return isActive ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle
+        case .ghost:
+            return nil
+        }
+    }
+
+    private var foreground: Color? {
+        switch role {
+        case .ghost, .subtle:
+            return nil
+        case .accent:
+            return Color.accentColor
+        case .warning:
+            return NetlasTheme.Semantic.warning.foreground
+        case .destructive:
+            return NetlasTheme.Semantic.overdue.foreground
+        case .destructiveGhost:
+            return isActive
+                ? NetlasTheme.Semantic.overdue.foreground
+                : NetlasTheme.Semantic.overdue.foreground.opacity(0.82)
+        }
     }
 
     var body: some View {
-        configuration.label
+        let resolvedShape = self.resolvedShape
+        let content = configuration.label
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(fill)
+
+        Group {
+            if let foreground {
+                content.foregroundStyle(foreground)
+            } else {
+                content
+            }
+        }
+        .background(resolvedShape.fill(fill))
+        .overlay {
+            if let border {
+                resolvedShape.stroke(border, lineWidth: 0.75)
+            }
+        }
+        .contentShape(resolvedShape)
+        .scaleEffect(configuration.isPressed ? 0.98 : 1)
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
+        .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
+        .onHover { isHovered = $0 }
+    }
+}
+
+
+// MARK: - Case Monogram Badge
+
+/// 紧凑的案件字母/首字徽标：项目色 + 首字 + 底部 2pt 进度细线 + 可选右上角状态圆点。
+/// 用于侧栏案件行（20pt）与案件集叠层小徽标（18pt）。
+struct NetlasCaseMonogramBadge: View {
+    enum Size {
+        case regular
+        case mini
+    }
+
+    let name: String
+    var color: Color
+    var progressRatio: Double? = nil
+    var statusDot: Color? = nil
+    var size: Size = .regular
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var dimension: CGFloat { size == .mini ? 18 : 20 }
+    private var corner: CGFloat { size == .mini ? 5 : 6 }
+    private var monogramFont: Font {
+        size == .mini
+            ? .system(size: 10, weight: .bold)
+            : .system(size: 11, weight: .bold)
+    }
+
+    private var monogram: String {
+        let skip = CharacterSet(charactersIn: "（(【[「『《〈 \t\n")
+        for ch in name {
+            guard String(ch).rangeOfCharacter(from: skip) == nil else { continue }
+            if ch.isLetter || ch.isNumber {
+                return String(ch).uppercased()
+            }
+        }
+        return "案"
+    }
+
+    private var clampedRatio: Double {
+        min(max(progressRatio ?? 0, 0), 1)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        ZStack(alignment: .bottom) {
+            shape.fill(color.opacity(isDark ? 0.22 : 0.14))
+            Text(monogram)
+                .font(monogramFont)
+                .foregroundStyle(color)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if clampedRatio > 0 {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(color.opacity(isDark ? 0.22 : 0.16))
+                        Rectangle()
+                            .fill(color)
+                            .frame(width: max(1, proxy.size.width * CGFloat(clampedRatio)))
+                    }
+                }
+                .frame(height: 2)
+            }
+        }
+        .frame(width: dimension, height: dimension)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(color.opacity(isDark ? 0.42 : 0.30), lineWidth: 0.75)
+        }
+        .overlay(alignment: .topTrailing) {
+            if let statusDot {
+                Circle()
+                    .fill(statusDot)
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay {
+                        Circle().strokeBorder(NetlasTheme.Surface.surface, lineWidth: 1.5)
+                    }
+                    .offset(x: 1.5, y: -1.5)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+// MARK: - Floating Toolbar Scroll Feather
+
+extension View {
+    /// 滚动视图顶部的柔和渐隐遮罩：让滚动到浮动 Liquid Glass 工具栏下方的内容保持可读，
+    /// 不产生硬边色块。不参与命中测试。
+    func netlasTopToolbarFeather(height: CGFloat = 56) -> some View {
+        overlay(alignment: .top) {
+            LinearGradient(
+                colors: [
+                    NetlasTheme.Surface.canvasTop.opacity(0.88),
+                    NetlasTheme.Surface.canvasTop.opacity(0.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(NetlasTheme.Motion.hover, value: isHovered)
-            .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
-            .onHover { isHovered = $0 }
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+        }
     }
 }

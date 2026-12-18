@@ -73,7 +73,7 @@ struct GanttView: View {
             viewNoun: "时间轴",
             unfocusLabel: "显示全部案件"
         )
-        .navigationTitle("时间轴")
+        .navigationTitle("")
     }
 
     private var ganttBody: some View {
@@ -215,6 +215,7 @@ struct GanttView: View {
                         magnifyStart: $magnifyStart,
                         pendingAnchor: $pendingAnchor
                     ))
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -225,11 +226,11 @@ struct GanttView: View {
                             contextSuffix: ""
                         )
                     )
-                    .padding(.top, GanttLayout.weekHeaderHeight + 10)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + GanttLayout.weekHeaderHeight + 10)
                     .padding(.trailing, 14)
                     .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
-                .background(WarmCanvasBackground())
+                .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
                     CanvasZoomBar(
                         zoomPercent: Int((pxPerDay / baseScale * 100).rounded()),
@@ -301,16 +302,20 @@ struct GanttView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.leading, nodeListWidth)
                     .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
-                    .padding(.top, GanttLayout.weekHeaderHeight + 10)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + GanttLayout.weekHeaderHeight + 10)
                 }
                 .overlay {
                     TimelineHoverDateOverlay(model: hoverDateModel)
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 }
                 .overlay(alignment: .topLeading) {
                     GanttFixedChrome(
                         layout: layout,
                         scrollModel: scrollModel,
-                        viewport: proxy.size,
+                        viewport: CGSize(
+                            width: proxy.size.width,
+                            height: max(0, proxy.size.height - NetlasTheme.Layout.floatingToolbarHeight)
+                        ),
                         pxPerDay: pxPerDay,
                         headerWidth: nodeListWidth,
                         onCollapseNodeList: {
@@ -330,9 +335,14 @@ struct GanttView: View {
                             )
                         }
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .frame(
+                        width: proxy.size.width,
+                        height: max(0, proxy.size.height - NetlasTheme.Layout.floatingToolbarHeight),
+                        alignment: .topLeading
+                    )
                     .clipped()
                     .allowsHitTesting(showsNodeList)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 }
                 .overlay(alignment: .topLeading) {
                     if !showsNodeList {
@@ -354,7 +364,7 @@ struct GanttView: View {
                             .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
-                        .padding(.top, GanttLayout.weekHeaderHeight + 10)
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + GanttLayout.weekHeaderHeight + 10)
                         .padding(.leading, 12)
                         .help("展开左侧节点列表")
                     }
@@ -365,7 +375,7 @@ struct GanttView: View {
                         .padding(.bottom, 12)
                         .padding(.trailing, effectiveInspectorInset + 178)
                 }
-                .navigationTitle("时间轴")
+                .navigationTitle("")
                 .onAppear {
                     guard !didInitialFit else { return }
                     didInitialFit = true

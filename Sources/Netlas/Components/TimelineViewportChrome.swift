@@ -498,8 +498,8 @@ struct ScopeStatusCapsule: View {
                             .font(NetlasTheme.TypeScale.bodySmallMedium)
                             .foregroundStyle(NetlasTheme.Text.primary)
                             .lineLimit(1)
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: isGlass ? 12 : 11))
+                        Image(systemName: "xmark")
+                            .font(.system(size: isGlass ? 10 : 9, weight: .semibold))
                             .foregroundStyle(NetlasTheme.Text.secondary)
                     }
                     .padding(.horizontal, NetlasTheme.Space.s12)

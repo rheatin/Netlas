@@ -72,24 +72,31 @@ struct ContentView: View {
             SidebarView(store: store, currentView: $currentView)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 264, max: 310)
         } detail: {
-            ZStack(alignment: .trailing) {
-                VStack(spacing: 0) {
-                    DetailTopBanners(
-                        store: store,
-                        safetyBannerDismissed: $safetyBannerDismissed
-                    )
-
+            ZStack(alignment: .top) {
+                ZStack(alignment: .trailing) {
                     detailView
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .frame(minWidth: 560, minHeight: 500)
 
-                // 始终保持挂载在屏幕右侧外，开启/关闭仅走 Core Animation 层平移。
-                InspectorSlideBridge(store: store, lastInspectorNodeID: $lastInspectorNodeID)
-                    .zIndex(6)
+                    // 始终保持挂载在屏幕右侧外，开启/关闭仅走 Core Animation 层平移。
+                    InspectorSlideBridge(store: store, lastInspectorNodeID: $lastInspectorNodeID)
+                        .zIndex(6)
+                }
+                .clipped()
+                .ignoresSafeArea(.container, edges: .top)
+                .background(WindowConfigurator())
+
+                // 闹钟 / 安全提示浮层：紧贴浮动工具栏下方，不再挤压顶栏或形成不透明色块。
+                DetailTopBanners(
+                    store: store,
+                    safetyBannerDismissed: $safetyBannerDismissed
+                )
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+                .zIndex(5)
             }
-            .clipped()
+            .frame(minWidth: 560, minHeight: 500)
         }
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .toolbarTitleDisplayMode(.inline)
         .frame(minWidth: 1100, minHeight: 700)
         .environment(\.showOnboardingTour, bindableStore.showOnboardingSheet)
         .onExitCommand {
@@ -455,15 +462,9 @@ private struct DetailTopBanners: View {
                 }
             }
             .padding(.horizontal, NetlasTheme.Space.s12)
-            .padding(.vertical, NetlasTheme.Space.s8)
+            .padding(.top, NetlasTheme.Space.s4)
             .frame(maxWidth: .infinity, alignment: .center)
             .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
-            .background(.bar)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(NetlasTheme.Stroke.subtle)
-                    .frame(height: 1)
-            }
         }
     }
 
@@ -517,6 +518,27 @@ private struct DetailTopBanners: View {
                 .strokeBorder(NetlasTheme.Stroke.accent(NetlasTheme.Semantic.warning.foreground), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+    }
+}
+
+/// 把窗口标题栏配置为透明、无分隔线、内容延伸至标题栏下方（macOS 26 Liquid Glass 浮动工具栏）。
+private struct WindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { configure(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { configure(nsView.window) }
+    }
+
+    private func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
     }
 }
 

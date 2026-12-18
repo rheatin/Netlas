@@ -115,6 +115,7 @@ struct NodeListView: View {
 
         return VStack(spacing: 0) {
             filterToolbar(now: now, counts: filterCounts, hasGroups: !grouped.isEmpty)
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
 
             Divider()
 
@@ -151,6 +152,8 @@ struct NodeListView: View {
                 )
             }
         }
+        .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
+        .netlasTopToolbarFeather()
         .onChange(of: visibleIDs) { _, newIDs in
             selectedNodeIDs.formIntersection(newIDs)
         }
@@ -188,7 +191,7 @@ struct NodeListView: View {
         } message: { days in
             Text("所选节点包含法定死线，顺延 \(days) 天可能影响程序期限，请确认后再改期。")
         }
-        .navigationTitle("列表")
+        .navigationTitle("")
     }
 
     private var listSelectionBinding: Binding<UUID?> {

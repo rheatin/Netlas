@@ -57,7 +57,7 @@ struct NetworkGraphView: View {
             viewNoun: "网络图",
             unfocusLabel: "查看全部案件"
         )
-        .navigationTitle("网络图")
+        .navigationTitle("")
     }
 
     private func graphBody(scope: (projects: [Project], nodes: [Node])) -> some View {
@@ -220,6 +220,7 @@ struct NetworkGraphView: View {
                         magnifyStart: $magnifyStart,
                         pendingAnchor: $pendingAnchor
                     ))
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
 
                     LegendView()
                         .padding(12)
@@ -234,11 +235,11 @@ struct NetworkGraphView: View {
                             contextSuffix: "网络图"
                         )
                     )
-                    .padding(.top, NetworkLayout.axisHeight + 10)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                     .padding(.trailing, 14)
                     .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
                 }
-                .background(WarmCanvasBackground())
+                .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
                     CanvasZoomBar(
                         zoomPercent: Int((pxPerDay / basePxPerDay * 100).rounded()),
@@ -303,12 +304,13 @@ struct NetworkGraphView: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .center)
                     .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
-                    .padding(.top, NetworkLayout.axisHeight + 10)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                 }
                 .overlay {
                     TimelineHoverDateOverlay(model: hoverDateModel)
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 }
-                .navigationTitle("网络图")
+                .navigationTitle("")
                 .onAppear {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         if let selectedID = store.selectedNodeID {

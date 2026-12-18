@@ -85,6 +85,7 @@ struct InspectorView: View {
             InspectorHeaderBar(project: currentProject) {
                 store.selectedNodeID = nil
             }
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
             Divider().opacity(0.45)
 
             ScrollView(.vertical) {

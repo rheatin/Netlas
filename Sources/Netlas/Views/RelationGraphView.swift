@@ -102,8 +102,10 @@ struct RelationGraphView: View {
 
                 graphArea
             }
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
         }
-        .navigationTitle("关系图谱")
+        .netlasTopToolbarFeather()
+        .navigationTitle("")
     }
 
     // MARK: - Focus Resolution

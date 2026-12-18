@@ -88,7 +88,7 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(NetlasTheme.Surface.surface)
-        .navigationTitle("人员库")
+        .navigationTitle("")
         .onAppear {
             if store.selectedPersonID == nil, let first = filteredPersons.first {
                 store.selectedPersonID = first.id
@@ -240,7 +240,7 @@ struct PersonLibraryView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
             .padding(.bottom, 9)
             .background(NetlasTheme.Surface.headerBar)
 
@@ -347,7 +347,9 @@ struct PersonLibraryView: View {
                                 }
                             }
                         }
-                        .padding(24)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 24)
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
                         .frame(maxWidth: 1080, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
                     }
@@ -365,6 +367,7 @@ struct PersonLibraryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .netlasTopToolbarFeather()
     }
 
     // MARK: - Hero Header Card

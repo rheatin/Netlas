@@ -446,42 +446,34 @@ struct RelationGraphView: View {
     }
 
     private var perspectivePicker: some View {
-        Picker("视角", selection: perspectiveBinding) {
-            ForEach(RelationPerspective.allCases) { perspective in
-                Text(perspective == .project ? store.vocabulary.projectNoun : perspective.title)
-                    .tag(perspective)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.mini)
-        .frame(width: 148)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: RelationPerspective.allCases.map { perspective in
+                .init(
+                    value: perspective,
+                    title: perspective == .project ? store.vocabulary.projectNoun : perspective.title
+                )
+            },
+            selection: perspectiveBinding
+        )
     }
 
     private var scopePicker: some View {
-        Picker("范围", selection: $includeAllCasesInProjectMode) {
-            Text("仅关联链路").tag(false)
-            Text("全盘\(store.vocabulary.projectNoun)").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.mini)
-        .frame(width: 132)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: [
+                .init(value: false, title: "仅关联链路"),
+                .init(value: true, title: "全盘\(store.vocabulary.projectNoun)")
+            ],
+            selection: $includeAllCasesInProjectMode
+        )
     }
 
     private var layoutPicker: some View {
-        Picker("布局", selection: $layoutMode) {
-            ForEach(RelationLayoutMode.allCases) { mode in
-                Text(mode.title).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.mini)
-        .frame(width: 78)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: RelationLayoutMode.allCases.map { mode in
+                .init(value: mode, title: mode.title)
+            },
+            selection: $layoutMode
+        )
     }
 
     private var archiveToggle: some View {

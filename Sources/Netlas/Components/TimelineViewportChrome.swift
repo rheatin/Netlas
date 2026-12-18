@@ -996,6 +996,70 @@ struct CapsuleMenuButton<PopoverContent: View>: View {
     }
 }
 
+/// 与 `CapsuleFilterToggle(isFlush: true)` 同源的胶囊分段选择器：
+/// 统一 24pt 高度、全圆角胶囊、11pt 字号与柔和强调底色，消除旧式 `.controlSize(.mini)` 矮方框割裂感。
+struct CapsuleSegmentedPicker<Option: Hashable>: View {
+    struct Item: Identifiable {
+        let value: Option
+        let title: String
+        var id: Option { value }
+    }
+
+    let items: [Item]
+    @Binding var selection: Option
+    var accentColor: Color = .accentColor
+
+    @Namespace private var highlightNamespace
+    @State private var hoveredValue: Option?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let isSelected = item.value == selection
+                let isHovered = hoveredValue == item.value
+                Button {
+                    guard selection != item.value else { return }
+                    withAnimation(NetlasTheme.Motion.snap) {
+                        selection = item.value
+                    }
+                } label: {
+                    Text(item.title)
+                        .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(
+                            isSelected
+                                ? accentColor
+                                : (isHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.primary.opacity(0.76))
+                        )
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(accentColor.opacity(isHovered ? 0.20 : 0.14))
+                                    .matchedGeometryEffect(id: "capsuleSegmentActive", in: highlightNamespace)
+                            } else if isHovered {
+                                Capsule()
+                                    .fill(NetlasTheme.Control.hover)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .onHover { hovering in
+                    if hovering {
+                        hoveredValue = item.value
+                    } else if hoveredValue == item.value {
+                        hoveredValue = nil
+                    }
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
 /// 与 `CapsuleMenuButton` 共享完全一致 24pt 胶囊几何、描边、字号与悬停/激活态的开关按钮。
 struct CapsuleFilterToggle: View {
     let title: String

@@ -562,7 +562,7 @@ private struct InspectorBasicInfoCard: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(NodeStatus.allCases) { status in
                 InspectorPickerRow(systemImage: status.systemImage, label: status.label, isSelected: node.status == status, tint: status.color) {
-                    inspectorUpdateNode(store, nodeID: nodeID) { $0.status = status }
+                    store.setStatus(nodeID, status)
                     showStatusPopover = false
                 }
             }
@@ -927,19 +927,18 @@ private struct InspectorDateRow: View {
 
     private func stepDateButton(_ label: String, days: Int) -> some View {
         Button(label) {
-            inspectorUpdateNode(store, nodeID: nodeID) { node in
-                let calendar = Calendar.current
-                if field == .start {
-                    let nextStart = calendar.date(byAdding: .day, value: days, to: node.start) ?? node.start
-                    node.start = nextStart
-                    if node.end < node.start {
-                        node.end = node.start
-                    }
-                } else {
-                    let nextEnd = calendar.date(byAdding: .day, value: days, to: node.end) ?? node.end
-                    node.end = max(node.start, nextEnd)
-                }
+            guard let current = store.node(with: nodeID) else { return }
+            let calendar = Calendar.current
+            var nextStart = current.start
+            var nextEnd = current.end
+            if field == .start {
+                nextStart = calendar.date(byAdding: .day, value: days, to: current.start) ?? current.start
+                if nextEnd < nextStart { nextEnd = nextStart }
+            } else {
+                nextEnd = calendar.date(byAdding: .day, value: days, to: current.end) ?? current.end
+                nextEnd = max(current.start, nextEnd)
             }
+            store.rescheduleNode(nodeID, start: nextStart, end: nextEnd)
         }
         .buttonStyle(.plain)
         .font(NetlasTheme.TypeScale.caption)

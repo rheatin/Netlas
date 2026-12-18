@@ -27,6 +27,8 @@ struct ContentView: View {
     private let argSelectNode: String?
     /// 调试启动参数 -appearance light|dark：强制外观（截图矩阵用，不改系统设置）。
     private let argAppearance: String?
+    /// 调试启动参数 -demoUpdateToast YES（仅 -useSeed 时生效）：注入一条示例更新提示。
+    private let demoUpdateInfo: ReleaseInfo?
 
     private static func argValue(_ name: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
@@ -62,6 +64,17 @@ struct ContentView: View {
         }
         argSelectNode = Self.argValue("-selectNode")
         argAppearance = Self.argValue("-appearance")
+        if args.contains("-useSeed"), Self.argValue("-demoUpdateToast") == "YES" {
+            demoUpdateInfo = ReleaseInfo(
+                version: "0.6.0",
+                notes: "",
+                downloadURL: nil,
+                sha256: nil,
+                releasePageURL: nil
+            )
+        } else {
+            demoUpdateInfo = nil
+        }
     }
 
     var body: some View {
@@ -94,27 +107,41 @@ struct ContentView: View {
                 .zIndex(5)
             }
             .overlay(alignment: .bottomTrailing) {
-                if let feedback = store.transientFeedback {
-                    ActionToastView(
-                        feedback: feedback,
-                        onUndo: {
-                            store.undo()
-                            store.showFeedback(
-                                icon: "arrow.uturn.backward",
-                                tint: NetlasTheme.Semantic.info.foreground,
-                                message: "已撤销",
-                                canUndo: false,
-                                duration: 2.0
+                let updateInfo = activeUpdateInfo
+                if updateInfo != nil || store.transientFeedback != nil {
+                    VStack(alignment: .trailing, spacing: NetlasTheme.Space.s8) {
+                        if let updateInfo {
+                            UpdateToast(
+                                info: updateInfo,
+                                onUpdate: {
+                                    store.workspaceSettingsTab = 3
+                                    store.showWorkspaceSettings = true
+                                    showUpdateToast = false
+                                },
+                                onLater: {
+                                    dismissedUpdateVersion = updateInfo.version
+                                    showUpdateToast = false
+                                }
                             )
-                        },
-                        onDismiss: { store.dismissFeedback() }
-                    )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        if let feedback = store.transientFeedback {
+                            ActionToastView(
+                                feedback: feedback,
+                                onUndo: { store.undo() },
+                                onDismiss: { store.dismissFeedback() }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
                     .padding(.bottom, isCanvasView ? 58 : 16)
                     .padding(.trailing, 16)
                     .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(8)
+                    .zIndex(40)
                     .onHover { store.setFeedbackHovered($0) }
+                    .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
+                    .animation(NetlasTheme.Motion.panel, value: showUpdateToast)
+                    .animation(NetlasTheme.Motion.panel, value: updateInfo?.id)
                 }
             }
             .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
@@ -224,6 +251,9 @@ struct ContentView: View {
                 currentView = .network
                 store.showOnboardingSheet = true
             }
+            if demoUpdateInfo != nil {
+                showUpdateToast = true
+            }
             consumeRequestedView()
             if store.didFallbackToSeed { showSeedAlert = true }
         }
@@ -290,31 +320,8 @@ struct ContentView: View {
                 .zIndex(60)
             }
         }
-        .overlay(alignment: .bottom) {
-            if showUpdateToast,
-               case .available(let info) = updater.state,
-               dismissedUpdateVersion != info.version {
-                UpdateToast(
-                    info: info,
-                    onUpdate: {
-                        store.workspaceSettingsTab = 3
-                        store.showWorkspaceSettings = true
-                        showUpdateToast = false
-                    },
-                    onLater: {
-                        dismissedUpdateVersion = info.version
-                        showUpdateToast = false
-                    }
-                )
-                .padding(.horizontal, 24)
-                .padding(.bottom, isCanvasView ? 56 : 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .zIndex(40)
-            }
-        }
         .animation(.snappy(duration: 0.16), value: store.showQuickJump)
         .animation(.snappy(duration: 0.18), value: bindableStore.showOnboardingSheet)
-        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: showUpdateToast)
         .onPreferenceChange(OnboardingTourAnchorKey.self) { anchors in
             onboardingAnchors = anchors
         }
@@ -375,6 +382,18 @@ struct ContentView: View {
             || args.contains("-perfScroll")
             || args.contains("-demoNewNodeSheet")
             || args.contains("-demoNewNodeDrawer")
+            || args.contains("-demoUpdateToast")
+    }
+
+    private var activeUpdateInfo: ReleaseInfo? {
+        guard showUpdateToast else { return nil }
+        if let demoUpdateInfo, dismissedUpdateVersion != demoUpdateInfo.version {
+            return demoUpdateInfo
+        }
+        if case .available(let info) = updater.state, dismissedUpdateVersion != info.version {
+            return info
+        }
+        return nil
     }
 
     private func handleUpdateStateChange(_ state: UpdateState) {
@@ -383,6 +402,24 @@ struct ContentView: View {
             if dismissedUpdateVersion != info.version {
                 showUpdateToast = true
             }
+        case .upToDate(let current):
+            showUpdateToast = false
+            store.showFeedback(
+                icon: "checkmark.circle.fill",
+                tint: NetlasTheme.Semantic.info.foreground,
+                message: "当前已是最新版本 \(current)",
+                canUndo: false,
+                duration: 3.0
+            )
+        case .error(let message):
+            showUpdateToast = false
+            store.showFeedback(
+                icon: "exclamationmark.triangle.fill",
+                tint: NetlasTheme.Semantic.warning.foreground,
+                message: "检查更新失败：\(message)",
+                canUndo: false,
+                duration: 4.0
+            )
         default:
             showUpdateToast = false
         }

@@ -460,6 +460,13 @@ final class AppStore {
         lastUndoTime = .distantPast
         validateSelections()
         save()
+        showFeedback(
+            icon: "arrow.uturn.backward",
+            tint: Color.blue,
+            message: "已撤销",
+            canUndo: false,
+            duration: 2.0
+        )
     }
 
     func redo() {
@@ -472,6 +479,13 @@ final class AppStore {
         lastUndoTime = .distantPast
         validateSelections()
         save()
+        showFeedback(
+            icon: "arrow.uturn.forward",
+            tint: Color.blue,
+            message: "已重做",
+            canUndo: false,
+            duration: 2.0
+        )
     }
 
     private func recordUndoSnapshot(coalescingKey: String? = nil) {
@@ -711,6 +725,12 @@ final class AppStore {
         data.savedCaseGroups.append(group)
         focusedCaseGroupID = nil
         save()
+        showFeedback(
+            icon: "square.stack.3d.up.fill",
+            tint: Color.accentColor,
+            message: "已保存案件集「\(trimmed)」",
+            canUndo: false
+        )
         return group
     }
 
@@ -743,6 +763,12 @@ final class AppStore {
             clearCaseSelection()
         }
         save()
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: "已删除案件集「\(group.name)」",
+            canUndo: true
+        )
     }
 
     static let canonicalStageCategories: [String] = [
@@ -2061,6 +2087,7 @@ final class AppStore {
         }
 
         if let index = targetIndex {
+            let previousStatus = data.projects[index].caseStatus
             var project = data.projects[index]
             project.name = trimmedName
             project.color = input.color
@@ -2097,6 +2124,22 @@ final class AppStore {
             }
             recordEditorCustomColor(customHex)
             save()
+            if project.caseStatus != previousStatus {
+                let message: String
+                if project.caseStatus.isArchivedEquivalent {
+                    message = "已归档「\(project.name)」"
+                } else if previousStatus.isArchivedEquivalent {
+                    message = "已恢复「\(project.name)」"
+                } else {
+                    message = "「\(project.name)」已设为\(project.caseStatus.label)"
+                }
+                showFeedback(
+                    icon: "archivebox",
+                    tint: Color.blue,
+                    message: message,
+                    canUndo: true
+                )
+            }
             return project
         }
 
@@ -2124,6 +2167,12 @@ final class AppStore {
         recordEditorCustomColor(customHex)
         selectedProjectID = project.id
         save()
+        showFeedback(
+            icon: "folder.badge.plus",
+            tint: Color.accentColor,
+            message: "已新建「\(project.name)」",
+            canUndo: true
+        )
         return project
     }
 
@@ -3156,7 +3205,7 @@ final class AppStore {
     }
 
     func setStatus(_ nodeID: UUID, _ status: NodeStatus) {
-        guard var node = node(with: nodeID) else { return }
+        guard var node = node(with: nodeID), node.status != status else { return }
         let title = node.title
         node.status = status
         updateNode(node)
@@ -3167,23 +3216,20 @@ final class AppStore {
                 message: "已完成「\(title)」",
                 canUndo: true
             )
+        } else {
+            showFeedback(
+                icon: status.systemImage,
+                tint: status.color,
+                message: "「\(title)」已设为\(status.label)",
+                canUndo: true
+            )
         }
     }
 
-    /// 列表键盘导航用：切换节点完成态（完成时由 `setStatus` 给出统一反馈）。
+    /// 列表键盘导航用：切换节点完成态（统一由 `setStatus` 给出反馈）。
     func toggleNodeDone(_ nodeID: UUID) {
         guard let node = node(with: nodeID) else { return }
-        if node.status == .done {
-            setStatus(nodeID, .notStarted)
-            showFeedback(
-                icon: "circle",
-                tint: Color.secondary,
-                message: "已恢复未完成「\(node.title)」",
-                canUndo: true
-            )
-        } else {
-            setStatus(nodeID, .done)
-        }
+        setStatus(nodeID, node.status == .done ? .notStarted : .done)
     }
 
     /// 甘特拖拽改期的原子入口：里程碑归并为单日，无变化不落撤销帧。
@@ -3926,6 +3972,7 @@ final class AppStore {
     /// 删除人员：连同其在各项目的当事人引用、经办人员引用、以及涉及他的人员关系一并移除。
     /// 调用方（UI）须先向用户列出受影响案件并取得确认。
     func deletePerson(id: UUID) {
+        let name = person(id: id)?.name
         recordUndoSnapshot()
         data.persons.removeAll { $0.id == id }
         for index in data.projects.indices {
@@ -3943,6 +3990,13 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        let message = name.map { "已删除人员「\($0)」" } ?? "已删除人员"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     /// 涉及某人的全部关系（出入两个方向）。
@@ -3971,6 +4025,7 @@ final class AppStore {
 
     func toggleArchiveProject(_ projectID: UUID) {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let name = data.projects[index].name
         recordUndoSnapshot()
         data.projects[index].caseStatus = data.projects[index].caseStatus == .closed ? .active : .closed
         if data.projects[index].isArchived {
@@ -3978,10 +4033,18 @@ final class AppStore {
             let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
             activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
         }
+        let isArchived = data.projects[index].isArchived
         save()
+        showFeedback(
+            icon: "archivebox",
+            tint: Color.blue,
+            message: isArchived ? "已归档「\(name)」" : "已恢复「\(name)」",
+            canUndo: true
+        )
     }
 
     func deleteProject(_ projectID: UUID) {
+        let name = project(with: projectID)?.name
         recordUndoSnapshot()
         let removedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
         data.nodes.removeAll { $0.projectID == projectID }
@@ -4023,6 +4086,13 @@ final class AppStore {
         }
         if editingProjectID == projectID { editingProjectID = nil }
         save()
+        let message = name.map { "已删除「\($0)」" } ?? "已删除\(vocabulary.projectNoun)"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     // MARK: - 关联连线与联动提醒变更
@@ -4046,6 +4116,12 @@ final class AppStore {
         )
         data.links.append(link)
         save()
+        showFeedback(
+            icon: "link.badge.plus",
+            tint: Color.accentColor,
+            message: "已建立关联",
+            canUndo: true
+        )
         return link
     }
 

@@ -33,21 +33,24 @@ struct LegendView: View {
 
     private var collapsedPill: some View {
         Button {
-            withAnimation(.snappy(duration: 0.18)) {
+            withAnimation(NetlasTheme.Motion.snap) {
                 isCollapsed = false
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: NetlasTheme.Space.s4) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isToggleHovered ? .primary : .secondary)
+                    .foregroundStyle(isToggleHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
                 Text("图例")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.86))
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.primary.opacity(0.86))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, NetlasTheme.Space.s12)
+            .padding(.vertical, NetlasTheme.Space.s6)
             .glassEffect(.regular.interactive(), in: .capsule)
+            .overlay {
+                Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
             .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
@@ -58,7 +61,7 @@ struct LegendView: View {
     private var legendBar: some View {
         ViewThatFits(in: .horizontal) {
             // 宽窗口：单行展示全部 + 收起按钮
-            HStack(spacing: 12) {
+            HStack(spacing: NetlasTheme.Space.s12) {
                 statusDots
                 Divider().frame(height: 13)
                 legalMarkers
@@ -67,9 +70,9 @@ struct LegendView: View {
                 collapseButton
             }
             // 中等窗口：状态 + 标记一行，线型一行
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
+                    HStack(spacing: NetlasTheme.Space.s12) {
                         statusDots
                         Divider().frame(height: 13)
                         legalMarkers
@@ -79,8 +82,8 @@ struct LegendView: View {
                 collapseButton
             }
             // 窄窗口：三行紧凑排列
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
                     statusDots
                     legalMarkers
                     lineSamples
@@ -91,49 +94,57 @@ struct LegendView: View {
             Button {
                 showNarrowPopover.toggle()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: NetlasTheme.Space.s4) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 11, weight: .semibold))
                     Text("图例")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(NetlasTheme.Text.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.md,
+                horizontalPadding: NetlasTheme.Space.s8,
+                verticalPadding: NetlasTheme.Space.s4
+            ))
             .help("查看图例")
             .popover(isPresented: $showNarrowPopover, arrowEdge: .top) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
                     statusDots
                     Divider()
                     legalMarkers
                     Divider()
                     lineSamples
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(12)
+                .font(NetlasTheme.TypeScale.captionRegular)
+                .foregroundStyle(NetlasTheme.Text.secondary)
+                .padding(NetlasTheme.Space.s12)
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .font(NetlasTheme.TypeScale.captionRegular)
+        .foregroundStyle(NetlasTheme.Text.secondary)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
+        .glassEffect(.regular, in: .rect(cornerRadius: NetlasTheme.Radius.xl))
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
     }
 
     private var collapseButton: some View {
         Button {
-            withAnimation(.snappy(duration: 0.18)) {
+            withAnimation(NetlasTheme.Motion.snap) {
                 isCollapsed = true
             }
         } label: {
             Image(systemName: "chevron.down")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(isToggleHovered ? .primary : .secondary)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isToggleHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
                 .frame(width: 20, height: 20)
                 .background(
-                    Circle().fill(Color.primary.opacity(isToggleHovered ? 0.10 : 0.04))
+                    Circle().fill(isToggleHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
                 .contentShape(Circle())
         }
@@ -150,7 +161,7 @@ struct LegendView: View {
                         .fill(status.dotColor)
                         .frame(width: 7, height: 7)
                     Text(status.label)
-                        .foregroundStyle(.primary.opacity(0.85))
+                        .foregroundStyle(NetlasTheme.Text.primary.opacity(0.85))
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -161,8 +172,8 @@ struct LegendView: View {
         HStack(spacing: 10) {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.shield.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
                 Text("法定死线")
             }
             .fixedSize(horizontal: true, vertical: false)

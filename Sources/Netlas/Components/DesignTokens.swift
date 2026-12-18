@@ -1,0 +1,410 @@
+import AppKit
+import SwiftUI
+
+/// Netlas 语义设计令牌：暖调编辑向 macOS 风格（Light / Dark 自适应）。
+///
+/// 颜色统一用 `NSColor(name:dynamicProvider:)` 解析，因此在 SwiftUI `Color`、`Canvas`
+/// 与 AppKit 图层里都能拿到随外观切换的同一个值，不需要逐处传 `ColorScheme`。
+enum NetlasTheme {}
+
+// MARK: - Dynamic Color Helper
+
+private func netlasRGB(_ r: Double, _ g: Double, _ b: Double, _ a: Double = 1) -> NSColor {
+    NSColor(srgbRed: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: CGFloat(a))
+}
+
+extension Color {
+    /// 由明暗两套 `NSColor` 生成的动态颜色，随系统外观自动切换。
+    static func netlasAdaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+}
+
+// MARK: - Tone
+
+/// 语义状态的四件套（前景 / 底色 / 描边），取代散落的 `.opacity(0.12)` / `.opacity(0.28)`。
+struct NetlasTone: Equatable, Sendable {
+    let foreground: Color
+    let background: Color
+    let border: Color
+
+    static func adaptive(
+        light: (r: Double, g: Double, b: Double),
+        dark: (r: Double, g: Double, b: Double)
+    ) -> NetlasTone {
+        NetlasTone(
+            foreground: .netlasAdaptive(
+                light: netlasRGB(light.r, light.g, light.b),
+                dark: netlasRGB(dark.r, dark.g, dark.b)
+            ),
+            background: .netlasAdaptive(
+                light: netlasRGB(light.r, light.g, light.b, 0.11),
+                dark: netlasRGB(dark.r, dark.g, dark.b, 0.16)
+            ),
+            border: .netlasAdaptive(
+                light: netlasRGB(light.r, light.g, light.b, 0.30),
+                dark: netlasRGB(dark.r, dark.g, dark.b, 0.36)
+            )
+        )
+    }
+}
+
+// MARK: - Surface
+
+extension NetlasTheme {
+    /// 背景、卡片与栏位填充：暖调中性，替代冷灰 `controlBackgroundColor` 与随手写的 `Color.primary.opacity(x)`。
+    enum Surface {
+        static let canvasTop: Color = .netlasAdaptive(
+            light: netlasRGB(0.961, 0.949, 0.929),
+            dark: netlasRGB(0.163, 0.155, 0.147)
+        )
+        static let canvasBottom: Color = .netlasAdaptive(
+            light: netlasRGB(0.906, 0.886, 0.847),
+            dark: netlasRGB(0.106, 0.102, 0.096)
+        )
+        /// 安静的下沉区域：分组次面、内嵌槽位、表格区块。
+        static let surfaceSubtle: Color = .netlasAdaptive(
+            light: netlasRGB(0.933, 0.922, 0.902),
+            dark: netlasRGB(0.122, 0.114, 0.104)
+        )
+        /// 主卡片 / 区块 / 表头填充（浅色象牙白、深色暖炭）。
+        static let surface: Color = .netlasAdaptive(
+            light: netlasRGB(0.984, 0.976, 0.960),
+            dark: netlasRGB(0.153, 0.141, 0.126)
+        )
+        /// 抬升面：浮层 / 弹出面板 / 悬停卡片。
+        static let surfaceRaised: Color = .netlasAdaptive(
+            light: netlasRGB(0.998, 0.992, 0.980),
+            dark: netlasRGB(0.184, 0.170, 0.152)
+        )
+        /// 可编辑输入控件底色：浅色近白抬升（明确「可输入」），深色微凹以与卡片区分。
+        static let input: Color = .netlasAdaptive(
+            light: netlasRGB(0.996, 0.994, 0.990),
+            dark: netlasRGB(0.115, 0.112, 0.108)
+        )
+        /// 表头与时间轴刻度带：与 canvas 同温，不突兀。
+        static let headerBar: Color = .netlasAdaptive(
+            light: netlasRGB(0.953, 0.941, 0.920),
+            dark: netlasRGB(0.134, 0.126, 0.114)
+        )
+    }
+}
+
+// MARK: - Stroke
+
+extension NetlasTheme {
+    enum Stroke {
+        /// 结构细线 / 分隔线（克制的不透明度）。
+        static let subtle: Color = .netlasAdaptive(
+            light: netlasRGB(0, 0, 0, 0.09),
+            dark: netlasRGB(1, 1, 1, 0.11)
+        )
+        /// 清晰的交互控件 / 卡片描边。
+        static let standard: Color = .netlasAdaptive(
+            light: netlasRGB(0, 0, 0, 0.17),
+            dark: netlasRGB(1, 1, 1, 0.21)
+        )
+        /// 克制的强调色描边。
+        static func accent(_ color: Color) -> Color {
+            color.opacity(0.40)
+        }
+    }
+}
+
+// MARK: - Control
+
+extension NetlasTheme {
+    enum Control {
+        static let fill: Color = .netlasAdaptive(
+            light: netlasRGB(0, 0, 0, 0.055),
+            dark: netlasRGB(1, 1, 1, 0.085)
+        )
+        static let hover: Color = .netlasAdaptive(
+            light: netlasRGB(0, 0, 0, 0.10),
+            dark: netlasRGB(1, 1, 1, 0.14)
+        )
+        static let pressed: Color = .netlasAdaptive(
+            light: netlasRGB(0, 0, 0, 0.16),
+            dark: netlasRGB(1, 1, 1, 0.20)
+        )
+        static let focusRing: Color = Color.accentColor.opacity(0.45)
+    }
+}
+
+// MARK: - Text
+
+extension NetlasTheme {
+    enum Text {
+        static let primary: Color = .netlasAdaptive(
+            light: netlasRGB(0.14, 0.13, 0.12),
+            dark: netlasRGB(0.95, 0.93, 0.90)
+        )
+        static let secondary: Color = .netlasAdaptive(
+            light: netlasRGB(0.40, 0.38, 0.36),
+            dark: netlasRGB(0.72, 0.69, 0.65)
+        )
+        static let tertiary: Color = .netlasAdaptive(
+            light: netlasRGB(0.55, 0.53, 0.50),
+            dark: netlasRGB(0.54, 0.52, 0.49)
+        )
+    }
+}
+
+// MARK: - Semantic
+
+extension NetlasTheme {
+    enum Semantic {
+        /// 参考类语义色的唯一出处：统一浅/深色下的靛蓝，不再各处写死 RGB。
+        static let reference: Color = .netlasAdaptive(
+            light: netlasRGB(0.34, 0.36, 0.78),
+            dark: netlasRGB(0.62, 0.64, 1.0)
+        )
+
+        static let overdue: NetlasTone = .adaptive(
+            light: (0.82, 0.16, 0.13),
+            dark: (1.0, 0.42, 0.38)
+        )
+        static let warning: NetlasTone = .adaptive(
+            light: (0.78, 0.45, 0.05),
+            dark: (1.0, 0.66, 0.28)
+        )
+        static let success: NetlasTone = .adaptive(
+            light: (0.12, 0.55, 0.36),
+            dark: (0.36, 0.82, 0.60)
+        )
+        static let info: NetlasTone = .adaptive(
+            light: (0.16, 0.42, 0.78),
+            dark: (0.46, 0.68, 1.0)
+        )
+        static let neutral: NetlasTone = .adaptive(
+            light: (0.40, 0.38, 0.36),
+            dark: (0.72, 0.69, 0.65)
+        )
+        /// 归档标记的暖棕色：浅色深棕、深色暖橙，避免在 UI 层再写死 RGB。
+        static let archived: Color = .netlasAdaptive(
+            light: netlasRGB(0.62, 0.40, 0.12),
+            dark: netlasRGB(1.0, 0.62, 0.30)
+        )
+
+        /// 任意项目色 / 状态色 → 语义四件套。
+        static func tone(for color: Color, colorScheme: ColorScheme) -> NetlasTone {
+            let isDark = colorScheme == .dark
+            return NetlasTone(
+                foreground: color,
+                background: color.opacity(isDark ? 0.16 : 0.11),
+                border: color.opacity(isDark ? 0.36 : 0.30)
+            )
+        }
+    }
+}
+
+// MARK: - Type Scale
+
+extension NetlasTheme {
+    /// 严格整数磅字号体系（禁止 `.5pt` 字号散落）。
+    enum TypeScale {
+        static let caption: Font = .system(size: 11, weight: .medium)
+        static let captionRegular: Font = .system(size: 11, weight: .regular)
+        /// 画布极紧凑徽标 / 时间戳（10pt，严格整数）。
+        static let captionCompact: Font = .system(size: 10, weight: .medium)
+        static let captionCompactRegular: Font = .system(size: 10, weight: .regular)
+        static let bodySmall: Font = .system(size: 12, weight: .regular)
+        static let bodySmallMedium: Font = .system(size: 12, weight: .medium)
+        static let bodySmallSemibold: Font = .system(size: 12, weight: .semibold)
+        static let body: Font = .system(size: 13, weight: .regular)
+        static let bodyMedium: Font = .system(size: 13, weight: .medium)
+        static let bodySemibold: Font = .system(size: 13, weight: .semibold)
+        static let section: Font = .system(size: 15, weight: .semibold)
+        static let title: Font = .system(size: 17, weight: .semibold)
+        static let display: Font = .system(size: 22, weight: .semibold)
+        static let monoCaption: Font = .system(size: 11, weight: .medium, design: .monospaced)
+    }
+
+    /// 4pt / 8pt 网格间距。
+    enum Space {
+        static let s2: CGFloat = 2
+        static let s4: CGFloat = 4
+        static let s6: CGFloat = 6
+        static let s8: CGFloat = 8
+        static let s12: CGFloat = 12
+        static let s16: CGFloat = 16
+        static let s20: CGFloat = 20
+        static let s24: CGFloat = 24
+    }
+
+    enum Radius {
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 8
+        static let lg: CGFloat = 12
+        static let xl: CGFloat = 14
+    }
+
+    enum Motion {
+        static let hover: Animation = .easeOut(duration: 0.14)
+        static let snap: Animation = .snappy(duration: 0.22)
+        static let panel: Animation = .spring(response: 0.28, dampingFraction: 0.88)
+    }
+}
+
+// MARK: - Shared Primitives
+
+extension View {
+    /// 计数器 / 日期统一等宽数字。
+    func netlasNumeric() -> some View {
+        monospacedDigit()
+    }
+}
+
+enum NetlasPillStyle {
+    case subtle
+    case tinted(Color)
+    case tone(NetlasTone)
+    case solid(Color)
+}
+
+enum NetlasPillSize {
+    case compact
+    case regular
+}
+
+/// 统一胶囊徽标：状态标签、计数、分类标记共用一套几何与配色。
+struct NetlasPill: View {
+    let text: String
+    var style: NetlasPillStyle = .subtle
+    var size: NetlasPillSize = .compact
+    var systemImage: String? = nil
+    var numeric: Bool = false
+    /// 允许在窄行内收缩截断（默认保持固有宽度）。
+    var shrinkable: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var foreground: Color {
+        switch style {
+        case .subtle: return NetlasTheme.Text.secondary
+        case .tinted(let color): return color
+        case .tone(let tone): return tone.foreground
+        case .solid: return .white
+        }
+    }
+
+    private var background: Color {
+        switch style {
+        case .subtle: return NetlasTheme.Control.fill
+        case .tinted(let color): return color.opacity(isDark ? 0.16 : 0.11)
+        case .tone(let tone): return tone.background
+        case .solid(let color): return color
+        }
+    }
+
+    private var border: Color {
+        switch style {
+        case .subtle: return NetlasTheme.Stroke.subtle
+        case .tinted(let color): return color.opacity(isDark ? 0.36 : 0.30)
+        case .tone(let tone): return tone.border
+        case .solid: return .clear
+        }
+    }
+
+    var body: some View {
+        let hPad: CGFloat = size == .compact ? 4 : NetlasTheme.Space.s8
+        let vPad: CGFloat = size == .compact ? NetlasTheme.Space.s2 : NetlasTheme.Space.s4
+        HStack(spacing: NetlasTheme.Space.s4) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: size == .compact ? 9 : 10, weight: .semibold))
+            }
+            Text(text)
+                .font(size == .compact ? NetlasTheme.TypeScale.captionCompact : NetlasTheme.TypeScale.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .modifier(NetlasNumericModifier(enabled: numeric))
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, hPad)
+        .padding(.vertical, vPad)
+        .background(background, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(border, lineWidth: 0.75)
+        }
+        .modifier(NetlasPillSizing(shrinkable: shrinkable))
+    }
+}
+
+private struct NetlasPillSizing: ViewModifier {
+    let shrinkable: Bool
+
+    func body(content: Content) -> some View {
+        if shrinkable {
+            content
+        } else {
+            content.fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+private struct NetlasNumericModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.monospacedDigit()
+        } else {
+            content
+        }
+    }
+}
+
+/// 可交互按钮的通用样式：自带悬停 / 按下反馈与柔和过渡，替代无反馈的 `.buttonStyle(.plain)`。
+struct NetlasInteractiveButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = NetlasTheme.Radius.md
+    var horizontalPadding: CGFloat = NetlasTheme.Space.s8
+    var verticalPadding: CGFloat = NetlasTheme.Space.s4
+    var fillsWidth: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        NetlasInteractiveButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            horizontalPadding: horizontalPadding,
+            verticalPadding: verticalPadding,
+            fillsWidth: fillsWidth
+        )
+    }
+}
+
+private struct NetlasInteractiveButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let cornerRadius: CGFloat
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let fillsWidth: Bool
+
+    @State private var isHovered = false
+
+    private var fill: Color {
+        if configuration.isPressed { return NetlasTheme.Control.pressed }
+        if isHovered { return NetlasTheme.Control.hover }
+        return NetlasTheme.Control.fill
+    }
+
+    var body: some View {
+        configuration.label
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .frame(maxWidth: fillsWidth ? .infinity : nil)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(NetlasTheme.Motion.hover, value: isHovered)
+            .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
+            .onHover { isHovered = $0 }
+    }
+}

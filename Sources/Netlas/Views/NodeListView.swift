@@ -298,15 +298,19 @@ struct NodeListView: View {
 
         return HStack(spacing: 10) {
             Text("已选 \(activeSelectedIDs.count) 项")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
                 .monospacedDigit()
 
             Button(allSelected ? "取消全选" : "全选") {
                 selectedNodeIDs = allSelected ? [] : visibleIDs
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: NetlasTheme.Space.s6,
+                verticalPadding: NetlasTheme.Space.s2
+            ))
+            .font(NetlasTheme.TypeScale.bodySmallMedium)
+            .foregroundStyle(NetlasTheme.Text.secondary)
 
             Spacer(minLength: 8)
 
@@ -359,7 +363,7 @@ struct NodeListView: View {
         .background(.regularMaterial, in: Capsule())
         .overlay {
             Capsule()
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
     }
@@ -395,7 +399,7 @@ struct NodeListView: View {
                     text: $searchText
                 )
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                     .focused($isSearchFocused)
                     .onAppear {
                         DispatchQueue.main.async {
@@ -409,9 +413,13 @@ struct NodeListView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(
+                        cornerRadius: NetlasTheme.Radius.sm,
+                        horizontalPadding: NetlasTheme.Space.s2,
+                        verticalPadding: NetlasTheme.Space.s2
+                    ))
                 }
             }
             .padding(.horizontal, 10)
@@ -420,7 +428,7 @@ struct NodeListView: View {
             .background(.regularMaterial, in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -436,10 +444,10 @@ struct NodeListView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(filterTitle(filter))
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                    .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                                 if filter != .all && count > 0 {
                                     Text("\(count)")
-                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                        .font(.system(size: 11, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                 }
                             }
@@ -455,7 +463,7 @@ struct NodeListView: View {
                             .overlay {
                                 if !isSelected {
                                     Capsule()
-                                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                                 }
                             }
                         }
@@ -527,11 +535,11 @@ struct NodeListView: View {
     private func projectSectionHeader(_ project: Project, count: Int, overdueCount: Int) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "briefcase.fill")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
                 .foregroundStyle(project.displayColor)
 
             Text(project.name)
-                .font(.system(size: 13.5, weight: .bold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
@@ -553,7 +561,7 @@ struct NodeListView: View {
 
             if overdueCount > 0 {
                 Text("逾期 \(overdueCount)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.red)
                     .padding(.horizontal, 7)
@@ -606,13 +614,13 @@ struct NodeListView: View {
                 HStack(spacing: 6) {
                     if showStatutory {
                         Image(systemName: DeadlineKind.statutory.systemImage)
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(isOverdue ? .red : .orange)
                             .help("法定死线")
                     }
 
                     Text(node.title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
@@ -642,7 +650,7 @@ struct NodeListView: View {
     private func trailingBadge(for node: Node, isOverdue: Bool, now: Date) -> some View {
         if isOverdue {
             Text(node.deadlineCountdownLabel(relativeTo: now))
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(.red)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -651,7 +659,7 @@ struct NodeListView: View {
             let days = node.daysUntilDeadline(relativeTo: now)
             let tint: Color = (days == 0 || (days <= 3 && node.deadlineKind == .statutory)) ? .orange : .secondary
             Text(node.deadlineCountdownLabel(relativeTo: now))
-                .font(.system(size: 11.5, weight: days == 0 ? .semibold : .medium))
+                .font(days == 0 ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                 .foregroundStyle(tint)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)

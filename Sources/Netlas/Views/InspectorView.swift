@@ -123,7 +123,7 @@ struct InspectorView: View {
                         InspectorDangerCard(store: store, node: node, nodeID: nodeID)
                     }
                 }
-                .padding(14)
+                .padding(NetlasTheme.Space.s12)
             }
         }
         .background(WarmCanvasBackground())
@@ -180,41 +180,42 @@ private struct InspectorHeaderBar: View {
     let onClose: () -> Void
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: NetlasTheme.Space.s8) {
             if let project {
                 Circle()
                     .fill(project.displayColor)
                     .frame(width: 8, height: 8)
                 Text(project.name)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.primary)
                     .lineLimit(1)
-                Text("节点详情")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                NetlasPill(text: "节点详情", style: .subtle, size: .compact)
             } else {
                 Image(systemName: "sidebar.right")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Text("节点详情")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.primary)
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: NetlasTheme.Space.s6)
 
             Button(action: onClose) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: NetlasTheme.Space.s4,
+                verticalPadding: NetlasTheme.Space.s2
+            ))
             .help("收起节点详情")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.035))
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
+        .background(NetlasTheme.Surface.headerBar)
     }
 }
 
@@ -225,46 +226,42 @@ private struct InspectorDeadlineBanner: View {
     let now: Date
 
     var body: some View {
-        let tint: Color = isOverdue ? .red : .orange
         let icon = isOverdue ? "exclamationmark.octagon.fill" : DeadlineKind.statutory.systemImage
         let prefix = isOverdue ? "已逾期" : store.vocabulary.hardDeadlineLabel
 
-        HStack(spacing: 8) {
+        let tone = isOverdue ? NetlasTheme.Semantic.overdue : NetlasTheme.Semantic.warning
+        HStack(spacing: NetlasTheme.Space.s8) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(tone.foreground)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
                 Text("\(prefix) · \(node.deadlineCountdownLabel(relativeTo: now))")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .netlasNumeric()
+                    .foregroundStyle(tone.foreground)
                 if isOverdue && node.deadlineKind == .statutory {
                     Text("此节点属于\(store.vocabulary.hardDeadlineLabel)，请立即核实程序后果")
-                        .font(.caption2)
-                        .foregroundStyle(tint.opacity(0.85))
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(tone.foreground.opacity(0.85))
                 }
             }
 
             Spacer(minLength: 0)
 
             if isOverdue && node.deadlineKind == .statutory {
-                Text(store.vocabulary.hardDeadlineLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.red.opacity(0.14), in: Capsule())
+                NetlasPill(text: store.vocabulary.hardDeadlineLabel, style: .tone(tone), size: .compact)
             }
         }
-        .padding(12)
+        .padding(NetlasTheme.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            tint.opacity(0.10),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            tone.background,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(tint.opacity(0.28), lineWidth: 1)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                .strokeBorder(tone.border, lineWidth: 1)
         }
     }
 }
@@ -281,11 +278,11 @@ private struct InspectorCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+            HStack(spacing: NetlasTheme.Space.s8) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Spacer(minLength: 0)
                 if let trailing {
                     trailing
@@ -293,16 +290,12 @@ private struct InspectorCard<Content: View>: View {
             }
             content
         }
-        .padding(12)
+        .padding(NetlasTheme.Space.s12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            Color.primary.opacity(0.035),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            NetlasTheme.Surface.surface,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
     }
 }
 
@@ -310,13 +303,7 @@ private struct InspectorCountBadge: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.14), in: Capsule())
+        NetlasPill(text: text, style: .subtle, size: .compact, numeric: true)
     }
 }
 
@@ -325,13 +312,14 @@ private struct InspectorFieldLabel: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
+            .font(NetlasTheme.TypeScale.captionRegular)
+            .foregroundStyle(NetlasTheme.Text.secondary)
     }
 }
 
 private struct InspectorFieldSurface<Content: View>: View {
     let content: Content
+    @Environment(\.isFocused) private var isFocused
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
@@ -339,14 +327,17 @@ private struct InspectorFieldSurface<Content: View>: View {
 
     var body: some View {
         content
-            .padding(7)
+            .padding(NetlasTheme.Space.s8)
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.55),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                NetlasTheme.Surface.input,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.20), lineWidth: 1)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle,
+                        lineWidth: isFocused ? 1.5 : 0.75
+                    )
             }
     }
 }
@@ -357,25 +348,21 @@ private struct InspectorSelectPill: View {
     var tint: Color = .primary
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: NetlasTheme.Space.s4) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(tint)
             Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(NetlasTheme.Text.secondary)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(tint.opacity(0.08), in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(tint.opacity(0.18), lineWidth: 1)
-        }
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s4)
+        .background(NetlasTheme.Surface.input, in: Capsule())
         .contentShape(Capsule())
     }
 }
@@ -386,20 +373,7 @@ private struct InspectorBadge: View {
     let tint: Color
 
     var body: some View {
-        HStack(spacing: 3) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-            }
-            Text(text)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 2)
-        .background(tint.opacity(0.13), in: Capsule())
-        .fixedSize(horizontal: true, vertical: false)
+        NetlasPill(text: text, style: .tinted(tint), size: .compact, systemImage: icon)
     }
 }
 
@@ -409,13 +383,12 @@ private struct InspectorProgressBadge: View {
 
     var body: some View {
         let allDone = done == total
-        Text("\(done)/\(total)")
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(allDone ? Color.green : Color.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background((allDone ? Color.green : Color.secondary).opacity(0.14), in: Capsule())
+        NetlasPill(
+            text: "\(done)/\(total)",
+            style: allDone ? .tone(NetlasTheme.Semantic.success) : .subtle,
+            size: .compact,
+            numeric: true
+        )
     }
 }
 
@@ -436,7 +409,7 @@ private struct InspectorPickerRow: View {
                         .frame(width: 16)
                 }
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 12)
@@ -446,11 +419,11 @@ private struct InspectorPickerRow: View {
                         .foregroundStyle(Color.accentColor)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s6)
             .background(
                 isSelected ? Color.accentColor.opacity(0.10) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
             .contentShape(Rectangle())
         }
@@ -475,7 +448,7 @@ private struct InspectorBasicInfoCard: View {
                 TextField("", text: $titleDraft, prompt: Text("节点标题"))
                     .labelsHidden()
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySemibold)
                     .onSubmit { commitTitle() }
             }
 
@@ -518,7 +491,7 @@ private struct InspectorBasicInfoCard: View {
                             inspectorUpdateNode(store, nodeID: nodeID) { $0.deadlineKind = kind }
                         } label: {
                             Text(store.vocabulary.deadlineLabel(for: kind))
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
                                 .lineLimit(1)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
@@ -532,7 +505,7 @@ private struct InspectorBasicInfoCard: View {
                     }
                 }
                 .padding(2)
-                .background(Color.primary.opacity(0.05), in: Capsule())
+                .background(NetlasTheme.Control.fill, in: Capsule())
                 .fixedSize()
             }
 
@@ -548,7 +521,7 @@ private struct InspectorBasicInfoCard: View {
                     .labelsHidden()
                     .lineLimit(2...4)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                 }
             }
 
@@ -564,7 +537,7 @@ private struct InspectorBasicInfoCard: View {
                     .labelsHidden()
                     .lineLimit(2...5)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                 }
             }
         }
@@ -619,22 +592,22 @@ private struct InspectorTimingCard: View {
                 HStack(spacing: 7) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(includesTime ? Color.accentColor : Color.primary.opacity(0.05))
+                            .fill(includesTime ? Color.accentColor : NetlasTheme.Control.fill)
                             .frame(width: 15, height: 15)
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .strokeBorder(
-                                includesTime ? Color.accentColor : Color.primary.opacity(0.24),
+                                includesTime ? Color.accentColor : NetlasTheme.Stroke.standard,
                                 lineWidth: 1
                             )
                             .frame(width: 15, height: 15)
                         if includesTime {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.white)
                         }
                     }
                     Text("精确到时分")
-                        .font(.system(size: 12))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(.primary)
                 }
                 .contentShape(Rectangle())
@@ -699,7 +672,7 @@ private struct InspectorDateRow: View {
 
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 12))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
                 .frame(width: 30, alignment: .leading)
 
@@ -708,20 +681,16 @@ private struct InspectorDateRow: View {
             } label: {
                 HStack(spacing: 5) {
                     Text(text)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .monospacedDigit()
                         .lineLimit(1)
                     Image(systemName: "calendar")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.055), in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
-                }
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, NetlasTheme.Space.s4)
+                .background(NetlasTheme.Surface.input, in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -753,7 +722,7 @@ private struct InspectorDateRow: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(title)日期")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                 Spacer()
                 Button("完成") {
                     openDateField = nil
@@ -791,11 +760,11 @@ private struct InspectorDateRow: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("时间")
-                    .font(.system(size: 12))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                     .foregroundStyle(.secondary)
                 if timeTextInvalid {
                     Text("格式无效，已还原")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(.red)
                 }
                 Spacer()
@@ -823,18 +792,23 @@ private struct InspectorDateRow: View {
     private var timeTextField: some View {
         TextField("09:00", text: $timeText)
             .textFieldStyle(.plain)
-            .font(.system(size: 12.5, design: .monospaced))
+            .font(NetlasTheme.TypeScale.monoCaption)
             .monospacedDigit()
             .multilineTextAlignment(.center)
             .frame(width: 58)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6))
+            .background(
+                NetlasTheme.Surface.input,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
+            )
             .overlay {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .strokeBorder(
-                        timeTextInvalid ? Color.red.opacity(0.65) : Color.secondary.opacity(0.16),
-                        lineWidth: 1
+                        timeTextInvalid
+                            ? NetlasTheme.Semantic.overdue.foreground
+                            : (timeFieldFocused ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle),
+                        lineWidth: timeFieldFocused || timeTextInvalid ? 1.5 : 0.75
                     )
             }
             .focused($timeFieldFocused)
@@ -863,7 +837,7 @@ private struct InspectorDateRow: View {
                     setTime(hour: preset.hour, minute: preset.minute)
                 } label: {
                     Text(TimeSelection.presetLabel(preset))
-                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? Color.white : Color.primary)
                         .frame(maxWidth: .infinity)
@@ -871,7 +845,7 @@ private struct InspectorDateRow: View {
                         .background(
                             isSelected
                                 ? AnyShapeStyle(Color.accentColor)
-                                : AnyShapeStyle(Color.primary.opacity(0.055)),
+                                : AnyShapeStyle(NetlasTheme.Control.fill),
                             in: RoundedRectangle(cornerRadius: 6)
                         )
                 }
@@ -966,15 +940,11 @@ private struct InspectorDateRow: View {
             }
         }
         .buttonStyle(.plain)
-        .font(.system(size: 10.5, weight: .medium))
+        .font(NetlasTheme.TypeScale.caption)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(Color.primary.opacity(0.055), in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
+        .padding(.horizontal, NetlasTheme.Space.s6)
+        .padding(.vertical, NetlasTheme.Space.s2)
+        .background(NetlasTheme.Surface.input, in: Capsule())
     }
 }
 
@@ -1004,18 +974,18 @@ private struct InspectorChecklistCard: View {
                                 .foregroundStyle(Color.green)
                         } else {
                             Circle()
-                                .fill(Color.primary.opacity(0.04))
+                                .fill(NetlasTheme.Control.fill)
                                 .frame(width: 15, height: 15)
                                 .overlay {
                                     Circle()
-                                        .strokeBorder(Color.primary.opacity(0.24), lineWidth: 1)
+                                        .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 1)
                                 }
                         }
                     }
                     .buttonStyle(.plain)
 
                     Text(item.title)
-                        .font(.system(size: 12.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .strikethrough(item.isDone)
                         .foregroundStyle(item.isDone ? .secondary : .primary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1024,10 +994,10 @@ private struct InspectorChecklistCard: View {
                         store.deleteChecklistItem(nodeID: nodeID, itemID: item.id)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .font(NetlasTheme.TypeScale.bodySmall)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                     .help("删除此子动作")
                 }
                 .padding(.vertical, 1)
@@ -1038,7 +1008,7 @@ private struct InspectorChecklistCard: View {
                     TextField("", text: $newChecklistTitle, prompt: Text("添加子动作，回车确认…"))
                         .labelsHidden()
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .onSubmit { submitItem() }
                 }
 
@@ -1047,9 +1017,9 @@ private struct InspectorChecklistCard: View {
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 15))
-                        .foregroundStyle(trimmedTitle.isEmpty ? Color.secondary.opacity(0.45) : Color.accentColor)
+                        .foregroundStyle(trimmedTitle.isEmpty ? NetlasTheme.Text.tertiary : Color.accentColor)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .disabled(trimmedTitle.isEmpty)
                 .help("添加子动作")
             }
@@ -1113,25 +1083,16 @@ private struct InspectorRemindersCard: View {
                                 newScheduleMode = mode
                             } label: {
                                 Text(mode.label)
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                    .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
                                     .background(
                                         isSelected
                                             ? Color.accentColor.opacity(0.18)
-                                            : Color.primary.opacity(0.05),
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            : NetlasTheme.Control.fill,
+                                        in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                                     )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(
-                                                isSelected
-                                                    ? Color.accentColor.opacity(0.42)
-                                                    : Color.secondary.opacity(0.14),
-                                                lineWidth: 1
-                                            )
-                                    }
                                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             }
@@ -1158,7 +1119,7 @@ private struct InspectorRemindersCard: View {
                             TextField("", text: $newReminderMessage, prompt: Text("例：核对签章并寄出上诉状"))
                                 .labelsHidden()
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12))
+                                .font(NetlasTheme.TypeScale.bodySmall)
                         }
                     }
 
@@ -1204,9 +1165,9 @@ private struct InspectorRemindersCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("套用提醒模板")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     Text("把整套阶梯提醒追加到当前节点，之后可再逐条调整。")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 2)
@@ -1229,15 +1190,15 @@ private struct InspectorRemindersCard: View {
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: templateIcon(for: preset))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(preset.containsAlarm ? Color.orange : Color.accentColor)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(preset.label)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .foregroundStyle(.primary)
                     Text(preset.summary)
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -1245,8 +1206,8 @@ private struct InspectorRemindersCard: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(
-                Color.primary.opacity(0.045),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                NetlasTheme.Surface.surfaceSubtle,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
             .contentShape(Rectangle())
         }
@@ -1389,23 +1350,16 @@ private struct InspectorReminderRow: View {
                 Spacer(minLength: 6)
 
                 if rule.isDismissed {
-                    Text("已处理")
-                        .font(.caption2)
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
+                    NetlasPill(text: "已处理", style: .subtle, size: .compact)
                 } else {
                     Button {
                         showSnoozePopover = true
                     } label: {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
+                            .font(NetlasTheme.TypeScale.body)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                     .fixedSize()
                     .popover(isPresented: $showSnoozePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1414,12 +1368,13 @@ private struct InspectorReminderRow: View {
                                     store.snoozeReminder(nodeID: nodeID, ruleID: rule.id, option: option)
                                     showSnoozePopover = false
                                 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
+                                .buttonStyle(NetlasInteractiveButtonStyle(
+                                    cornerRadius: NetlasTheme.Radius.sm,
+                                    horizontalPadding: NetlasTheme.Space.s8,
+                                    verticalPadding: NetlasTheme.Space.s6,
+                                    fillsWidth: true
+                                ))
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
                             }
                         }
                         .padding(6)
@@ -1431,10 +1386,10 @@ private struct InspectorReminderRow: View {
                         store.dismissReminder(nodeID: nodeID, ruleID: rule.id)
                     } label: {
                         Image(systemName: "checkmark.circle")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.green)
+                            .font(NetlasTheme.TypeScale.body)
+                            .foregroundStyle(NetlasTheme.Semantic.success.foreground)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                     .help("标记提醒已处理")
                 }
 
@@ -1442,15 +1397,15 @@ private struct InspectorReminderRow: View {
                     store.deleteReminder(nodeID: nodeID, ruleID: rule.id)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .help("删除此提醒")
             }
 
             Text(rule.message)
-                .font(.system(size: 12))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(rule.isDismissed ? .secondary : .primary)
                 .strikethrough(rule.isDismissed)
 
@@ -1459,27 +1414,20 @@ private struct InspectorReminderRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                 Text(DateFormats.shortWithTime.string(from: triggerDate))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .netlasNumeric()
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                     .lineLimit(1)
                 if rule.snoozedUntil != nil {
-                    Text("已推迟")
-                        .font(.system(size: 10, weight: .semibold))
-                        .lineLimit(1)
-                        .foregroundStyle(.blue)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.blue.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
+                    NetlasPill(text: "已推迟", style: .tone(NetlasTheme.Semantic.info), size: .compact)
                 }
             }
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.08), lineWidth: 1)
-        }
+        .padding(NetlasTheme.Space.s8)
+        .background(
+            NetlasTheme.Surface.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+        )
     }
 }
 
@@ -1538,13 +1486,13 @@ private struct InspectorDocumentsCard: View {
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity)
                 .background(
-                    Color.primary.opacity(0.02),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    NetlasTheme.Surface.surfaceSubtle,
+                    in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 )
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                         .strokeBorder(
-                            Color.secondary.opacity(0.22),
+                            NetlasTheme.Stroke.standard,
                             style: StrokeStyle(lineWidth: 1, dash: [5, 4])
                         )
                 }
@@ -1599,7 +1547,7 @@ private struct InspectorDocumentsCard: View {
                 // 文档外链（WPS 金山文档等）：链接式接入，点击用默认浏览器打开。
                 HStack(spacing: 6) {
                     Text("文档链接")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     if !node.documentLinks.isEmpty {
                         InspectorCountBadge(text: "\(node.documentLinks.count)")
                     }
@@ -1631,7 +1579,7 @@ private struct InspectorDocumentsCard: View {
         }
         .overlay {
             if documentDropTargeted {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
                     .strokeBorder(
                         Color.accentColor.opacity(0.7),
                         style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
@@ -1659,13 +1607,13 @@ private struct InspectorDocumentsCard: View {
     private func documentLinkRow(_ link: DocumentLink) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "link")
-                .font(.system(size: 12, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(.teal)
                 .frame(width: 17)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(link.name)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodyMedium)
                     .lineLimit(1)
                 if !link.host.isEmpty {
                     Text(link.host)
@@ -1678,7 +1626,7 @@ private struct InspectorDocumentsCard: View {
             Spacer(minLength: 4)
 
             Image(systemName: "arrow.up.forward.square")
-                .font(.system(size: 12))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
@@ -1726,13 +1674,13 @@ private struct InspectorDocumentsCard: View {
 
         return HStack(spacing: 8) {
             Image(systemName: attachment.isDirectory ? "folder.fill" : attachment.category.systemImage)
-                .font(.system(size: 12, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(attachment.category.color)
                 .frame(width: 17)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(attachment.displayName)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodyMedium)
                     .lineLimit(1)
                 if isMissing {
                     Text("已失联 · \(attachment.lastKnownPath)")
@@ -1756,7 +1704,7 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "eye")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
             .disabled(url == nil)
             .help("Quick Look 预览")
 
@@ -1765,7 +1713,7 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "folder")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
             .disabled(url == nil)
             .help("在 Finder 中显示")
 
@@ -1774,10 +1722,10 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "xmark.circle")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
             .help("移除关联（不删除原件）")
         }
-        .font(.system(size: 11.5))
+        .font(NetlasTheme.TypeScale.bodySmall)
         .foregroundStyle(.secondary)
     }
 
@@ -2009,7 +1957,7 @@ private struct InspectorPaymentCard: View {
             if !hasPaymentData && !isExpanded {
                 HStack(spacing: 6) {
                     Text("款项与分期")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -2034,17 +1982,8 @@ private struct InspectorPaymentCard: View {
                     .controlSize(.small)
                     .help("按月批量生成分期收款/付款里程碑，单步 ⌘Z 可撤销")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, NetlasTheme.Space.s8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    Color.primary.opacity(0.035),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-                }
             } else {
                 InspectorCard(
                     "款项与分期履行",
@@ -2067,7 +2006,7 @@ private struct InspectorPaymentCard: View {
                             directionPill(label: PaymentDirection.payable.label, direction: .payable, tint: .orange)
                         }
                         .padding(2)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .background(NetlasTheme.Control.fill, in: Capsule())
                         .fixedSize()
                     }
 
@@ -2076,12 +2015,12 @@ private struct InspectorPaymentCard: View {
                         InspectorFieldSurface {
                             HStack(spacing: 5) {
                                 Text("¥")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                                     .foregroundStyle(.secondary)
                                 TextField("", text: $amountText, prompt: Text("例：50000"))
                                     .labelsHidden()
                                     .textFieldStyle(.plain)
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .font(NetlasTheme.TypeScale.bodyMedium)
                                     .monospacedDigit()
                                     .focused($isAmountFocused)
                                     .onSubmit { commitAmount() }
@@ -2091,7 +2030,7 @@ private struct InspectorPaymentCard: View {
                                         commitAmount()
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 11.5))
+                                            .font(NetlasTheme.TypeScale.bodySmall)
                                             .foregroundStyle(.tertiary)
                                     }
                                     .buttonStyle(.plain)
@@ -2150,7 +2089,7 @@ private struct InspectorPaymentCard: View {
             inspectorUpdateNode(store, nodeID: nodeID) { $0.paymentDirection = direction }
         } label: {
             Text(label)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -2388,11 +2327,12 @@ private struct InstallmentGeneratorSheet: View {
                         let total = perAmount * Double(validPeriods)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("首期 \(XlsxReader.formatDateYMD(range.first)) → 末期 \(XlsxReader.formatDateYMD(range.last))")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
                                 .monospacedDigit()
                             Text("\(direction.label)共 \(validPeriods) 期，合计 ¥\(formatTotal(total))（遇小月自动顺延至月末）")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(NetlasTheme.TypeScale.captionRegular)
+                                .netlasNumeric()
+                                .foregroundStyle(NetlasTheme.Text.secondary)
                         }
                     }
                 }
@@ -2440,17 +2380,17 @@ private struct InstallmentGeneratorSheet: View {
             .multilineTextAlignment(.trailing)
             .monospacedDigit()
             .frame(width: 56)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s4)
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.65),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                NetlasTheme.Surface.input,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .strokeBorder(
-                        isInvalid ? Color.red.opacity(0.7) : Color.secondary.opacity(0.22),
-                        lineWidth: 1
+                        isInvalid ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Stroke.subtle,
+                        lineWidth: isInvalid ? 1.5 : 0.75
                     )
             }
             .onSubmit(onSubmit)
@@ -2572,12 +2512,11 @@ private struct InspectorLinkRow: View {
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(isIncoming ? "来源" : "指向")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                NetlasPill(
+                    text: isIncoming ? "来源" : "指向",
+                    style: .subtle,
+                    size: .compact
+                )
 
                 InspectorBadge(
                     icon: link.kind.systemImage,
@@ -2593,20 +2532,20 @@ private struct InspectorLinkRow: View {
 
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .help("编辑此关联")
 
                 Button {
                     store.deleteLink(link.id)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .help("删除此关联")
             }
 
@@ -2628,7 +2567,7 @@ private struct InspectorLinkRow: View {
                                 .foregroundStyle(.tertiary)
                         }
                         Text(otherNode?.title ?? "未知节点")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(NetlasTheme.TypeScale.bodySmallSemibold)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -2652,12 +2591,11 @@ private struct InspectorLinkRow: View {
             .buttonStyle(.plain)
             .help("点击跳转至「\(otherNode?.title ?? "关联节点")」")
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.08), lineWidth: 1)
-        }
+        .padding(NetlasTheme.Space.s8)
+        .background(
+            NetlasTheme.Surface.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+        )
     }
 }
 
@@ -2675,18 +2613,14 @@ private struct InspectorDangerCard: View {
                 showDeleteConfirm = true
             } label: {
                 Label("删除此节点", systemImage: "trash")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.red.opacity(0.82))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.red.opacity(0.06), in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.red.opacity(0.16), lineWidth: 0.75)
-            }
-            .contentShape(Capsule())
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.xl,
+                horizontalPadding: NetlasTheme.Space.s12,
+                verticalPadding: NetlasTheme.Space.s6
+            ))
+            .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
             .confirmationDialog(
                 "删除「\(node.title)」？",
                 isPresented: $showDeleteConfirm,

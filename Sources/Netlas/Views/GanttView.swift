@@ -653,14 +653,14 @@ struct GanttView: View {
                     ? (node.isBranch ? "arrow.triangle.branch" : "arrow.turn.down.right")
                     : node.kind.systemImage)
                     .foregroundStyle(.secondary)
-                    .font(.system(size: 9.5))
+                    .font(.system(size: 10))
                 if isStatutoryActive {
                     Image(systemName: "exclamationmark.shield.fill")
                         .foregroundStyle(isOverdue ? .red : .orange)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 }
                 Text(node.title)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .font(isSelected ? NetlasTheme.TypeScale.bodySmallSemibold : NetlasTheme.TypeScale.bodySmall)
                     .foregroundStyle(isSkipped ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -675,7 +675,7 @@ struct GanttView: View {
                 if isOverdue {
                     let days = -node.daysUntilDeadline(relativeTo: now)
                     Text(days > 0 ? "逾期\(days)天" : "已过时")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: true, vertical: false)
@@ -690,7 +690,7 @@ struct GanttView: View {
             .frame(width: nodeListWidth, height: GanttLayout.rowHeight, alignment: .leading)
             .background {
                 ZStack {
-                    Color(nsColor: .controlBackgroundColor)
+                    NetlasTheme.Surface.headerBar
                     if isSelected {
                         Color.accentColor.opacity(0.16)
                     }
@@ -698,7 +698,7 @@ struct GanttView: View {
             }
             .overlay(alignment: .trailing) {
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(width: 1)
             }
         }
@@ -735,9 +735,9 @@ struct GanttView: View {
                             .frame(width: 18, height: 18)
                         if isStatutoryActive {
                             Image(systemName: "exclamationmark.shield.fill")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(isOverdue ? .red : .orange)
-                                .background(Circle().fill(Color(nsColor: .windowBackgroundColor)).padding(-1))
+                                .background(Circle().fill(NetlasTheme.Surface.surfaceRaised).padding(-1))
                                 .offset(x: 9, y: -8)
                         }
                         if isSelected {
@@ -873,7 +873,7 @@ struct GanttView: View {
             dateText = startText == endText ? startText : "\(startText) – \(endText)"
         }
         return Text("\(dateText) (\(signedDaysLabel(drag.deltaDays)))")
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(.primary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -940,10 +940,10 @@ struct GanttView: View {
             .overlay(alignment: .trailing) {
                 if isStatutoryActive && width >= 18 {
                     Image(systemName: "exclamationmark.shield.fill")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(isOverdue ? .red : .orange)
                         .padding(2)
-                        .background(Color(nsColor: .windowBackgroundColor).opacity(0.88), in: Circle())
+                        .background(NetlasTheme.Surface.surfaceRaised, in: Circle())
                         .padding(.trailing, 3)
                 }
             }
@@ -958,7 +958,7 @@ private struct GanttResizeHandle: View {
         ZStack(alignment: .trailing) {
             Color.clear
             RoundedRectangle(cornerRadius: 1.5)
-                .fill(Color.white.opacity(isHovering ? 0.95 : 0.6))
+                .fill(Color.white.opacity(isHovering ? 0.95 : 0.7))
                 .frame(width: 2.5, height: 11)
                 .padding(.trailing, 2)
                 .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
@@ -1022,7 +1022,7 @@ private struct GanttGroupHeaderView: View {
                 .fixedSize(horizontal: true, vertical: false)
             if overdueCount > 0 {
                 Text("逾期 \(overdueCount)")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1033,7 +1033,7 @@ private struct GanttGroupHeaderView: View {
             if isHovering {
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -1045,7 +1045,7 @@ private struct GanttGroupHeaderView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background {
             ZStack {
-                Color(nsColor: .controlBackgroundColor)
+                NetlasTheme.Surface.headerBar
                 project.displayColor.opacity(colorScheme == .dark ? 0.14 : 0.09)
             }
         }
@@ -1056,17 +1056,17 @@ private struct GanttGroupHeaderView: View {
         }
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(Color.secondary.opacity(0.22))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 1)
         }
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.secondary.opacity(0.22))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 1)
         }
         .overlay(alignment: .trailing) {
             Rectangle()
-                .fill(Color.secondary.opacity(0.22))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(width: 1)
         }
         .contentShape(Rectangle())
@@ -1092,11 +1092,11 @@ private struct GanttStickyCornerHeader: View {
 
             Button(action: onCollapse) {
                 Image(systemName: "sidebar.leading")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .foregroundStyle(isHovered ? .primary : .secondary)
                     .frame(width: 22, height: 22)
                     .background(
-                        isHovered ? Color.primary.opacity(0.08) : Color.clear,
+                        isHovered ? NetlasTheme.Control.hover : Color.clear,
                         in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                     )
                     .contentShape(Rectangle())
@@ -1108,15 +1108,15 @@ private struct GanttStickyCornerHeader: View {
         .padding(.leading, 12)
         .padding(.trailing, 8)
         .frame(width: headerWidth, height: GanttLayout.weekHeaderHeight)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(NetlasTheme.Surface.headerBar)
         .overlay(alignment: .trailing) {
             Rectangle()
-                .fill(Color.secondary.opacity(0.22))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(width: 1)
         }
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                .fill(NetlasTheme.Stroke.subtle)
                 .frame(height: 1)
         }
         .zIndex(4)
@@ -1164,7 +1164,7 @@ private struct GanttFixedChrome<Content: View>: View {
 
             if headerWidth > 0 {
                 ZStack(alignment: .topLeading) {
-                    Color(nsColor: .controlBackgroundColor)
+                    NetlasTheme.Surface.headerBar
                         .frame(width: headerWidth, height: viewport.height)
                     content
                 }
@@ -1172,7 +1172,7 @@ private struct GanttFixedChrome<Content: View>: View {
                 .clipped()
                 .overlay(alignment: .trailing) {
                     Rectangle()
-                        .fill(Color.secondary.opacity(0.22))
+                        .fill(NetlasTheme.Stroke.subtle)
                         .frame(width: 1)
                 }
             }
@@ -1248,7 +1248,7 @@ private struct GanttVisibleBars<RowContent: View>: View {
                     }
                 }
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.2))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(width: canvasWidth, height: 1)
                     .offset(x: 0, y: group.headerY + group.height - 1)
             }
@@ -1318,7 +1318,7 @@ private struct GanttViewportBackgroundCanvas: View {
                     width: clippedX1 - clippedX0,
                     height: bandHeight
                 )),
-                with: .color(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                with: .color(NetlasTheme.Surface.headerBar.opacity(0.55))
             )
         }
 

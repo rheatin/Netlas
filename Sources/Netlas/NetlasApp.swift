@@ -47,6 +47,7 @@ struct NetlasApp: App {
                 .environment(\.locale, Locale(identifier: "zh_CN"))
         }
         .defaultSize(width: 1280, height: 800)
+        .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .undoRedo) {
                 Button("撤销") { store.undo() }

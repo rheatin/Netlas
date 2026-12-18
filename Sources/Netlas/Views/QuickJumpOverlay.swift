@@ -81,13 +81,13 @@ struct QuickJumpOverlay: View {
             card(rows: rows)
                 .frame(width: 560)
                 .frame(maxHeight: 460)
-                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.20 : 0.10), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                 }
-                .shadow(color: .black.opacity(0.30), radius: 28, y: 14)
+                .shadow(color: .black.opacity(0.28), radius: 26, y: 12)
                 .onKeyPress(.downArrow) {
                     moveSelection(by: 1, rows: currentRows())
                     return .handled
@@ -130,10 +130,10 @@ struct QuickJumpOverlay: View {
 
     private func card(rows: [JumpRow]) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: NetlasTheme.Space.s8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
 
                 TextField(
                     "",
@@ -141,7 +141,7 @@ struct QuickJumpOverlay: View {
                     prompt: Text("搜索案件、案号、当事人、节点、文档、外链或人员…")
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .font(NetlasTheme.TypeScale.section)
                 .focused($isSearchFocused)
                 .onKeyPress(.downArrow) {
                     moveSelection(by: 1, rows: currentRows())
@@ -166,7 +166,7 @@ struct QuickJumpOverlay: View {
                 Toggle("含已归档", isOn: $includeArchived)
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .font(.system(size: 11))
+                    .font(NetlasTheme.TypeScale.caption)
                     .fixedSize()
 
                 if !query.isEmpty {
@@ -176,29 +176,33 @@ struct QuickJumpOverlay: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(
+                        cornerRadius: NetlasTheme.Radius.sm,
+                        horizontalPadding: NetlasTheme.Space.s4,
+                        verticalPadding: NetlasTheme.Space.s2
+                    ))
                     .help("清空搜索")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, NetlasTheme.Space.s16)
+            .padding(.vertical, NetlasTheme.Space.s12)
 
             Divider()
 
             HStack {
                 Text(resultHeader(count: rows.count))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Spacer()
                 Text("↑↓ 选择 · ↩ 定位 · esc 关闭")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 9)
-            .padding(.bottom, 5)
+            .padding(.horizontal, NetlasTheme.Space.s16)
+            .padding(.top, NetlasTheme.Space.s8)
+            .padding(.bottom, NetlasTheme.Space.s4)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -212,7 +216,7 @@ struct QuickJumpOverlay: View {
                             }
                         }
                     }
-                    .padding(.bottom, 8)
+                    .padding(.bottom, NetlasTheme.Space.s8)
                 }
                 .frame(maxHeight: 300)
                 .onChange(of: keyboardScrollToken) { _, _ in
@@ -237,16 +241,16 @@ struct QuickJumpOverlay: View {
     }
 
     private var emptyResults: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: NetlasTheme.Space.s6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 20, weight: .light))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(NetlasTheme.Text.tertiary)
             Text("未找到匹配项")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                .foregroundStyle(NetlasTheme.Text.secondary)
             Text(includeArchived ? "可尝试案号、当事人、节点标题或跨案备注片段。" : "打开「含已归档」可同时检索历史归档案件。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
+                .font(NetlasTheme.TypeScale.captionRegular)
+                .foregroundStyle(NetlasTheme.Text.tertiary)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
@@ -255,9 +259,9 @@ struct QuickJumpOverlay: View {
     private func resultRow(_ row: JumpRow, index: Int) -> some View {
         let isSelected = index == selectedIndex
 
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .fill(row.displayColor.opacity(0.14))
                     .frame(width: 28, height: 28)
 
@@ -267,11 +271,11 @@ struct QuickJumpOverlay: View {
             }
             .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
+                HStack(spacing: NetlasTheme.Space.s6) {
                     Text(row.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                        .foregroundStyle(NetlasTheme.Text.primary)
                         .lineLimit(1)
 
                     if row.isArchived {
@@ -283,14 +287,14 @@ struct QuickJumpOverlay: View {
 
                 if !row.subtitle.isEmpty {
                     Text(row.subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                         .lineLimit(1)
                 }
 
                 Text(row.matchReason)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -299,12 +303,12 @@ struct QuickJumpOverlay: View {
 
             Image(systemName: "arrow.turn.down.left")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 4)
+                .foregroundStyle(NetlasTheme.Text.tertiary)
+                .padding(.top, NetlasTheme.Space.s4)
                 .opacity(isSelected ? 1 : 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.horizontal, NetlasTheme.Space.s16)
+        .padding(.vertical, NetlasTheme.Space.s8)
         .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
         .overlay(alignment: .leading) {
             if isSelected {
@@ -325,15 +329,11 @@ struct QuickJumpOverlay: View {
     }
 
     private func archivedBadge(_ year: String) -> some View {
-        Text(year.isEmpty ? "已归档" : "已归档 · \(year)")
-            .font(.system(size: 8.5, weight: .semibold))
-            .foregroundStyle(colorScheme == .dark ? Color.orange.opacity(0.95) : Color(red: 0.62, green: 0.40, blue: 0.12))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color.orange.opacity(0.14), in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.75)
-            }
+        NetlasPill(
+            text: year.isEmpty ? "已归档" : "已归档 · \(year)",
+            style: .tone(NetlasTheme.Semantic.warning),
+            size: .compact
+        )
     }
 
     private func iconName(for match: QuickSearchMatch) -> String {

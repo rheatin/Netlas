@@ -533,9 +533,7 @@ struct RelationGraphView: View {
         case .sharedEvidence: return .teal
         case .conflict: return .red
         case .reference:
-            return colorScheme == .dark
-                ? Color(red: 0.64, green: 0.66, blue: 1.0)
-                : .indigo
+            return NetlasTheme.Semantic.reference
         }
     }
 
@@ -551,7 +549,7 @@ struct RelationGraphView: View {
 
     private var scopeSummary: some View {
         Text("共 \(currentSubgraph()?.items.count ?? 0) 项 · 双指捏合自由缩放")
-            .font(.system(size: 10.5))
+            .font(NetlasTheme.TypeScale.captionRegular)
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .fixedSize()
@@ -564,7 +562,7 @@ struct RelationGraphView: View {
                 .foregroundStyle(.orange)
 
             Text("另有 \(count) 个历史归档关联项已隐藏")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(.primary)
 
             Spacer(minLength: 8)
@@ -572,9 +570,13 @@ struct RelationGraphView: View {
             Button("立即穿透显示") {
                 includeArchived = true
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.indigo)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: NetlasTheme.Space.s6,
+                verticalPadding: NetlasTheme.Space.s4
+            ))
+            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+            .foregroundStyle(NetlasTheme.Semantic.reference)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -842,7 +844,7 @@ struct RelationGraphView: View {
         .padding(.vertical, 5)
         .background(.regularMaterial, in: Capsule())
         .overlay {
-            Capsule().strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.75)
+            Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
         }
         .allowsHitTesting(false)
     }
@@ -1151,12 +1153,12 @@ struct RelationGraphView: View {
     ) -> some View {
         ForEach(flowColumnHeaders(layout: layout, subgraph: subgraph)) { header in
             Text(header.title)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .tracking(1.2)
                 .foregroundStyle(header.tint)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2.5)
-                .background(Color.primary.opacity(0.045), in: Capsule())
+                .background(NetlasTheme.Control.fill, in: Capsule())
                 .position(x: header.x, y: header.y)
         }
         .allowsHitTesting(false)
@@ -1223,12 +1225,12 @@ struct RelationGraphView: View {
             let topY = (lateral.map(\.rect.minY).min() ?? 0) - 58
             let x = lateral.map(\.rect.midX).reduce(0, +) / CGFloat(lateral.count)
             let background: Color = colorScheme == .dark
-                ? Color(red: 0.15, green: 0.145, blue: 0.14)
-                : Color(red: 0.94, green: 0.925, blue: 0.90)
+                ? NetlasTheme.Surface.surfaceRaised
+                : NetlasTheme.Surface.surfaceRaised
 
             HStack(spacing: 8) {
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
                 Text(
                     isPersonMode
@@ -1242,10 +1244,10 @@ struct RelationGraphView: View {
                     .padding(.vertical, 3)
                     .background(background, in: Capsule())
                     .overlay {
-                        Capsule().strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
                     }
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
             }
             .frame(width: 300)
@@ -1334,9 +1336,7 @@ struct RelationGraphView: View {
     }
 
     private var edgePillBackground: Color {
-        colorScheme == .dark
-            ? Color(red: 0.16, green: 0.155, blue: 0.15)
-            : Color.white.opacity(0.96)
+        NetlasTheme.Surface.surfaceRaised
     }
 
     private func shouldShowPill(for edge: RelationEdge) -> Bool {
@@ -1372,9 +1372,7 @@ struct RelationGraphView: View {
         case .conflict:
             return .red
         case .reference:
-            return colorScheme == .dark
-                ? Color(red: 0.64, green: 0.66, blue: 1.0)
-                : .indigo
+            return NetlasTheme.Semantic.reference
         }
     }
 
@@ -1444,17 +1442,17 @@ struct RelationGraphView: View {
                     ? "可尝试打开穿透归档或切换人员/\(store.vocabulary.projectNoun)视角。"
                     : "可尝试打开穿透归档、切换\(store.vocabulary.projectNoun)视角或全盘\(store.vocabulary.projectNoun)范围。"
             )
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.captionRegular)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
@@ -1491,9 +1489,7 @@ private struct RelationCardView: View {
     private var accent: Color { item.displayColor }
 
     private var archivedTint: Color {
-        colorScheme == .dark
-            ? Color.orange.opacity(0.95)
-            : Color(red: 0.62, green: 0.40, blue: 0.12)
+        NetlasTheme.Semantic.archived
     }
 
     var body: some View {
@@ -1567,7 +1563,11 @@ private struct RelationCardView: View {
                             Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 0.75)
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    cornerRadius: NetlasTheme.Radius.xl,
+                    horizontalPadding: 0,
+                    verticalPadding: 0
+                ))
                 .padding(6)
                 .help("设为中心")
             }
@@ -1680,7 +1680,7 @@ private struct RelationCardView: View {
 
                 if isCenter {
                     Text("焦点")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
@@ -1726,7 +1726,7 @@ private struct RelationCardView: View {
         HStack(spacing: 5) {
             if item.isPerson {
                 Image(systemName: personIcon)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(accent)
             } else {
                 Circle()
@@ -1739,7 +1739,7 @@ private struct RelationCardView: View {
                     ? (item.personKind?.label ?? "人员")
                     : (isCaseMode ? (item.caseNumber ?? item.caseName) : item.caseName)
             )
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1805,7 +1805,7 @@ private struct RelationCardView: View {
         case .dependency: return .secondary
         case .sharedEvidence: return .teal
         case .conflict: return .red
-        case .reference: return colorScheme == .dark ? Color(red: 0.64, green: 0.66, blue: 1.0) : .indigo
+        case .reference: return NetlasTheme.Semantic.reference
         }
     }
 
@@ -1854,30 +1854,14 @@ private struct RelationCardView: View {
         switch lod {
         case .overview:
             shape
-                .fill(.regularMaterial)
+                .fill(NetlasTheme.Surface.surfaceRaised)
                 .overlay {
-                    shape.fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.10))
+                    shape.fill(accent.opacity(colorScheme == .dark ? 0.20 : 0.10))
                 }
         case .compact:
-            if colorScheme == .dark {
-                shape
-                    .fill(.regularMaterial)
-                    .overlay {
-                        shape.fill(Color.white.opacity(0.04))
-                    }
-            } else {
-                shape.fill(Color.white.opacity(0.92))
-            }
+            shape.fill(NetlasTheme.Surface.surface)
         case .detail:
-            if colorScheme == .dark {
-                shape
-                    .fill(.regularMaterial)
-                    .overlay {
-                        shape.fill(Color.white.opacity(0.035))
-                    }
-            } else {
-                shape.fill(Color.white.opacity(0.88))
-            }
+            shape.fill(NetlasTheme.Surface.surfaceRaised)
         }
     }
 

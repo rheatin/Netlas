@@ -11,79 +11,76 @@ struct AlarmOverlayBanner: View {
     }
 
     private func banner(_ alarm: ActiveAlarmItem, extraCount: Int) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+            HStack(spacing: NetlasTheme.Space.s8) {
                 ZStack {
                     Circle()
                         .fill(Color.red.opacity(0.16))
                         .frame(width: 26, height: 26)
                     Image(systemName: "alarm.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.red)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
                 }
 
                 Text("闹钟提醒")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.red)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
 
                 if alarm.escalationReason != nil {
-                    Text("未确认自动升级")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                    NetlasPill(
+                        text: "未确认自动升级",
+                        style: .tone(NetlasTheme.Semantic.warning),
+                        size: .compact
+                    )
                 }
 
                 Text(DateFormats.shortWithTime.string(from: alarm.triggerDate))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.caption)
+                    .netlasNumeric()
+                    .foregroundStyle(NetlasTheme.Text.secondary)
 
                 if alarm.isStatutory {
-                    Text("法定死线")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
+                    NetlasPill(
+                        text: "法定死线",
+                        style: .tone(NetlasTheme.Semantic.warning),
+                        size: .compact
+                    )
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: NetlasTheme.Space.s6)
 
                 if extraCount > 0 {
-                    Text("+\(extraCount) 条更多")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
+                    NetlasPill(
+                        text: "+\(extraCount) 条更多",
+                        style: .subtle,
+                        size: .compact,
+                        numeric: true
+                    )
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: NetlasTheme.Space.s6) {
                 Circle()
                     .fill(alarm.displayColor)
                     .frame(width: 7, height: 7)
                 Text(alarm.projectName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Text("·")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
                 Text(alarm.nodeTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.primary)
                     .lineLimit(1)
             }
 
             Text(alarm.message)
-                .font(.system(size: 12))
-                .foregroundStyle(.primary)
+                .font(NetlasTheme.TypeScale.bodySmall)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
+            HStack(spacing: NetlasTheme.Space.s8) {
                 Button("查看节点") {
                     store.selectedNodeID = alarm.nodeID
                     store.acknowledgeAlarm(nodeID: alarm.nodeID, ruleID: alarm.ruleID)
@@ -104,24 +101,28 @@ struct AlarmOverlayBanner: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Spacer(minLength: 6)
+                Spacer(minLength: NetlasTheme.Space.s6)
 
                 Button("知道了") {
                     store.acknowledgeAlarm(nodeID: alarm.nodeID, ruleID: alarm.ruleID)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    cornerRadius: NetlasTheme.Radius.sm,
+                    horizontalPadding: NetlasTheme.Space.s8,
+                    verticalPadding: NetlasTheme.Space.s4
+                ))
                 .controlSize(.small)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(NetlasTheme.Text.secondary)
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s12)
         .frame(maxWidth: 460, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.red.opacity(0.42), lineWidth: 1.2)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.accent(NetlasTheme.Semantic.overdue.foreground), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 3)
     }
 }

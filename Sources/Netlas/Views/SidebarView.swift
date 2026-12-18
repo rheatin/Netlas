@@ -161,7 +161,7 @@ struct SidebarView: View {
                     Text(!store.caseFilter.isActive
                          ? "暂无\(store.vocabulary.activeProjectsTitle)"
                          : "未找到匹配的\(store.vocabulary.projectNoun)")
-                        .font(.system(size: 12))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -218,7 +218,7 @@ struct SidebarView: View {
                             .listRowSeparator(.hidden)
                         }
                     }
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .foregroundStyle(.secondary)
                     .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
                     .listRowSeparator(.hidden)
@@ -229,6 +229,7 @@ struct SidebarView: View {
         .scrollEdgeEffectStyle(.none, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
+                // 默认态只有：搜索框 + 单行筛选/仅待办，活跃提示只在真正生效时出现。
                 VStack(spacing: 0) {
                     searchBar
                     if !store.data.projects.isEmpty {
@@ -245,12 +246,15 @@ struct SidebarView: View {
                 }
                 .onboardingTourAnchor(.sidebarFilters)
                 if let focusedGroup {
+                    scopeHairline
                     groupScopeBar(focusedGroup)
                 }
                 if store.caseFilter.isActive || isMultiSelectMode {
+                    scopeHairline
                     activeFilterSyncBar(activeCount: store.scopedProjects.count)
                 }
                 if !store.caseFilter.selectedProjectIDs.isEmpty {
+                    scopeHairline
                     if let group = matchingSavedGroup {
                         savedGroupIndicator(group)
                     } else {
@@ -261,10 +265,10 @@ struct SidebarView: View {
                         .disabled(true)
                 }
             }
-            .background(.bar)
+            .background(NetlasTheme.Surface.headerBar)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                    .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
             }
         }
@@ -324,18 +328,26 @@ struct SidebarView: View {
 
     // MARK: - Search & Bottom Chrome
 
+    private var scopeHairline: some View {
+        Rectangle()
+            .fill(NetlasTheme.Stroke.subtle)
+            .frame(height: 1)
+            .padding(.horizontal, NetlasTheme.Space.s12)
+    }
+
     private var searchBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: NetlasTheme.Space.s6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .font(NetlasTheme.TypeScale.bodySmall)
+                .foregroundStyle(NetlasTheme.Text.secondary)
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号或单位…",
+                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)或单位…",
                 text: $store.caseFilter.searchText
             )
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(NetlasTheme.TypeScale.bodyMedium)
+                .help("支持搜索\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号、单位或当事人")
                 .focused($isSearchFocused)
                 .onAppear {
                     DispatchQueue.main.async {
@@ -349,23 +361,27 @@ struct SidebarView: View {
                     store.caseFilter.searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    cornerRadius: NetlasTheme.Radius.sm,
+                    horizontalPadding: NetlasTheme.Space.s2,
+                    verticalPadding: NetlasTheme.Space.s2
+                ))
                 .help("清空筛选")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.65), in: Capsule())
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s6)
+        .background(NetlasTheme.Surface.input, in: Capsule())
         .overlay {
             Capsule()
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.top, NetlasTheme.Space.s8)
+        .padding(.bottom, NetlasTheme.Space.s6)
     }
 
     private func filterControlsBar(
@@ -375,7 +391,7 @@ struct SidebarView: View {
         availableStages: [(stage: String, count: Int)]
     ) -> some View {
         let popoverCount = store.caseFilter.activePopoverCriteriaCount
-        return HStack(spacing: 6) {
+        return HStack(spacing: NetlasTheme.Space.s6) {
             SidebarFilterTriggerButton(
                 title: popoverCount > 0 ? "筛选 · \(popoverCount)" : "筛选",
                 isActive: popoverCount > 0,
@@ -395,28 +411,32 @@ struct SidebarView: View {
             CapsuleFilterToggle(
                 title: "仅待办",
                 isActive: store.caseFilter.onlyWithActionableNodes,
-                horizontalPadding: 9
+                horizontalPadding: NetlasTheme.Space.s8
             ) {
                 store.caseFilter.onlyWithActionableNodes.toggle()
             }
             .help("仅显示有未完成节点的案件")
 
-            Spacer(minLength: 4)
+            Spacer(minLength: NetlasTheme.Space.s4)
 
             if store.caseFilter.hasFilterCriteria {
                 Button("重置") {
                     store.resetCaseFilter()
                     isMultiSelectMode = false
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    cornerRadius: NetlasTheme.Radius.sm,
+                    horizontalPadding: NetlasTheme.Space.s6,
+                    verticalPadding: NetlasTheme.Space.s4
+                ))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("清除所有筛选条件并恢复全部在办案件")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, popoverCount > 0 ? 6 : 7)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.bottom, popoverCount > 0 ? NetlasTheme.Space.s6 : NetlasTheme.Space.s8)
     }
 
     private var activeFilterChipsStrip: some View {
@@ -501,7 +521,7 @@ struct SidebarView: View {
             Image(systemName: selectedCount > 0
                 ? "checkmark.square.fill"
                 : (isMultiSelectMode ? "checkmark.circle.fill" : "arrow.right.circle.fill"))
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.captionRegular)
                 .foregroundStyle(Color.accentColor)
 
             Text(selectedCount > 0
@@ -509,7 +529,7 @@ struct SidebarView: View {
                 : (isMultiSelectMode
                     ? "点选加入多选"
                     : "已同步 \(activeCount) 件"))
-                .font(.system(size: 10.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -522,8 +542,8 @@ struct SidebarView: View {
                     store.clearCaseSelection()
                     isMultiSelectMode = false
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .semibold))
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("取消多选案件，保留其他筛选条件")
@@ -531,15 +551,15 @@ struct SidebarView: View {
                 Button("完成") {
                     isMultiSelectMode = false
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .semibold))
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("退出多选模式")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 6)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.bottom, NetlasTheme.Space.s6)
     }
 
     private func groupScopeBar(_ group: SavedCaseGroup) -> some View {
@@ -548,29 +568,29 @@ struct SidebarView: View {
         let scopeText = focusedCaseName.map {
             "案件集：\(group.name) · \(savedGroupValidCount(group)) 案 · 查看「\($0)」"
         } ?? "案件集：\(group.name) · \(savedGroupValidCount(group)) 案"
-        return HStack(spacing: 5) {
+        return HStack(spacing: NetlasTheme.Space.s4) {
             Image(systemName: "folder.fill")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
 
             Text(scopeText)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(NetlasTheme.TypeScale.caption)
+                .foregroundStyle(NetlasTheme.Text.secondary)
                 .lineLimit(1)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: NetlasTheme.Space.s4)
 
             Button("退出") {
                 store.clearCaseFocus()
                 isMultiSelectMode = false
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 10.5, weight: .semibold))
+            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
             .help("退出案件集，回到全部在办案件")
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.bottom, NetlasTheme.Space.s6)
     }
 
     private var saveCaseGroupButton: some View {
@@ -580,22 +600,21 @@ struct SidebarView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 Text("保存为案件集…")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.caption)
                 Spacer(minLength: 0)
             }
             .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(
-                cornerRadius: 8,
-                style: .continuous
-            ))
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 6)
+        .buttonStyle(NetlasInteractiveButtonStyle(
+            cornerRadius: NetlasTheme.Radius.md,
+            horizontalPadding: NetlasTheme.Space.s8,
+            verticalPadding: NetlasTheme.Space.s4,
+            fillsWidth: true
+        ))
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.bottom, NetlasTheme.Space.s6)
         .help("将当前多选案件保存为命名案件集")
         .onboardingTourAnchor(.caseSets)
     }
@@ -603,16 +622,16 @@ struct SidebarView: View {
     private func savedGroupIndicator(_ group: SavedCaseGroup) -> some View {
         HStack(spacing: 5) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             Text("已保存为「\(group.name)」")
-                .font(.system(size: 10.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.caption)
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(
+        .background(NetlasTheme.Control.fill, in: RoundedRectangle(
             cornerRadius: 8,
             style: .continuous
         ))
@@ -708,7 +727,7 @@ struct SidebarView: View {
 
     private func sectionCaption(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             .textCase(nil)
             .padding(.leading, 4)
@@ -733,13 +752,13 @@ struct SidebarView: View {
                     Image(systemName: isSelectionActive
                         ? "checkmark.circle.fill"
                         : "checkmark.circle")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     Text(
                         isMultiSelectMode
                             ? "完成"
                             : (selectionCount > 0 ? "多选 (\(selectionCount))" : "多选")
                     )
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                 }
                 .foregroundStyle(isSelectionActive ? Color.accentColor : Color.secondary)
                 .padding(.horizontal, 7)
@@ -747,7 +766,7 @@ struct SidebarView: View {
                 .background(
                     isSelectionActive
                         ? Color.accentColor.opacity(0.12)
-                        : Color.primary.opacity(0.05),
+                        : NetlasTheme.Control.fill,
                     in: Capsule()
                 )
             }
@@ -917,14 +936,14 @@ private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
                     .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
 
                 Text(title)
-                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .font(isActive ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
                     .monospacedDigit()
-                    .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(0.84))
+                    .foregroundStyle(isActive ? Color.accentColor : NetlasTheme.Text.primary.opacity(0.84))
                     .lineLimit(1)
 
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.accentColor.opacity(0.85) : Color.secondary)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.accentColor.opacity(0.85) : NetlasTheme.Text.secondary)
             }
             .padding(.horizontal, 9)
             .frame(height: 24)
@@ -932,14 +951,14 @@ private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
                 Capsule().fill(
                     isActive
                         ? Color.accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
-                        : Color.primary.opacity(isHovered || isPresented ? 0.09 : 0.055)
+                        : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
             )
             .overlay {
                 Capsule().strokeBorder(
                     isActive
                         ? Color.accentColor.opacity(0.38)
-                        : Color.primary.opacity(isHovered || isPresented ? 0.18 : 0.11),
+                        : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
                     lineWidth: 1
                 )
             }
@@ -966,7 +985,7 @@ private struct SidebarActiveFilterChip: View {
         Button(action: onRemove) {
             HStack(spacing: 4) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Color.accentColor.opacity(0.88))
 
                 Text(title)
@@ -978,7 +997,7 @@ private struct SidebarActiveFilterChip: View {
                     .frame(maxWidth: 148, alignment: .leading)
 
                 Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Color.accentColor.opacity(isHovered ? 1 : 0.72))
             }
             .padding(.horizontal, 8)
@@ -1040,12 +1059,12 @@ private struct SidebarFilterPopover: View {
         let count = store.caseFilter.activePopoverCriteriaCount
         return HStack(spacing: 7) {
             Text("筛选条件")
-                .font(.system(size: 13, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
                 .foregroundStyle(.primary)
 
             if count > 0 {
                 Text("\(count)")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .font(NetlasTheme.TypeScale.caption.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 6)
@@ -1059,9 +1078,9 @@ private struct SidebarFilterPopover: View {
                 Button("清空") {
                     clearPopoverCriteria()
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.secondary)
                 .help("清空弹窗内所有筛选维度")
             }
 
@@ -1111,8 +1130,8 @@ private struct SidebarFilterPopover: View {
                         store.caseFilter.customStartDate = nil
                         store.caseFilter.customEndDate = nil
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
             }
@@ -1154,7 +1173,7 @@ private struct SidebarFilterPopover: View {
                                 .overlay {
                                     if isSelected {
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
+                                            .strokeBorder(NetlasTheme.Stroke.accent(Color.accentColor), lineWidth: 1)
                                     }
                                 }
                                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -1165,7 +1184,7 @@ private struct SidebarFilterPopover: View {
                 .padding(2)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
+                        .fill(NetlasTheme.Control.fill)
                 )
             }
 
@@ -1197,7 +1216,7 @@ private struct SidebarFilterPopover: View {
         )
         return VStack(alignment: .leading, spacing: 3.5) {
             Text(label)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 5) {
@@ -1206,11 +1225,11 @@ private struct SidebarFilterPopover: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "calendar")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(date.wrappedValue != nil ? Color.accentColor : Color.secondary)
 
                         Text(date.wrappedValue.map(formatSlashDate) ?? "不限")
-                            .font(.system(size: 11.5, weight: date.wrappedValue != nil ? .medium : .regular))
+                            .font(date.wrappedValue != nil ? NetlasTheme.TypeScale.bodySmallMedium : NetlasTheme.TypeScale.bodySmall)
                             .monospacedDigit()
                             .foregroundStyle(date.wrappedValue != nil ? .primary : .secondary)
                             .lineLimit(1)
@@ -1244,7 +1263,7 @@ private struct SidebarFilterPopover: View {
             .padding(.horizontal, 8)
             .frame(height: 28)
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.68),
+                NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .overlay {
@@ -1252,7 +1271,7 @@ private struct SidebarFilterPopover: View {
                     .strokeBorder(
                         date.wrappedValue != nil
                             ? Color.accentColor.opacity(0.38)
-                            : Color.secondary.opacity(0.20),
+                            : NetlasTheme.Stroke.standard,
                         lineWidth: 1
                     )
             }
@@ -1284,8 +1303,8 @@ private struct SidebarFilterPopover: View {
                     Button("清空") {
                         store.caseFilter.personIDs.removeAll()
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
             }
@@ -1297,7 +1316,7 @@ private struct SidebarFilterPopover: View {
 
                 TextField("搜索当事人、律师或联系人…", text: $personSearchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(NetlasTheme.TypeScale.bodySmall)
 
                 if !personSearchText.isEmpty {
                     Button {
@@ -1312,10 +1331,10 @@ private struct SidebarFilterPopover: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 28)
-            .background(.quaternary.opacity(0.60), in: Capsule())
+            .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
             }
 
             if !selectedIDs.isEmpty {
@@ -1337,7 +1356,7 @@ private struct SidebarFilterPopover: View {
             Group {
                 if grouped.isEmpty {
                     Text(trimmedQuery.isEmpty ? "暂无涉案人员" : "未找到匹配的人员")
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -1353,12 +1372,12 @@ private struct SidebarFilterPopover: View {
                 }
             }
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.45),
+                NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
             }
         }
     }
@@ -1559,7 +1578,7 @@ private struct SidebarFilterPopover: View {
     ) -> some View {
         HStack(spacing: 10) {
             Text(label)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(.secondary)
                 .frame(width: 52, alignment: .leading)
             content()
@@ -1603,8 +1622,8 @@ private struct FilterPopoverPill: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? tint : Color.primary.opacity(0.84))
+                .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
+                .foregroundStyle(isSelected ? tint : NetlasTheme.Text.primary.opacity(0.84))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity)
@@ -1614,14 +1633,14 @@ private struct FilterPopoverPill: View {
                     Capsule().fill(
                         isSelected
                             ? tint.opacity(isHovered ? 0.20 : 0.14)
-                            : Color.primary.opacity(isHovered ? 0.09 : 0.055)
+                            : (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                     )
                 )
                 .overlay {
                     Capsule().strokeBorder(
                         isSelected
                             ? tint.opacity(0.42)
-                            : Color.primary.opacity(isHovered ? 0.16 : 0.10),
+                            : (isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
                         lineWidth: 1
                     )
                 }
@@ -1656,7 +1675,7 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
                     .font(.system(size: 12, weight: isActive ? .semibold : .regular))
                     .foregroundStyle(
                         isDisabled
-                            ? Color.secondary.opacity(0.6)
+                            ? NetlasTheme.Text.tertiary
                             : (isActive ? Color.accentColor : (isPlaceholder ? Color.secondary : Color.primary))
                     )
                     .lineLimit(1)
@@ -1671,7 +1690,7 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
             .background(
                 (isActive
                     ? Color.accentColor.opacity(isHovered || isPresented ? 0.12 : 0.08)
-                    : Color(nsColor: .textBackgroundColor).opacity(isHovered || isPresented ? 0.80 : 0.65)),
+                    : (isHovered || isPresented ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surfaceSubtle)),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .overlay {
@@ -1679,7 +1698,7 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
                     .strokeBorder(
                         isActive
                             ? Color.accentColor.opacity(0.38)
-                            : Color.secondary.opacity(isHovered || isPresented ? 0.34 : 0.20),
+                            : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
                         lineWidth: 1
                     )
             }
@@ -1731,15 +1750,15 @@ private struct SidebarBottomIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isHovered ? .primary : .secondary)
+                .font(NetlasTheme.TypeScale.bodyMedium)
+                .foregroundStyle(isHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
                 .frame(width: 24, height: 24)
                 .background(
-                    Circle().fill(Color.primary.opacity(isHovered ? 0.09 : 0.055))
+                    Circle().fill(isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
                 .overlay {
                     Circle().strokeBorder(
-                        Color.primary.opacity(isHovered ? 0.18 : 0.11),
+                        isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle,
                         lineWidth: 1
                     )
                 }
@@ -1763,11 +1782,11 @@ private struct SidebarRowSelectionBackground: View {
                 .fill(Color.accentColor.opacity(0.15))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                        .strokeBorder(NetlasTheme.Stroke.accent(Color.accentColor), lineWidth: 1)
                 }
         } else if isHovered {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
+                .fill(NetlasTheme.Control.fill)
         }
     }
 }
@@ -1788,44 +1807,43 @@ private struct SidebarNavRow: View {
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: icon)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
                 .foregroundStyle(iconColor)
                 .frame(width: 20, alignment: .center)
 
             Text(title)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(.primary)
+                .font(isSelected ? NetlasTheme.TypeScale.bodySemibold : NetlasTheme.TypeScale.bodyMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .lineLimit(1)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: NetlasTheme.Space.s4)
 
             if let badgeText {
                 if badgeEmphasis {
-                    Text(badgeText)
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 1.5)
-                        .background(badgeColor, in: Capsule())
+                    NetlasPill(
+                        text: badgeText,
+                        style: .solid(badgeColor),
+                        size: .compact,
+                        numeric: true
+                    )
                 } else {
                     Text(badgeText)
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .font(NetlasTheme.TypeScale.caption)
                         .monospacedDigit()
                         .foregroundStyle(badgeColor)
                 }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s6)
         .background {
             SidebarRowSelectionBackground(
                 isSelected: isSelected,
                 isHovered: isHovered,
-                cornerRadius: 8
+                cornerRadius: NetlasTheme.Radius.md
             )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture(perform: action)
         .onHover { isHovered = $0 }
     }
@@ -1859,8 +1877,8 @@ private struct SidebarActiveCaseRow: View {
     private var partyBadgeColor: Color {
         switch project.effectivePartySide {
         case .ours: return project.displayColor
-        case .opposing: return .red
-        case .other, nil: return .secondary
+        case .opposing: return NetlasTheme.Semantic.overdue.foreground
+        case .other, nil: return NetlasTheme.Text.secondary
         }
     }
 
@@ -1882,23 +1900,23 @@ private struct SidebarActiveCaseRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: NetlasTheme.Space.s8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(project.displayColor.opacity(0.16))
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .fill(project.displayColor.opacity(0.14))
                     .frame(width: 28, height: 28)
 
                 Image(systemName: "briefcase.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(project.displayColor)
             }
             .padding(.top, 1)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 4) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+                HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
                     Text(project.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .font(NetlasTheme.TypeScale.bodyMedium)
+                        .foregroundStyle(NetlasTheme.Text.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -1914,121 +1932,114 @@ private struct SidebarActiveCaseRow: View {
                 }
                 .overlay(alignment: .trailing) {
                     if isHovered {
-                        HStack(spacing: 3) {
+                        HStack(spacing: NetlasTheme.Space.s2) {
                             Button(action: onCreateNode) {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .frame(width: 20, height: 18)
-                                    .contentShape(Circle())
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NetlasInteractiveButtonStyle(
+                                cornerRadius: NetlasTheme.Radius.sm,
+                                horizontalPadding: 0,
+                                verticalPadding: 0
+                            ))
                             .help("在「\(project.name)」新建节点")
 
                             Button(action: onEdit) {
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: 11))
                                     .frame(width: 20, height: 18)
-                                    .contentShape(Circle())
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(NetlasInteractiveButtonStyle(
+                                cornerRadius: NetlasTheme.Radius.sm,
+                                horizontalPadding: 0,
+                                verticalPadding: 0
+                            ))
                             .help("编辑案件信息")
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
-                        }
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .padding(.horizontal, NetlasTheme.Space.s4)
+                        .padding(.vertical, NetlasTheme.Space.s2)
+                        .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
                     }
                 }
 
                 if let partyText {
                     Text(partyText)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                         .lineLimit(1)
                 }
 
-                HStack(spacing: 5) {
+                HStack(spacing: NetlasTheme.Space.s4) {
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.primary.opacity(0.09))
-                            .frame(width: 28, height: 4)
+                            .fill(NetlasTheme.Control.fill)
+                            .frame(width: 18, height: 4)
                         if ratio > 0 {
                             Capsule()
                                 .fill(project.displayColor)
-                                .frame(width: max(4, 28 * ratio), height: 4)
+                                .frame(width: max(3, 18 * ratio), height: 4)
                         }
                     }
+                    .fixedSize()
 
                     Text("\(doneCount)/\(nodeCount)")
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .netlasNumeric()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(3)
+                        .layoutPriority(1)
 
+                    // 最多两枚克制胶囊：逾期优先，其次履行中；角色胶囊可优雅收缩。
                     if overdueCount > 0 {
-                        Text("逾\(overdueCount)")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.red.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(2)
-                            .help("\(overdueCount) 个节点已逾期")
-                    }
-
-                    if project.caseStatus == .monitoring {
-                        Text("履行中")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.teal)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.teal.opacity(0.14), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(1.5)
+                        NetlasPill(
+                            text: "逾\(overdueCount)",
+                            style: .tone(NetlasTheme.Semantic.overdue),
+                            size: .compact,
+                            numeric: true
+                        )
+                        .layoutPriority(1)
+                        .help("\(overdueCount) 个节点已逾期")
+                    } else if project.caseStatus == .monitoring {
+                        NetlasPill(text: "履行中", style: .tinted(.teal), size: .compact)
+                            .layoutPriority(1)
                             .help("案件处于履行监控中（调解/和解分期或执行跟进）")
                     }
 
                     if let role = project.effectivePartyRole {
-                        Text(role.label)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(partyBadgeColor)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(partyBadgeColor.opacity(0.14), in: Capsule())
-                            .layoutPriority(0)
-                            .help(
-                                project.effectivePartySide.map {
-                                    "当事人归属：\($0.label)"
-                                } ?? "当事人诉讼地位"
-                            )
+                        NetlasPill(
+                            text: role.label,
+                            style: .tinted(partyBadgeColor),
+                            size: .compact,
+                            shrinkable: true
+                        )
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(0)
+                        .help(
+                            project.effectivePartySide.map {
+                                "当事人归属：\($0.label)"
+                            } ?? "当事人诉讼地位"
+                        )
                     }
-
-                    Spacer(minLength: 0)
                 }
-                .padding(.top, 1)
+                .padding(.top, NetlasTheme.Space.s2)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s6)
         .background {
             SidebarRowSelectionBackground(
                 isSelected: isSelected || isMultiSelected,
                 isHovered: isHovered,
-                cornerRadius: 10
+                cornerRadius: NetlasTheme.Radius.md
             )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture {
             if isMultiSelectMode || NSEvent.modifierFlags.contains(.command) {
                 onToggleSelection()
@@ -2069,43 +2080,43 @@ private struct SidebarArchivedCaseRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: NetlasTheme.Space.s8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
                     .fill(project.displayColor.opacity(0.12))
                     .frame(width: 22, height: 22)
 
                 Image(systemName: "briefcase.fill")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(project.displayColor.opacity(0.65))
             }
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
                 Text(project.name)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .font(isSelected ? NetlasTheme.TypeScale.bodySmallSemibold : NetlasTheme.TypeScale.bodySmallMedium)
+                    .foregroundStyle(isSelected ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
                     .lineLimit(1)
 
                 if let partyText {
                     Text(partyText)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
                         .lineLimit(1)
                 }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: NetlasTheme.Space.s4)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, NetlasTheme.Space.s4)
         .background {
             SidebarRowSelectionBackground(
                 isSelected: isSelected,
                 isHovered: isHovered,
-                cornerRadius: 8
+                cornerRadius: NetlasTheme.Radius.md
             )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
         .contextMenu {

@@ -87,7 +87,7 @@ struct PersonLibraryView: View {
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NetlasTheme.Surface.surface)
         .navigationTitle("人员库")
         .onAppear {
             if store.selectedPersonID == nil, let first = filteredPersons.first {
@@ -129,7 +129,7 @@ struct PersonLibraryView: View {
                 HStack(spacing: 7) {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.bodySmallMedium)
                             .foregroundStyle(.secondary)
 
                         TextField("搜索姓名、简称、律所或电话", text: $searchText)
@@ -141,19 +141,19 @@ struct PersonLibraryView: View {
                                 searchText = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11.5))
+                                    .font(NetlasTheme.TypeScale.bodySmall)
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                             .help("清空搜索")
                         }
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, NetlasTheme.Space.s8)
                     .frame(height: 28)
-                    .background(.quaternary.opacity(0.65), in: Capsule())
+                    .background(NetlasTheme.Surface.input, in: Capsule())
                     .overlay {
                         Capsule()
-                            .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                            .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
                     }
 
                     Button {
@@ -176,11 +176,11 @@ struct PersonLibraryView: View {
                             .foregroundStyle(isAddButtonHovered ? .primary : .secondary)
                             .frame(width: 26, height: 26)
                             .background(
-                                Circle().fill(Color.primary.opacity(isAddButtonHovered ? 0.11 : 0.06))
+                                Circle().fill(isAddButtonHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                             )
                             .overlay {
                                 Circle().strokeBorder(
-                                    Color.primary.opacity(isAddButtonHovered ? 0.18 : 0.11),
+                                    isAddButtonHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle,
                                     lineWidth: 1
                                 )
                             }
@@ -206,7 +206,7 @@ struct PersonLibraryView: View {
                                         .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                     if isConflictPill && conflictTotal > 0 {
                                         Text("\(conflictTotal)")
-                                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                            .font(.system(size: 10, weight: .bold))
                                             .monospacedDigit()
                                     }
                                 }
@@ -221,14 +221,14 @@ struct PersonLibraryView: View {
                                     Capsule().fill(
                                         isSelected
                                             ? (isConflictPill ? Color.red : pillTint.opacity(0.14))
-                                            : (isConflictPill ? Color.red.opacity(0.09) : Color.primary.opacity(0.05))
+                                            : (isConflictPill ? Color.red.opacity(0.09) : NetlasTheme.Control.fill)
                                     )
                                 )
                                 .overlay {
                                     Capsule().strokeBorder(
                                         isSelected
                                             ? pillTint.opacity(isConflictPill ? 0.9 : 0.38)
-                                            : (isConflictPill ? Color.red.opacity(0.24) : Color.primary.opacity(0.09)),
+                                            : (isConflictPill ? Color.red.opacity(0.24) : NetlasTheme.Stroke.subtle),
                                         lineWidth: 1
                                     )
                                 }
@@ -242,7 +242,7 @@ struct PersonLibraryView: View {
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .padding(.bottom, 9)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(NetlasTheme.Surface.headerBar)
 
             Divider()
 
@@ -290,7 +290,7 @@ struct PersonLibraryView: View {
                 .scrollEdgeEffectStyle(.none, for: .top)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(NetlasTheme.Surface.surface)
     }
 
     // MARK: - 详情栏
@@ -400,7 +400,7 @@ struct PersonLibraryView: View {
                                 .lineLimit(2)
 
                             Text(person.kind.label)
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                                 .foregroundStyle(tint)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2.5)
@@ -459,17 +459,12 @@ struct PersonLibraryView: View {
                 if !person.aliases.isEmpty {
                     HStack(spacing: 6) {
                         Text("简称 / 曾用名")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.tertiary)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 5) {
                                 ForEach(person.aliases, id: \.self) { alias in
-                                    Text(alias)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                    NetlasPill(text: alias, style: .subtle, size: .compact)
                                 }
                             }
                         }
@@ -536,19 +531,7 @@ struct PersonLibraryView: View {
     }
 
     private func heroMetaPill(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(Color.primary.opacity(0.05), in: Capsule())
+        NetlasPill(text: text, style: .subtle, size: .compact, systemImage: icon, numeric: true)
     }
 
     // MARK: - Conflict / Soft-Hint Banners
@@ -562,7 +545,7 @@ struct PersonLibraryView: View {
         if !substantive.isEmpty {
             VStack(alignment: .leading, spacing: 9) {
                 Label("利害冲突预警（\(substantive.count)）", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(.red)
                 VStack(spacing: 8) {
                     ForEach(substantive) { conflict in
@@ -585,7 +568,7 @@ struct PersonLibraryView: View {
         if !softHints.isEmpty {
             VStack(alignment: .leading, spacing: 9) {
                 Label("关联提示 · 曾代理我方案件（\(softHints.count)）", systemImage: "info.circle.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(.orange)
                 VStack(spacing: 8) {
                     ForEach(softHints) { hint in
@@ -620,7 +603,7 @@ struct PersonLibraryView: View {
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(conflict.kind.label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tint)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -628,7 +611,7 @@ struct PersonLibraryView: View {
 
                 if conflict.involvesArchivedProject {
                     Text("含归档案")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
 
@@ -675,10 +658,10 @@ struct PersonLibraryView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 7) {
                     Image(systemName: "person.text.rectangle")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(.secondary)
                     Text("档案信息")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
 
                     Spacer(minLength: 6)
@@ -702,7 +685,7 @@ struct PersonLibraryView: View {
                     labeledField("姓名 / 名称") {
                         TextField("输入姓名或机构全称", text: $editName)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
                             .background(fieldSurface)
@@ -735,7 +718,7 @@ struct PersonLibraryView: View {
                         labeledField("联系电话") {
                             TextField("手机号或座机", text: $editPhone)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12.5))
+                                .font(NetlasTheme.TypeScale.bodySmall)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6.5)
                                 .background(fieldSurface)
@@ -746,7 +729,7 @@ struct PersonLibraryView: View {
                         labeledField("所属律所") {
                             TextField("如：XX 律师事务所", text: $editLawFirm)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12.5))
+                                .font(NetlasTheme.TypeScale.bodySmall)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6.5)
                                 .background(fieldSurface)
@@ -756,7 +739,7 @@ struct PersonLibraryView: View {
                     labeledField("简称 / 曾用名") {
                         TextField("多个用逗号或顿号分隔", text: $editAliasesText)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
                             .background(fieldSurface)
@@ -765,7 +748,7 @@ struct PersonLibraryView: View {
                     labeledField("备注") {
                         TextField("补充说明、对接背景或注意事项…", text: $editNote, axis: .vertical)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .lineLimit(2...4)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
@@ -783,7 +766,7 @@ struct PersonLibraryView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 4.5) {
             Text(title)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             content()
         }
@@ -791,11 +774,11 @@ struct PersonLibraryView: View {
     }
 
     private var fieldSurface: some View {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(Color(nsColor: .textBackgroundColor).opacity(colorScheme == .dark ? 0.65 : 0.92))
+        RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+            .fill(NetlasTheme.Surface.input)
             .overlay {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.11), lineWidth: 1)
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
             }
     }
 
@@ -809,10 +792,10 @@ struct PersonLibraryView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 7) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(.secondary)
                     Text("人员关系")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                     countPill(relations.count)
                     Spacer()
@@ -854,7 +837,7 @@ struct PersonLibraryView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("添加关联")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 6) {
@@ -956,10 +939,10 @@ struct PersonLibraryView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 7) {
                     Image(systemName: "briefcase.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(.secondary)
                     Text("关联案件")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .foregroundStyle(.primary)
                     if totalUniqueCases > 0 {
                         countPill(totalUniqueCases)
@@ -975,10 +958,10 @@ struct PersonLibraryView: View {
                             .font(.system(size: 26, weight: .light))
                             .foregroundStyle(.tertiary)
                         Text("暂未关联案件")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(NetlasTheme.TypeScale.bodySemibold)
                             .foregroundStyle(.secondary)
                         Text("可在案件编辑页将该人员添加为诉讼当事人、代理律师或内部联系人。")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.tertiary)
                             .multilineTextAlignment(.center)
                     }
@@ -1013,7 +996,7 @@ struct PersonLibraryView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Text("诉讼当事人")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -1050,7 +1033,7 @@ struct PersonLibraryView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Text("代理律师 / 内部联系人")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -1098,31 +1081,18 @@ struct PersonLibraryView: View {
     private func elevatedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(cardSurfaceStyle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(cardBorderColor, lineWidth: 1)
-            }
+            .background(
+                cardSurfaceStyle,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+            )
     }
 
     private var cardSurfaceStyle: AnyShapeStyle {
-        colorScheme == .light
-            ? AnyShapeStyle(Color.white.opacity(0.88))
-            : AnyShapeStyle(.regularMaterial)
-    }
-
-    private var cardBorderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)
+        AnyShapeStyle(NetlasTheme.Surface.surface)
     }
 
     private func countPill(_ count: Int) -> some View {
-        Text("\(count)")
-            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 1.5)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+        NetlasPill(text: "\(count)", style: .subtle, size: .compact, numeric: true)
     }
 
     private func jumpToProject(_ projectID: UUID) {
@@ -1276,7 +1246,7 @@ private struct PersonListRow: View, Equatable {
 
             if caseCount > 0 {
                 Text("\(caseCount) 案")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -1284,7 +1254,7 @@ private struct PersonListRow: View, Equatable {
 
             if conflictCount > 0 {
                 Text("冲突")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
@@ -1293,7 +1263,7 @@ private struct PersonListRow: View, Equatable {
                     .help("涉及 \(conflictCount) 项利害冲突")
             } else if softHintCount > 0 {
                 Text("提示")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.orange)
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
@@ -1313,8 +1283,8 @@ private struct PersonListRow: View, Equatable {
                             .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1)
                     }
             } else if isHovered {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .fill(NetlasTheme.Control.fill)
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1344,7 +1314,7 @@ private struct PersonRelationRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(label)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 6.5)
                 .padding(.vertical, 2)
@@ -1355,16 +1325,20 @@ private struct PersonRelationRow: View {
                 HStack(spacing: 5) {
                     if let otherKind {
                         Image(systemName: otherKind.systemImage)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(personKindTint(otherKind))
                     }
                     Text(otherName)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: NetlasTheme.Space.s4,
+                verticalPadding: NetlasTheme.Space.s2
+            ))
             .help("跳转到「\(otherName)」")
 
             if let note = note.trimmedNonEmpty {
@@ -1379,22 +1353,26 @@ private struct PersonRelationRow: View {
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                     .frame(width: 22, height: 22)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                cornerRadius: NetlasTheme.Radius.sm,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
             .opacity(isHovered ? 1 : 0)
             .allowsHitTesting(isHovered)
             .help("删除该关系")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
         .background(
-            Color.primary.opacity(isHovered ? 0.065 : 0.035),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            (isHovered ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surface),
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onHover { isHovered = $0 }
     }
 }
@@ -1425,21 +1403,9 @@ private struct PersonCaseRow: View {
                         .truncationMode(.tail)
 
                     if project.caseStatus == .monitoring {
-                        Text("履行中")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.teal)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.teal.opacity(0.14), in: Capsule())
-                            .fixedSize()
+                        NetlasPill(text: "履行中", style: .tinted(.teal), size: .compact)
                     } else if project.isArchived {
-                        Text("已归档")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.secondary.opacity(0.14), in: Capsule())
-                            .fixedSize()
+                        NetlasPill(text: "已归档", style: .subtle, size: .compact)
                     }
                 }
 
@@ -1456,13 +1422,7 @@ private struct PersonCaseRow: View {
 
             HStack(spacing: 5) {
                 if let primaryRoleLabel {
-                    Text(primaryRoleLabel)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(primaryRoleTint)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(primaryRoleTint.opacity(0.14), in: Capsule())
-                        .fixedSize()
+                    NetlasPill(text: primaryRoleLabel, style: .tinted(primaryRoleTint), size: .compact)
                 }
                 if let secondaryLabel {
                     Text(secondaryLabel)
@@ -1475,20 +1435,20 @@ private struct PersonCaseRow: View {
                     .foregroundStyle(isHovered ? .secondary : .tertiary)
             }
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
+        .padding(.horizontal, NetlasTheme.Space.s12)
+        .padding(.vertical, NetlasTheme.Space.s8)
         .background(
-            Color.primary.opacity(isHovered ? 0.065 : 0.035),
-            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            (isHovered ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surface),
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 .strokeBorder(
-                    isHovered ? project.displayColor.opacity(0.32) : Color.primary.opacity(0.06),
-                    lineWidth: 1
+                    isHovered ? NetlasTheme.Stroke.accent(project.displayColor) : NetlasTheme.Stroke.subtle,
+                    lineWidth: 0.75
                 )
         }
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
     }

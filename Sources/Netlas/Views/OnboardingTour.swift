@@ -190,7 +190,7 @@ struct OnboardingTourView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(stepIndex + 1) / \(OnboardingTourStep.allCases.count)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -203,7 +203,7 @@ struct OnboardingTourView: View {
                 .font(.system(size: 15, weight: .semibold))
 
             Text(step.message)
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -242,7 +242,7 @@ struct OnboardingTourView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(stepIndex + 1) / \(OnboardingTourStep.allCases.count)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -253,7 +253,7 @@ struct OnboardingTourView: View {
             Text(step.title)
                 .font(.system(size: 15, weight: .semibold))
             Text(step.message)
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

@@ -1326,13 +1326,15 @@ private struct InboxKPICard: View {
 
     @State private var isHovered = false
 
+    private var isQuietZero: Bool { count == 0 && !isSelected }
+
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 4) {
                     Image(systemName: systemImage)
                         .font(NetlasTheme.TypeScale.section)
-                        .foregroundStyle(accent)
+                        .foregroundStyle(isQuietZero ? NetlasTheme.Text.tertiary : accent)
                     Spacer(minLength: 4)
                     if isSelected {
                         Text("筛选中")
@@ -1353,7 +1355,7 @@ private struct InboxKPICard: View {
                         Text("\(count)")
                             .font(.system(size: 25, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                            .foregroundStyle(count > 0 ? accent : Color.primary)
+                            .foregroundStyle(isQuietZero ? NetlasTheme.Text.tertiary : (count > 0 ? accent : Color.primary))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         if let subtitle {
@@ -1378,7 +1380,7 @@ private struct InboxKPICard: View {
             .frame(maxWidth: .infinity, minHeight: 92, maxHeight: .infinity, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
-                    .fill(cardSurfaceColor)
+                    .fill(isQuietZero ? AnyShapeStyle(NetlasTheme.Surface.surfaceSubtle) : cardSurfaceColor)
                     .overlay {
                         if isSelected {
                             RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
@@ -1394,7 +1396,7 @@ private struct InboxKPICard: View {
                     .strokeBorder(
                         isSelected
                             ? NetlasTheme.Stroke.accent(accent)
-                            : (isHovered ? NetlasTheme.Stroke.standard : subtleBorderColor),
+                            : (isHovered ? NetlasTheme.Stroke.standard : (isQuietZero ? subtleBorderColor.opacity(0.55) : subtleBorderColor)),
                         lineWidth: isSelected ? 1.5 : 1
                     )
             }

@@ -104,7 +104,7 @@ struct CalendarDatePicker: View {
             pick(date)
         } label: {
             Text("\(calendar.component(.day, from: date))")
-                .font(.system(size: 12.5, weight: isSelected || isToday ? .semibold : .regular))
+                .font(NetlasTheme.TypeScale.body.weight(isSelected || isToday ? .semibold : .regular))
                 .monospacedDigit()
                 .foregroundStyle(
                     isSelected ? Color.white
@@ -170,7 +170,7 @@ private struct PickerNavButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
                 .background(

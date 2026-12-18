@@ -71,7 +71,7 @@ struct WorkspaceSettingsSheet: View {
                 Text("偏好设置")
                     .font(.system(size: 18, weight: .semibold))
                 Text("行业词汇、流程模板、备份与更新")
-                    .font(.system(size: 11.5))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -107,7 +107,7 @@ struct WorkspaceSettingsSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("选择行业后，界面名词、期限标签、文档分类与提醒模板会立即切换；既有数据完整保留。")
-                    .font(.system(size: 11.5))
+                    .font(NetlasTheme.TypeScale.bodySmall)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -118,7 +118,7 @@ struct WorkspaceSettingsSheet: View {
                         Text("当前：\(store.data.workspaceTemplate.title)")
                             .font(.system(size: 12, weight: .semibold))
                         Text("\(store.vocabulary.projectNoun) / \(store.vocabulary.codeLabel) / \(store.vocabulary.hardDeadlineLabel)")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -154,7 +154,7 @@ struct WorkspaceSettingsSheet: View {
                 settingsCard(title: "macOS 系统通知权限", systemImage: "bell.badge.fill") {
                     HStack(spacing: 8) {
                         Text("当前状态")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         authorizationBadge
@@ -181,7 +181,7 @@ struct WorkspaceSettingsSheet: View {
 
                     if !scheduler.canUseNotificationCenter {
                         Text("当前以命令行/测试形态运行，系统通知与 Dock 角标仅在实际 .app 包内生效。")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -189,11 +189,11 @@ struct WorkspaceSettingsSheet: View {
 
                 settingsCard(title: "每日晨间汇总", systemImage: "sun.horizon.fill") {
                     Toggle("开启每日晨间汇总通知", isOn: $scheduler.dailyBriefingEnabled)
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
 
                     HStack(spacing: 8) {
                         Text("汇总时间")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         HourMinutePicker(
@@ -206,25 +206,25 @@ struct WorkspaceSettingsSheet: View {
                     }
 
                     Text("「当天晨间汇总」提醒与当日到期节点会合并为 1 条晨报，避免早间多条弹窗刷屏。")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 settingsCard(title: "闹钟强提醒", systemImage: "alarm.fill") {
                     Toggle("应用内闹钟播放提示音", isOn: $scheduler.alarmSoundEnabled)
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
 
                     Toggle("硬死线自动挂载 30/7/1/当日 防线与未确认升级", isOn: $scheduler.autoStatutorySafetyNet)
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
 
                     Text("切换为硬死线且尚无提醒时自动添加三级提醒，前序未确认则临期自动升格为闹钟。")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text("标记为「闹钟强提醒」的规则会以 macOS 时效性通知（Time Sensitive）推送，且应用运行时会在顶部停留提示，需手动确认或推迟。")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -248,7 +248,7 @@ struct WorkspaceSettingsSheet: View {
 
                     if let feedback = scheduler.lastTestFeedback {
                         Label(feedback, systemImage: "info.circle")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -277,7 +277,7 @@ struct WorkspaceSettingsSheet: View {
 
     private func statusPill(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 2.5)
@@ -293,7 +293,7 @@ struct WorkspaceSettingsSheet: View {
                             .font(.system(size: 13))
                             .foregroundStyle(.green)
                         Text(backupStatus)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.bodySmallMedium)
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 6)
@@ -530,16 +530,16 @@ struct WorkspaceSettingsSheet: View {
                 settingsCard(title: "软件更新（GitHub Releases）", systemImage: "arrow.triangle.2.circlepath") {
                     HStack {
                         Text("当前版本")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text("v\(updater.currentVersion)")
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     }
 
                     HStack {
                         Text("发布渠道")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Text("\(UpdateService.githubOwner)/\(UpdateService.githubRepo)")
@@ -550,11 +550,11 @@ struct WorkspaceSettingsSheet: View {
                     Divider()
 
                     Toggle("自动定时检查更新", isOn: $updater.autoCheckEnabled)
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
 
                     HStack {
                         Text("检查频率")
-                            .font(.system(size: 11.5))
+                            .font(NetlasTheme.TypeScale.bodySmall)
                             .foregroundStyle(.secondary)
                         Spacer()
                         Picker("检查频率", selection: $updater.autoCheckInterval) {
@@ -626,11 +626,11 @@ struct WorkspaceSettingsSheet: View {
         case .available(let info):
             VStack(alignment: .leading, spacing: 8) {
                 Label("发现新版本 \(info.version)", systemImage: "sparkles")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(Color.accentColor)
                 if !info.notes.isEmpty {
                     Text(info.notes)
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
                         .fixedSize(horizontal: false, vertical: true)
@@ -652,7 +652,7 @@ struct WorkspaceSettingsSheet: View {
         case .readyToInstall(let stagedAppURL, _):
             VStack(alignment: .leading, spacing: 8) {
                 Label("更新已就绪", systemImage: "checkmark.circle")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(.green)
                 Button("重启完成更新") {
                     updater.installAndRelaunch(stagedAppURL: stagedAppURL)
@@ -676,7 +676,7 @@ struct WorkspaceSettingsSheet: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Label(title, systemImage: systemImage)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
             content()
         }
         .padding(13)

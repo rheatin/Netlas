@@ -38,7 +38,7 @@ struct EmptyWorkspaceWelcomeView: View {
                 .font(.system(size: 24, weight: .semibold))
 
             Text("选择适合你的工作区模板，再新建首个\(store.vocabulary.projectNoun)或载入示范案例体验跨项目关联与期限提醒。")
-                .font(.system(size: 12.5))
+                .font(NetlasTheme.TypeScale.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)

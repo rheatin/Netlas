@@ -792,17 +792,24 @@ struct SidebarView: View {
         .onboardingTourAnchor(.multiSelect)
     }
 
+    private func compactCaseNumber(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+    }
+
     private func caseRowSubtitle(for project: Project) -> String? {
-        let primary = project.effectiveCaseNumber
+        let rawPrimary = project.effectiveCaseNumber
             ?? project.businessProject.trimmedNonEmpty
             ?? project.effectiveCourt
+        let compactPrimary = rawPrimary.map(compactCaseNumber) ?? ""
         if let archive = project.archiveNumber.trimmedNonEmpty {
-            if let primary {
-                return "\(archive) · \(primary)"
+            var primary = compactPrimary
+            let yearPrefix = "(\(archive.prefix(4)))"
+            if archive.prefix(4).allSatisfy(\.isNumber), primary.hasPrefix(yearPrefix) {
+                primary.removeFirst(yearPrefix.count)
             }
-            return archive
+            return primary.isEmpty ? archive : "\(archive) · \(primary)"
         }
-        return primary
+        return compactPrimary.isEmpty ? nil : compactPrimary
     }
 
     private func activeCaseRow(
@@ -2014,20 +2021,31 @@ private struct SidebarActiveCaseRow: View {
     }
 
     private var rowHelpText: String {
-        var meta: [String] = []
+        var identity: [String] = []
         if let archive = project.archiveNumber.trimmedNonEmpty {
-            meta.append("档案号：\(archive)")
+            identity.append("档案号：\(archive)")
+        }
+        if let caseNumber = project.effectiveCaseNumber?.trimmedNonEmpty {
+            identity.append("案号：\(caseNumber)")
+        }
+        if let court = project.effectiveCourt?.trimmedNonEmpty {
+            identity.append("法院：\(court)")
+        }
+        var context: [String] = []
+        if let stage = project.effectiveStageLabel {
+            context.append("阶段：\(stage)")
         }
         if let bp = project.businessProject.trimmedNonEmpty {
-            meta.append("项目：\(bp)")
-        }
-        if let stage = project.effectiveStageLabel {
-            meta.append("阶段：\(stage)")
+            context.append("项目：\(bp)")
         }
         let actionHint = isMultiSelectMode
             ? "单击加入或移出多选聚焦"
             : "单击聚焦此案；开启多选后单击即可加选，按住 Command 也可多选"
-        return meta.isEmpty ? actionHint : (meta.joined(separator: " · ") + "\n" + actionHint)
+        context.append(actionHint)
+        var lines = [project.name]
+        if !identity.isEmpty { lines.append(identity.joined(separator: " · ")) }
+        lines.append(context.joined(separator: " · "))
+        return lines.joined(separator: "\n")
     }
 
     var body: some View {

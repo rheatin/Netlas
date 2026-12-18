@@ -61,7 +61,7 @@ struct DocumentManagerSheet: View {
                 Image(systemName: "link")
                     .font(.system(size: 10))
                 Text("默认原地引用，改名或移动不断链；移除仅解除关联，不删除原件。")
-                    .font(.system(size: 10.5))
+                    .font(NetlasTheme.TypeScale.caption)
                 Spacer()
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -146,7 +146,7 @@ struct DocumentManagerSheet: View {
                     .foregroundStyle(.secondary)
                 TextField("筛选文档名称或备注…", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(NetlasTheme.TypeScale.body)
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -160,7 +160,7 @@ struct DocumentManagerSheet: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.7), in: RoundedRectangle(cornerRadius: 7))
+            .background(NetlasTheme.Surface.input, in: RoundedRectangle(cornerRadius: 7))
             .overlay {
                 RoundedRectangle(cornerRadius: 7)
                     .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
@@ -193,12 +193,12 @@ struct DocumentManagerSheet: View {
             HStack(spacing: 4) {
                 if let category {
                     Image(systemName: category.systemImage)
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.captionCompact.weight(.semibold))
                 }
                 Text(title)
-                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                    .font(NetlasTheme.TypeScale.caption.weight(isSelected ? .semibold : .medium))
                 Text("\(count)")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.captionCompact)
                     .monospacedDigit()
                     .foregroundStyle(isSelected ? tint : Color.secondary)
             }
@@ -222,15 +222,15 @@ struct DocumentManagerSheet: View {
     private var moveToggleBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "folder.badge.plus")
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
             Toggle("拖入零散文件时自动移入\(store.vocabulary.projectNoun)卷宗目录", isOn: $moveIntoCaseFolder)
                 .toggleStyle(.checkbox)
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
             Spacer()
             if let boundFolder {
                 Text(boundFolder.lastPathComponent)
-                    .font(.system(size: 10.5))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
@@ -281,10 +281,10 @@ struct DocumentManagerSheet: View {
                 .font(.system(size: 24, weight: .light))
                 .foregroundStyle(.tertiary)
             Text(attachments.isEmpty ? "尚未关联任何文档" : "没有符合筛选条件的文档")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
                 .foregroundStyle(.secondary)
             Text("将文件或文件夹拖到此区域，或点击右上角添加。默认原地引用，不复制原件。")
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
         }
@@ -407,7 +407,7 @@ private struct DocumentManagerRow: View {
                 HStack(spacing: 7) {
                     TextField("文档名称", text: $displayName)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySemibold)
                         .lineLimit(1)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
@@ -432,7 +432,7 @@ private struct DocumentManagerRow: View {
 
                     if isMissing {
                         Text("已失联")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(NetlasTheme.TypeScale.captionCompact.weight(.semibold))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
@@ -445,7 +445,7 @@ private struct DocumentManagerRow: View {
                             .tint(.orange)
                     } else if attachment.isDirectory {
                         Text("文件夹")
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.captionCompact)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
@@ -521,7 +521,7 @@ private struct DocumentManagerRow: View {
                 .help("移除关联（不删除原件）")
             }
             .buttonStyle(.plain)
-            .font(.system(size: 12.5))
+            .font(NetlasTheme.TypeScale.body)
             .foregroundStyle(.secondary)
             .padding(.top, 4)
         }
@@ -559,7 +559,7 @@ private struct DocumentManagerRow: View {
 
     private func inlineFieldBackground(for field: InlineField) -> Color {
         if focusedField == field {
-            return Color(nsColor: .textBackgroundColor).opacity(0.85)
+            return NetlasTheme.Surface.input
         }
         if hoveredField == field {
             return Color.primary.opacity(0.045)

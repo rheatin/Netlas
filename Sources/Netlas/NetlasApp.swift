@@ -33,11 +33,22 @@ struct NetlasApp: App {
     @State private var store = AppStore(
         useSeedOnly: ProcessInfo.processInfo.arguments.contains("-useSeed")
             || ProcessInfo.processInfo.arguments.contains("-perfLedger"),
-        initialDataOverride: ProcessInfo.processInfo.arguments.contains("-stressTest200")
-            ? AppData.stressTest()
-            : nil
+        initialDataOverride: NetlasApp.initialDataOverride
     )
     @StateObject private var updater = UpdateService()
+
+    /// 调试数据集：`-stressTest200` 压力测试数据；`-demoCaseGroup` 在种子数据中注入 1 个示例案件集（仅内存）。
+    private static var initialDataOverride: AppData? {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-stressTest200") { return AppData.stressTest() }
+        if args.contains("-demoCaseGroup") {
+            var seed = AppData.seed()
+            let ids = Array(seed.projects.prefix(3).map(\.id))
+            seed.savedCaseGroups = [SavedCaseGroup(name: "重点诉讼专班", projectIDs: ids)]
+            return seed
+        }
+        return nil
+    }
 
     var body: some Scene {
         Window("Netlas", id: "main") {

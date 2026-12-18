@@ -241,6 +241,11 @@ extension NetlasTheme {
         static let xl: CGFloat = 14
     }
 
+    /// 共享布局度量：浮动 Liquid Glass 工具栏高度，用于各视图顶部安全避让。
+    enum Layout {
+        static let floatingToolbarHeight: CGFloat = 52
+    }
+
     enum Motion {
         static let hover: Animation = .easeOut(duration: 0.14)
         static let snap: Animation = .snappy(duration: 0.22)
@@ -406,5 +411,110 @@ private struct NetlasInteractiveButtonBody: View {
             .animation(NetlasTheme.Motion.hover, value: isHovered)
             .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
             .onHover { isHovered = $0 }
+    }
+}
+
+
+// MARK: - Case Monogram Badge
+
+/// 紧凑的案件字母/首字徽标：项目色 + 首字 + 底部 2pt 进度细线 + 可选右上角状态圆点。
+/// 用于侧栏案件行（20pt）与案件集叠层小徽标（18pt）。
+struct NetlasCaseMonogramBadge: View {
+    enum Size {
+        case regular
+        case mini
+    }
+
+    let name: String
+    var color: Color
+    var progressRatio: Double? = nil
+    var statusDot: Color? = nil
+    var size: Size = .regular
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var dimension: CGFloat { size == .mini ? 18 : 20 }
+    private var corner: CGFloat { size == .mini ? 5 : 6 }
+    private var monogramFont: Font {
+        size == .mini
+            ? .system(size: 10, weight: .bold)
+            : .system(size: 11, weight: .bold)
+    }
+
+    private var monogram: String {
+        let skip = CharacterSet(charactersIn: "（(【[「『《〈 \t\n")
+        for ch in name {
+            guard String(ch).rangeOfCharacter(from: skip) == nil else { continue }
+            if ch.isLetter || ch.isNumber {
+                return String(ch).uppercased()
+            }
+        }
+        return "案"
+    }
+
+    private var clampedRatio: Double {
+        min(max(progressRatio ?? 0, 0), 1)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        ZStack(alignment: .bottom) {
+            shape.fill(color.opacity(isDark ? 0.22 : 0.14))
+            Text(monogram)
+                .font(monogramFont)
+                .foregroundStyle(color)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if clampedRatio > 0 {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(color.opacity(isDark ? 0.22 : 0.16))
+                        Rectangle()
+                            .fill(color)
+                            .frame(width: max(1, proxy.size.width * CGFloat(clampedRatio)))
+                    }
+                }
+                .frame(height: 2)
+            }
+        }
+        .frame(width: dimension, height: dimension)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(color.opacity(isDark ? 0.42 : 0.30), lineWidth: 0.75)
+        }
+        .overlay(alignment: .topTrailing) {
+            if let statusDot {
+                Circle()
+                    .fill(statusDot)
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay {
+                        Circle().strokeBorder(NetlasTheme.Surface.surface, lineWidth: 1.5)
+                    }
+                    .offset(x: 1.5, y: -1.5)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+// MARK: - Floating Toolbar Scroll Feather
+
+extension View {
+    /// 滚动视图顶部的柔和渐隐遮罩：让滚动到浮动 Liquid Glass 工具栏下方的内容保持可读，
+    /// 不产生硬边色块。不参与命中测试。
+    func netlasTopToolbarFeather(height: CGFloat = 56) -> some View {
+        overlay(alignment: .top) {
+            LinearGradient(
+                colors: [
+                    NetlasTheme.Surface.canvasTop.opacity(0.88),
+                    NetlasTheme.Surface.canvasTop.opacity(0.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+        }
     }
 }

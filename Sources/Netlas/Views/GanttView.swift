@@ -45,7 +45,7 @@ struct GanttView: View {
 
     private var effectiveInspectorInset: CGFloat {
         InspectorLayoutMetrics.effectiveInset(
-            isOpen: store.selectedNodeID != nil,
+            isOpen: store.isInspectorOpen,
             storedWidth: inspectorWidth
         )
     }

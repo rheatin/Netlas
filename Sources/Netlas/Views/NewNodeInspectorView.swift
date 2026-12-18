@@ -10,7 +10,7 @@ struct NewNodeInspectorView: View {
     @State private var showProceedingPopover = false
     @FocusState private var isTitleFocused: Bool
 
-    private let kindChoices: [NodeKind] = [.task, .milestone, .branch]
+    private let kindChoices: [NodeKind] = NodeKind.allCases
 
     init(store: AppStore, initialDraft: NewNodeDraft) {
         self.store = store
@@ -330,7 +330,10 @@ struct NewNodeInspectorView: View {
             fieldLabel("期限性质")
             CapsuleSegmentedPicker(
                 items: DeadlineKind.allCases.map {
-                    CapsuleSegmentedPicker<DeadlineKind>.Item(value: $0, title: $0.label)
+                    CapsuleSegmentedPicker<DeadlineKind>.Item(
+                        value: $0,
+                        title: store.vocabulary.deadlineLabel(for: $0)
+                    )
                 },
                 selection: $draft.deadlineKind,
                 accentColor: deadlineAccent

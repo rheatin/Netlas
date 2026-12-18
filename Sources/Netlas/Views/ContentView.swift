@@ -525,20 +525,32 @@ private struct DetailTopBanners: View {
 private struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async { configure(view.window) }
+        DispatchQueue.main.async { configureIfNeeded(view.window) }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { configure(nsView.window) }
+        if let window = nsView.window {
+            configureIfNeeded(window)
+        } else {
+            DispatchQueue.main.async { configureIfNeeded(nsView.window) }
+        }
     }
 
-    private func configure(_ window: NSWindow?) {
+    private func configureIfNeeded(_ window: NSWindow?) {
         guard let window else { return }
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        window.titleVisibility = .hidden
-        window.styleMask.insert(.fullSizeContentView)
+        if !window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = true
+        }
+        if window.titlebarSeparatorStyle != .none {
+            window.titlebarSeparatorStyle = .none
+        }
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
     }
 }
 

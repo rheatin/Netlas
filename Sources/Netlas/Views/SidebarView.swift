@@ -1880,7 +1880,7 @@ private struct SidebarCaseGroupDeckRow: View {
             if peekCount >= 2 {
                 peekLayer(
                     inset: 12,
-                    y: isHovered ? -8 : -6,
+                    y: isHovered ? -9.5 : -7,
                     tint: cases[2].displayColor,
                     fill: NetlasTheme.Surface.surfaceSubtle
                 )
@@ -1888,22 +1888,23 @@ private struct SidebarCaseGroupDeckRow: View {
             if peekCount >= 1 {
                 peekLayer(
                     inset: 6,
-                    y: isHovered ? -4.5 : -3,
+                    y: isHovered ? -5 : -3.5,
                     tint: cases[1].displayColor,
                     fill: NetlasTheme.Surface.surface
                 )
             }
             mainCard
         }
-        .padding(.top, 8)
-        .animation(NetlasTheme.Motion.hover, value: isHovered)
+        .padding(.top, peekCount >= 2 ? 11 : (peekCount == 1 ? 6 : 0))
+        .animation(NetlasTheme.Motion.snap, value: isHovered)
         .onHover { isHovered = $0 }
     }
 
     private func peekLayer(inset: CGFloat, y: CGFloat, tint: Color, fill: Color) -> some View {
         cardShape
             .fill(fill)
-            .overlay { cardShape.strokeBorder(tint.opacity(0.30), lineWidth: 0.75) }
+            .overlay { cardShape.fill(tint.opacity(0.06)) }
+            .overlay { cardShape.strokeBorder(tint.opacity(0.42), lineWidth: 0.75) }
             .padding(.horizontal, inset)
             .frame(height: 22)
             .offset(y: y)

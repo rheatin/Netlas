@@ -996,10 +996,10 @@ struct ProjectEditorSheet: View {
             if let notice = sideSyncStatusNotice {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(Color.accentColor)
                     Text(notice)
-                        .font(.system(size: 11.5))
+                        .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                 }
@@ -1010,10 +1010,6 @@ struct ProjectEditorSheet: View {
                     Color.accentColor.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
-                }
             }
 
             if !showFinancials {
@@ -1039,7 +1035,7 @@ struct ProjectEditorSheet: View {
 
                     if substantiveConflicts.count > 3 {
                         Text("另有 \(substantiveConflicts.count - 3) 项冲突，保存前请复核")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1213,7 +1209,7 @@ struct ProjectEditorSheet: View {
         if let suggested = suggestedFinancialDirection, suggested != financialDirection {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(.orange)
                 Text("当事人阵营对应收付方向为「\(suggested.label)」，当前保留「\(financialDirection?.label ?? "未定")」")
                     .font(.system(size: 11))
@@ -1230,7 +1226,7 @@ struct ProjectEditorSheet: View {
                     suggestedFinancialDirection = nil
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.captionCompact.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -1256,11 +1252,11 @@ struct ProjectEditorSheet: View {
                 Toggle(isOn: $flipPaymentNodeDirections) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("保存时同步翻转本案 \(paymentNodeCount) 个款项节点的收付方向（应收 ↔ 应付）")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(NetlasTheme.TypeScale.bodySmallMedium)
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("与本次案件修改同帧落盘，可使用 ⌘Z 一并撤销。")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1522,7 +1518,7 @@ struct ProjectEditorSheet: View {
 
                     if lawyerSoftHints.count > 3 {
                         Text("另有 \(lawyerSoftHints.count - 3) 条律师关联提示")
-                            .font(.system(size: 10.5))
+                            .font(NetlasTheme.TypeScale.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1606,10 +1602,6 @@ struct ProjectEditorSheet: View {
             Color.primary.opacity(0.03),
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
         .padding(.vertical, 2)
     }
 
@@ -1619,7 +1611,7 @@ struct ProjectEditorSheet: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(caption)
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
             content()
         }
@@ -1636,7 +1628,7 @@ struct ProjectEditorSheet: View {
             .padding(.vertical, 3.5)
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(0.65),
+                NetlasTheme.Surface.input,
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .overlay {
@@ -1696,12 +1688,12 @@ struct ProjectEditorSheet: View {
         let parsed = Self.parseAmount(text.wrappedValue)
         return VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
             subCardInputSurface {
                 HStack(spacing: 4) {
                     Text("¥")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(.secondary)
                     TextField("", text: text, prompt: Text(prompt))
                         .labelsHidden()
@@ -2219,7 +2211,7 @@ private struct SubCardSelectButton<PopoverContent: View>: View {
             .padding(.horizontal, 7)
             .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
             .background(
-                Color(nsColor: .textBackgroundColor).opacity(isHovered || isPresented ? 0.80 : 0.65),
+                NetlasTheme.Surface.input,
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .overlay {

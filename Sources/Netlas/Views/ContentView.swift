@@ -27,6 +27,8 @@ struct ContentView: View {
     private let argSelectNode: String?
     /// 调试启动参数 -appearance light|dark：强制外观（截图矩阵用，不改系统设置）。
     private let argAppearance: String?
+    /// 调试启动参数 -demoUpdateToast YES（仅 -useSeed 时生效）：注入一条示例更新提示。
+    private let demoUpdateInfo: ReleaseInfo?
 
     private static func argValue(_ name: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
@@ -62,6 +64,17 @@ struct ContentView: View {
         }
         argSelectNode = Self.argValue("-selectNode")
         argAppearance = Self.argValue("-appearance")
+        if args.contains("-useSeed"), Self.argValue("-demoUpdateToast") == "YES" {
+            demoUpdateInfo = ReleaseInfo(
+                version: "0.6.0",
+                notes: "",
+                downloadURL: nil,
+                sha256: nil,
+                releasePageURL: nil
+            )
+        } else {
+            demoUpdateInfo = nil
+        }
     }
 
     var body: some View {
@@ -93,6 +106,52 @@ struct ContentView: View {
                 .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 .zIndex(5)
             }
+            .overlay(alignment: .bottomTrailing) {
+                let updateInfo = activeUpdateInfo
+                if updateInfo != nil || store.transientFeedback != nil {
+                    VStack(alignment: .trailing, spacing: NetlasTheme.Space.s8) {
+                        if let updateInfo {
+                            UpdateToast(
+                                info: updateInfo,
+                                onUpdate: {
+                                    store.workspaceSettingsTab = 3
+                                    store.showWorkspaceSettings = true
+                                    showUpdateToast = false
+                                },
+                                onLater: {
+                                    dismissedUpdateVersion = updateInfo.version
+                                    showUpdateToast = false
+                                }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        if let feedback = store.transientFeedback {
+                            ActionToastView(
+                                feedback: feedback,
+                                onUndo: { store.undo() },
+                                onAction: {
+                                    if feedback.action == .openChangelog {
+                                        store.workspaceSettingsTab = 3
+                                        store.showWorkspaceSettings = true
+                                        store.dismissFeedback()
+                                    }
+                                },
+                                onDismiss: { store.dismissFeedback() }
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    .padding(.bottom, isCanvasView ? 58 : 16)
+                    .padding(.trailing, 16)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
+                    .zIndex(40)
+                    .onHover { store.setFeedbackHovered($0) }
+                    .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
+                    .animation(NetlasTheme.Motion.panel, value: showUpdateToast)
+                    .animation(NetlasTheme.Motion.panel, value: updateInfo?.id)
+                }
+            }
+            .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
             .frame(minWidth: 560, minHeight: 500)
         }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -100,7 +159,11 @@ struct ContentView: View {
         .frame(minWidth: 1100, minHeight: 700)
         .environment(\.showOnboardingTour, bindableStore.showOnboardingSheet)
         .onExitCommand {
-            store.selectedNodeID = nil
+            if store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
+            } else {
+                store.selectedNodeID = nil
+            }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -131,7 +194,7 @@ struct ContentView: View {
                     }
 
                     Button {
-                        _ = store.addNode()
+                        _ = store.requestNewNode()
                     } label: {
                         if let focusedID = store.focusedProjectID,
                            let focused = store.project(with: focusedID) {
@@ -147,7 +210,7 @@ struct ContentView: View {
                         Menu("新建节点到指定\(store.vocabulary.projectNoun)") {
                             ForEach(store.activeProjects) { project in
                                 Button(project.name) {
-                                    _ = store.addNode(projectID: project.id)
+                                    _ = store.requestNewNode(projectID: project.id)
                                 }
                             }
                         }
@@ -166,6 +229,11 @@ struct ContentView: View {
             UserDefaults.standard.set(newValue.rawValue, forKey: "netlas.lastView")
             if AppView.workspaceViews.contains(newValue) {
                 lastWorkspaceView = newValue
+            }
+        }
+        .onChange(of: store.selectedNodeID) { _, newValue in
+            if newValue != nil, store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
             }
         }
         .onChange(of: store.requestedView) { _, _ in
@@ -189,6 +257,18 @@ struct ContentView: View {
             if onboardingVersion < 1, !shouldSkipOnboarding {
                 currentView = .network
                 store.showOnboardingSheet = true
+            }
+            if demoUpdateInfo != nil {
+                showUpdateToast = true
+            }
+            if let upgraded = updater.consumeUpgradedVersionIfNeeded() {
+                store.showFeedback(
+                    icon: "sparkles",
+                    tint: .accentColor,
+                    message: "Netlas \(upgraded) 已更新",
+                    action: .openChangelog,
+                    duration: 8.0
+                )
             }
             consumeRequestedView()
             if store.didFallbackToSeed { showSeedAlert = true }
@@ -256,31 +336,8 @@ struct ContentView: View {
                 .zIndex(60)
             }
         }
-        .overlay(alignment: .bottom) {
-            if showUpdateToast,
-               case .available(let info) = updater.state,
-               dismissedUpdateVersion != info.version {
-                UpdateToast(
-                    info: info,
-                    onUpdate: {
-                        store.workspaceSettingsTab = 3
-                        store.showWorkspaceSettings = true
-                        showUpdateToast = false
-                    },
-                    onLater: {
-                        dismissedUpdateVersion = info.version
-                        showUpdateToast = false
-                    }
-                )
-                .padding(.horizontal, 24)
-                .padding(.bottom, isCanvasView ? 56 : 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .zIndex(40)
-            }
-        }
         .animation(.snappy(duration: 0.16), value: store.showQuickJump)
         .animation(.snappy(duration: 0.18), value: bindableStore.showOnboardingSheet)
-        .animation(.spring(response: 0.36, dampingFraction: 0.86), value: showUpdateToast)
         .onPreferenceChange(OnboardingTourAnchorKey.self) { anchors in
             onboardingAnchors = anchors
         }
@@ -339,6 +396,21 @@ struct ContentView: View {
             || args.contains("-appearance")
             || args.contains("-perfLedger")
             || args.contains("-perfScroll")
+            || args.contains("-demoNewNodeSheet")
+            || args.contains("-demoNewNodeDrawer")
+            || args.contains("-demoUpdateToast")
+            || args.contains("-demoUpdateTab")
+    }
+
+    private var activeUpdateInfo: ReleaseInfo? {
+        guard showUpdateToast else { return nil }
+        if let demoUpdateInfo, dismissedUpdateVersion != demoUpdateInfo.version {
+            return demoUpdateInfo
+        }
+        if case .available(let info) = updater.state, dismissedUpdateVersion != info.version {
+            return info
+        }
+        return nil
     }
 
     private func handleUpdateStateChange(_ state: UpdateState) {
@@ -347,6 +419,24 @@ struct ContentView: View {
             if dismissedUpdateVersion != info.version {
                 showUpdateToast = true
             }
+        case .upToDate(let current):
+            showUpdateToast = false
+            store.showFeedback(
+                icon: "checkmark.circle.fill",
+                tint: NetlasTheme.Semantic.info.foreground,
+                message: "当前已是最新版本 \(current)",
+                canUndo: false,
+                duration: 3.0
+            )
+        case .error(let message):
+            showUpdateToast = false
+            store.showFeedback(
+                icon: "exclamationmark.triangle.fill",
+                tint: NetlasTheme.Semantic.warning.foreground,
+                message: "检查更新失败：\(message)",
+                canUndo: false,
+                duration: 4.0
+            )
         default:
             showUpdateToast = false
         }
@@ -360,6 +450,10 @@ struct ContentView: View {
 
     /// 工具栏按钮与菜单 ⌘⌥I 共用的 Inspector 显隐逻辑。
     private func toggleInspector() {
+        if store.pendingNewNodeDraft != nil {
+            store.cancelNewNodeDraft()
+            return
+        }
         if let selected = store.selectedNodeID {
             lastInspectorNodeID = selected
             store.selectedNodeID = nil
@@ -383,6 +477,11 @@ struct ContentView: View {
         }
         if let rawTab = Self.argValue("-openSettingsTab"), let tab = Int(rawTab), (0...3).contains(tab) {
             store.workspaceSettingsTab = tab
+            store.showWorkspaceSettings = true
+        }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-useSeed"), Self.argValue("-demoUpdateTab") == "YES" {
+            store.workspaceSettingsTab = 3
             store.showWorkspaceSettings = true
         }
         if let argSelectNode,
@@ -464,7 +563,7 @@ private struct DetailTopBanners: View {
             .padding(.horizontal, NetlasTheme.Space.s12)
             .padding(.top, NetlasTheme.Space.s4)
             .frame(maxWidth: .infinity, alignment: .center)
-            .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+            .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
         }
     }
 
@@ -568,6 +667,7 @@ private struct InspectorSlideBridge: View {
         InspectorSlideHost(
             store: store,
             selectedNodeID: store.selectedNodeID,
+            pendingNewNodeDraft: store.pendingNewNodeDraft,
             width: InspectorLayoutMetrics.clampedWidth(inspectorWidth),
             onWidthCommit: { finalWidth in
                 inspectorWidth = Double(InspectorLayoutMetrics.clampedWidth(finalWidth))
@@ -586,8 +686,11 @@ private struct InspectorToggleButton: View {
     @Binding var lastInspectorNodeID: UUID?
 
     var body: some View {
+        let isOpen = store.isInspectorOpen
         Button {
-            if let selected = store.selectedNodeID {
+            if store.pendingNewNodeDraft != nil {
+                store.cancelNewNodeDraft()
+            } else if let selected = store.selectedNodeID {
                 lastInspectorNodeID = selected
                 store.selectedNodeID = nil
             } else if let lastInspectorNodeID,
@@ -597,6 +700,6 @@ private struct InspectorToggleButton: View {
         } label: {
             Label("节点详情", systemImage: "sidebar.trailing")
         }
-        .help("显示或收起节点详情")
+        .help(isOpen ? "收起右侧节点详情" : "显示或收起节点详情")
     }
 }

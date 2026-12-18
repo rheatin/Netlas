@@ -100,7 +100,7 @@ struct CaseLedgerImportSheet: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(payload.fileName)
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(NetlasTheme.TypeScale.monoCaption)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -135,15 +135,11 @@ struct CaseLedgerImportSheet: View {
                 .foregroundStyle(tint)
                 .monospacedDigit()
             Text(title)
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 52)
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(tint.opacity(0.14), lineWidth: 1)
-        }
     }
 
     // MARK: - Options
@@ -152,7 +148,7 @@ struct CaseLedgerImportSheet: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Text("我方主体")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .lineLimit(1)
                     .frame(width: 78, alignment: .leading)
                 TextField(
@@ -165,7 +161,7 @@ struct CaseLedgerImportSheet: View {
 
             HStack(spacing: 8) {
                 Text("我方简称/别名")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .lineLimit(1)
                     .frame(width: 78, alignment: .leading)
                 TextField(
@@ -178,7 +174,7 @@ struct CaseLedgerImportSheet: View {
 
             HStack(spacing: 8) {
                 Text("导入方式")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .lineLimit(1)
                     .frame(width: 78, alignment: .leading)
 
@@ -236,10 +232,6 @@ struct CaseLedgerImportSheet: View {
             Color.primary.opacity(0.035),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-        }
     }
 
     // MARK: - Anomaly Review Checklist
@@ -264,11 +256,11 @@ struct CaseLedgerImportSheet: View {
                         selectedAnomalyKind = nil
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 } else {
                     Text("点击下方分类可筛选对应异常行")
-                        .font(.system(size: 10.5))
+                        .font(NetlasTheme.TypeScale.caption)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -289,12 +281,12 @@ struct CaseLedgerImportSheet: View {
                                 .fill(tint)
                                 .frame(width: 6, height: 6)
                             Text(anomalyShortLabel(entry.kind))
-                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                                .font(NetlasTheme.TypeScale.caption.weight(isSelected ? .semibold : .medium))
                                 .foregroundStyle(isSelected ? tint : .primary)
                                 .lineLimit(1)
                             Spacer(minLength: 2)
                             Text("\(entry.count)")
-                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(tint)
                         }
@@ -369,7 +361,7 @@ struct CaseLedgerImportSheet: View {
     private func warningsBanner(_ warnings: [String]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label("导入提示", systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
                 .foregroundStyle(.orange)
             ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
                 Text(warning)
@@ -405,7 +397,7 @@ struct CaseLedgerImportSheet: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Text("案件预览")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.bodySemibold)
 
                 if let selectedAnomalyKind {
                     let tint = anomalyTint(selectedAnomalyKind)
@@ -414,7 +406,7 @@ struct CaseLedgerImportSheet: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text("已按「\(anomalyShortLabel(selectedAnomalyKind))」筛选")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(NetlasTheme.TypeScale.caption)
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
                         }
@@ -457,10 +449,6 @@ struct CaseLedgerImportSheet: View {
                 Color.primary.opacity(0.025),
                 in: RoundedRectangle(cornerRadius: 9, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 1)
-            }
         }
     }
 
@@ -483,7 +471,7 @@ struct CaseLedgerImportSheet: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 Text(row.archiveNumber ?? "无档案号")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
 
                 badge(merges ? "合并" : "新建", tint: merges ? .orange : .blue)
@@ -508,7 +496,7 @@ struct CaseLedgerImportSheet: View {
             }
 
             Text(row.caseName)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(NetlasTheme.TypeScale.bodySemibold)
                 .lineLimit(1)
 
             if !row.proceedings.isEmpty {
@@ -518,23 +506,23 @@ struct CaseLedgerImportSheet: View {
                     ?? row.proceedings.last?.caseNumber.trimmedNonEmpty
                 let summaryLine = currentDocket.map { "\(stageChain)  ·  \($0)" } ?? stageChain
                 Text(summaryLine)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
 
             Text(partySummary(row.parties))
-                .font(.system(size: 10.5))
+                .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
             if !row.riskHighlights.isEmpty {
                 HStack(alignment: .top, spacing: 4) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9.5))
+                        .font(NetlasTheme.TypeScale.captionCompact)
                         .padding(.top, 1.5)
                     Text("风险提示：" + row.riskHighlights.joined(separator: "；"))
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(NetlasTheme.TypeScale.caption)
                         .lineLimit(2)
                 }
                 .foregroundStyle(.red)
@@ -563,7 +551,7 @@ struct CaseLedgerImportSheet: View {
                                 .frame(width: 5, height: 5)
                                 .padding(.top, 4.5)
                             Text(anomaly.message)
-                                .font(.system(size: 10.5))
+                                .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -584,7 +572,7 @@ struct CaseLedgerImportSheet: View {
 
     private func badge(_ text: String, tint: Color, maxWidth: CGFloat? = nil) -> some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .medium))
+            .font(NetlasTheme.TypeScale.captionCompact)
             .foregroundStyle(tint)
             .lineLimit(1)
             .truncationMode(.tail)

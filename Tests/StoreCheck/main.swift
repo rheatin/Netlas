@@ -9315,6 +9315,122 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         }
         return nil
     }
+
+    // MARK: - Section 43: Explicit New Node Confirmation Draft & Sheet Flow
+    let newNodeStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("newnode-confirm-data.json")),
+        useSeedOnly: true
+    )
+    if let seedProject = newNodeStore.data.projects.first,
+       let existingPred = newNodeStore.data.nodes.first(where: { $0.projectID == seedProject.id }) {
+        let nodesBefore = newNodeStore.data.nodes.count
+        let linksBefore = newNodeStore.data.links.count
+        let revisionBefore = newNodeStore.dataRevision
+
+        newNodeStore.selectedNodeID = nil
+        let openedWithoutSelection = newNodeStore.requestNewNode(projectID: seedProject.id)
+        let inspectorOpensOnDraft = openedWithoutSelection
+            && newNodeStore.selectedNodeID == nil
+            && newNodeStore.isInspectorOpen
+        newNodeStore.cancelNewNodeDraft()
+        let inspectorClosesOnCancel = newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.selectedNodeID == nil
+            && !newNodeStore.isInspectorOpen
+        let draftOnlyDidNotMutate = newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+
+        newNodeStore.selectedNodeID = existingPred.id
+
+        let opened = newNodeStore.requestNewNode(projectID: seedProject.id)
+        let draftRequested = newNodeStore.pendingNewNodeDraft
+        let requestPureUI = opened
+            && draftRequested != nil
+            && draftRequested?.predecessorNodeID == existingPred.id
+            && draftRequested?.predecessorTitle == existingPred.title
+            && draftRequested?.linkToPredecessor == true
+            && newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+            && newNodeStore.dataRevision == revisionBefore
+
+        newNodeStore.cancelNewNodeDraft()
+        let cancelClean = newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+
+        _ = newNodeStore.requestNewNode(projectID: seedProject.id)
+        var blankDraft = newNodeStore.pendingNewNodeDraft
+        blankDraft?.title = "   \n  "
+        let blankCommitRejected: Bool = {
+            guard let blankDraft else { return false }
+            return newNodeStore.commitNewNodeDraft(blankDraft) == nil
+        }()
+        let blankDidNotMutate = blankCommitRejected
+            && newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+
+        var validDraft = newNodeStore.pendingNewNodeDraft
+        let startDate = makeDate(2026, 12, 20, hour: 9, minute: 30)
+        let endDate = makeDate(2026, 12, 22, hour: 17, minute: 0)
+        validDraft?.title = "  一审举证期限  "
+        validDraft?.deadlineKind = .statutory
+        validDraft?.start = startDate
+        validDraft?.end = endDate
+        validDraft?.includesTime = true
+        validDraft?.linkToPredecessor = true
+        validDraft?.notes = "提交证据清单"
+        let createdNode: Node? = validDraft.flatMap { newNodeStore.commitNewNodeDraft($0) }
+        let createdLink = createdNode.flatMap { node in
+            newNodeStore.data.links.first {
+                $0.sourceNodeID == existingPred.id && $0.targetNodeID == node.id
+            }
+        }
+        let commitOK = createdNode != nil
+            && createdNode?.title == "一审举证期限"
+            && createdNode?.deadlineKind == .statutory
+            && createdNode?.start == startDate
+            && createdNode?.end == endDate
+            && createdNode?.includesTime == true
+            && createdNode?.notes == "提交证据清单"
+            && createdLink?.kind == .dependency
+            && newNodeStore.selectedNodeID == createdNode?.id
+            && newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.data.nodes.count == nodesBefore + 1
+            && newNodeStore.data.links.count == linksBefore + 1
+            && newNodeStore.transientFeedback?.canUndo == true
+            && newNodeStore.transientFeedback?.message.contains("已创建节点「一审举证期限」") == true
+        let inspectorStaysOpenOnCommit = newNodeStore.isInspectorOpen
+            && newNodeStore.pendingNewNodeDraft == nil
+            && newNodeStore.selectedNodeID == createdNode?.id
+
+        newNodeStore.undo()
+        let nodeRemoved = createdNode.map { newNodeStore.node(with: $0.id) == nil } ?? false
+        let linkRemoved = createdNode.map { node in
+            !newNodeStore.data.links.contains { $0.targetNodeID == node.id }
+        } ?? false
+        let undoClean = nodeRemoved
+            && linkRemoved
+            && newNodeStore.data.nodes.count == nodesBefore
+            && newNodeStore.data.links.count == linksBefore
+
+        check("43.1 requestNewNode 仅打开 pendingNewNodeDraft，不改变 nodes/links/dataRevision", requestPureUI)
+        check("43.2 cancelNewNodeDraft 清空草稿且不改变 nodes/links", cancelClean)
+        check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", blankDidNotMutate)
+        check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退",
+              commitOK && undoClean)
+        check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据",
+              inspectorOpensOnDraft && inspectorClosesOnCancel && draftOnlyDidNotMutate && inspectorStaysOpenOnCommit)
+        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0",
+              ReleaseChangelog.latest.version == "0.6.0"
+              && !ReleaseChangelog.latest.highlights.isEmpty
+              && UpdateService.isNewerVersion("0.6.0", than: "0.5.0"))
+    } else {
+        check("43.1 requestNewNode 仅打开 pendingNewNodeDraft，不改变 nodes/links/dataRevision", false)
+        check("43.2 cancelNewNodeDraft 清空草稿且不改变 nodes/links", false)
+        check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", false)
+        check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退", false)
+        check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据", false)
+        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0", false)
+    }
     _ = anchorNow
 }
 

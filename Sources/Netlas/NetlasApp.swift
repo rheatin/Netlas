@@ -75,6 +75,10 @@ struct NetlasApp: App {
                     store.showWorkspaceSettings = true
                     updater.checkForUpdates()
                 }
+                Button("版本更新内容…") {
+                    store.workspaceSettingsTab = 3
+                    store.showWorkspaceSettings = true
+                }
                 Button("偏好设置与行业模板…") {
                     store.workspaceSettingsTab = 0
                     store.showWorkspaceSettings = true
@@ -106,7 +110,7 @@ struct NetlasApp: App {
             }
 
             CommandMenu("项目与节点") {
-                Button("新建节点") { _ = store.addNode() }
+                Button("新建节点") { _ = store.requestNewNode() }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(store.data.projects.isEmpty)
                 Button(store.vocabulary.newProjectTitle) { store.showNewProjectSheet = true }

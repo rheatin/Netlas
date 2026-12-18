@@ -792,17 +792,24 @@ struct SidebarView: View {
         .onboardingTourAnchor(.multiSelect)
     }
 
+    private func compactCaseNumber(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+    }
+
     private func caseRowSubtitle(for project: Project) -> String? {
-        let primary = project.effectiveCaseNumber
+        let rawPrimary = project.effectiveCaseNumber
             ?? project.businessProject.trimmedNonEmpty
             ?? project.effectiveCourt
+        let compactPrimary = rawPrimary.map(compactCaseNumber) ?? ""
         if let archive = project.archiveNumber.trimmedNonEmpty {
-            if let primary {
-                return "\(archive) · \(primary)"
+            var primary = compactPrimary
+            let yearPrefix = "(\(archive.prefix(4)))"
+            if archive.prefix(4).allSatisfy(\.isNumber), primary.hasPrefix(yearPrefix) {
+                primary.removeFirst(yearPrefix.count)
             }
-            return archive
+            return primary.isEmpty ? archive : "\(archive) · \(primary)"
         }
-        return primary
+        return compactPrimary.isEmpty ? nil : compactPrimary
     }
 
     private func activeCaseRow(
@@ -831,7 +838,7 @@ struct SidebarView: View {
                 store.toggleCaseSelection(project.id)
             },
             onCreateNode: {
-                _ = store.addNode(projectID: project.id)
+                _ = store.requestNewNode(projectID: project.id)
             },
             onEdit: {
                 store.editingProjectID = project.id
@@ -962,14 +969,6 @@ private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
                         : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
             )
-            .overlay {
-                Capsule().strokeBorder(
-                    isActive
-                        ? Color.accentColor.opacity(0.38)
-                        : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                    lineWidth: 1
-                )
-            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1013,12 +1012,6 @@ private struct SidebarActiveFilterChip: View {
             .background(
                 Capsule().fill(Color.accentColor.opacity(isHovered ? 0.18 : 0.11))
             )
-            .overlay {
-                Capsule().strokeBorder(
-                    Color.accentColor.opacity(isHovered ? 0.42 : 0.28),
-                    lineWidth: 1
-                )
-            }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1383,10 +1376,6 @@ private struct SidebarFilterPopover: View {
                 NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-            }
         }
     }
 
@@ -1701,15 +1690,6 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
                     : (isHovered || isPresented ? NetlasTheme.Surface.surfaceRaised : NetlasTheme.Surface.surfaceSubtle)),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(
-                        isActive
-                            ? Color.accentColor.opacity(0.38)
-                            : (isHovered || isPresented ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle),
-                        lineWidth: 1
-                    )
-            }
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1764,12 +1744,6 @@ private struct SidebarBottomIconButton: View {
                 .background(
                     Circle().fill(isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
                 )
-                .overlay {
-                    Circle().strokeBorder(
-                        isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle,
-                        lineWidth: 1
-                    )
-                }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2014,20 +1988,31 @@ private struct SidebarActiveCaseRow: View {
     }
 
     private var rowHelpText: String {
-        var meta: [String] = []
+        var identity: [String] = []
         if let archive = project.archiveNumber.trimmedNonEmpty {
-            meta.append("档案号：\(archive)")
+            identity.append("档案号：\(archive)")
+        }
+        if let caseNumber = project.effectiveCaseNumber?.trimmedNonEmpty {
+            identity.append("案号：\(caseNumber)")
+        }
+        if let court = project.effectiveCourt?.trimmedNonEmpty {
+            identity.append("法院：\(court)")
+        }
+        var context: [String] = []
+        if let stage = project.effectiveStageLabel {
+            context.append("阶段：\(stage)")
         }
         if let bp = project.businessProject.trimmedNonEmpty {
-            meta.append("项目：\(bp)")
-        }
-        if let stage = project.effectiveStageLabel {
-            meta.append("阶段：\(stage)")
+            context.append("项目：\(bp)")
         }
         let actionHint = isMultiSelectMode
             ? "单击加入或移出多选聚焦"
             : "单击聚焦此案；开启多选后单击即可加选，按住 Command 也可多选"
-        return meta.isEmpty ? actionHint : (meta.joined(separator: " · ") + "\n" + actionHint)
+        context.append(actionHint)
+        var lines = [project.name]
+        if !identity.isEmpty { lines.append(identity.joined(separator: " · ")) }
+        lines.append(context.joined(separator: " · "))
+        return lines.joined(separator: "\n")
     }
 
     var body: some View {

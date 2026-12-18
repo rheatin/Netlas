@@ -380,91 +380,100 @@ struct RelationGraphView: View {
 
     private var controlBar: some View {
         ViewThatFits(in: .horizontal) {
-            controlBarContent(showSummary: true, scrollableFilters: false)
-            controlBarContent(showSummary: false, scrollableFilters: false)
-            controlBarContent(showSummary: false, scrollableFilters: true)
+            unifiedControlBarPill(scrollable: false)
+            unifiedControlBarPill(scrollable: true)
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
-        .frame(height: 40)
-        .background(.regularMaterial)
-        .overlay(alignment: .bottom) {
-            Divider().opacity(0.55)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
+    }
+
+    private func unifiedControlBarPill(scrollable: Bool) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            unifiedControlBarContent(scrollable: scrollable)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .glassEffect(.regular, in: .capsule)
+                .overlay {
+                    Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         }
     }
 
-    private func controlBarContent(showSummary: Bool, scrollableFilters: Bool) -> some View {
-        HStack(spacing: 6) {
-            perspectivePicker
-            if scrollableFilters {
+    private var controlDivider: some View {
+        Rectangle()
+            .fill(NetlasTheme.Stroke.subtle)
+            .frame(width: 1, height: 16)
+    }
+
+    @ViewBuilder
+    private var relationBarControls: some View {
+        perspectivePicker
+        if isCaseMode {
+            controlDivider
+            scopePicker
+        }
+        controlDivider
+        layoutPicker
+        controlDivider
+        archiveToggle
+        if isCaseMode {
+            controlDivider
+            partyLinksToggle
+        }
+        controlDivider
+        linkKindMenu
+    }
+
+    @ViewBuilder
+    private func unifiedControlBarContent(scrollable: Bool) -> some View {
+        HStack(spacing: 8) {
+            if scrollable {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        if isCaseMode {
-                            scopePicker
-                        }
-                        layoutPicker
-                        archiveToggle
-                        if isCaseMode {
-                            partyLinksToggle
-                        }
-                        linkKindMenu
+                    HStack(spacing: 8) {
+                        relationBarControls
                     }
                 }
             } else {
-                if isCaseMode {
-                    scopePicker
-                }
-                layoutPicker
-                archiveToggle
-                if isCaseMode {
-                    partyLinksToggle
-                }
-                linkKindMenu
-                Spacer(minLength: 8)
-                if showSummary {
-                    scopeSummary
-                }
+                relationBarControls
             }
+            controlDivider
+            itemCountSummary
         }
     }
 
     private var perspectivePicker: some View {
-        Picker("视角", selection: perspectiveBinding) {
-            ForEach(RelationPerspective.allCases) { perspective in
-                Text(perspective == .project ? store.vocabulary.projectNoun : perspective.title)
-                    .tag(perspective)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .frame(width: 168)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: RelationPerspective.allCases.map { perspective in
+                .init(
+                    value: perspective,
+                    title: perspective == .project ? store.vocabulary.projectNoun : perspective.title
+                )
+            },
+            selection: perspectiveBinding
+        )
     }
 
     private var scopePicker: some View {
-        Picker("范围", selection: $includeAllCasesInProjectMode) {
-            Text("仅关联链路").tag(false)
-            Text("全盘\(store.vocabulary.projectNoun)").tag(true)
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .frame(width: 140)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: [
+                .init(value: false, title: "仅关联链路"),
+                .init(value: true, title: "全盘\(store.vocabulary.projectNoun)")
+            ],
+            selection: $includeAllCasesInProjectMode
+        )
     }
 
     private var layoutPicker: some View {
-        Picker("布局", selection: $layoutMode) {
-            ForEach(RelationLayoutMode.allCases) { mode in
-                Text(mode.title).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .frame(width: 96)
-        .fixedSize()
+        CapsuleSegmentedPicker(
+            items: RelationLayoutMode.allCases.map { mode in
+                .init(value: mode, title: mode.title)
+            },
+            selection: $layoutMode
+        )
     }
 
     private var archiveToggle: some View {
@@ -472,8 +481,9 @@ struct RelationGraphView: View {
             title: "穿透归档",
             leadingSystemImage: "archivebox",
             isActive: includeArchived,
-            accentColor: .orange,
-            iconColor: .orange
+            accentColor: Color.accentColor,
+            iconColor: Color.accentColor,
+            isFlush: true
         ) {
             includeArchived.toggle()
         }
@@ -486,7 +496,8 @@ struct RelationGraphView: View {
             leadingSystemImage: "person.2.fill",
             isActive: includePartyLinks,
             accentColor: .teal,
-            iconColor: .teal
+            iconColor: .teal,
+            isFlush: true
         ) {
             includePartyLinks.toggle()
         }
@@ -501,7 +512,8 @@ struct RelationGraphView: View {
             title: linkKindMenuTitle,
             leadingSystemImage: "line.3.horizontal.decrease.circle",
             isActive: isFiltered,
-            popoverMinWidth: 168
+            popoverMinWidth: 168,
+            isFlush: true
         ) { dismiss in
             CapsuleMenuOptionRow(
                 title: "全部类型",
@@ -549,12 +561,15 @@ struct RelationGraphView: View {
         return "\(allowedLinkKinds.count) 类关联"
     }
 
-    private var scopeSummary: some View {
-        Text("共 \(currentSubgraph()?.items.count ?? 0) 项 · 双指捏合自由缩放")
-            .font(NetlasTheme.TypeScale.captionRegular)
-            .foregroundStyle(.secondary)
+    private var itemCountSummary: some View {
+        let count = currentSubgraph()?.items.count ?? 0
+        return Text("\(count) 项")
+            .font(NetlasTheme.TypeScale.captionCompact)
+            .netlasNumeric()
+            .foregroundStyle(NetlasTheme.Text.secondary)
             .lineLimit(1)
             .fixedSize()
+            .help("共 \(count) 项 · 双指捏合或滚轮自由缩放")
     }
 
     private func hiddenArchiveBanner(count: Int) -> some View {
@@ -591,9 +606,6 @@ struct RelationGraphView: View {
             ),
             in: Capsule()
         )
-        .overlay {
-            Capsule().strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
-        }
         .padding(.horizontal, 14)
         .padding(.top, 8)
     }
@@ -680,7 +692,7 @@ struct RelationGraphView: View {
                             canZoomIn: zoom < 2.20 - 0.005
                         )
                         .padding(12)
-                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -846,9 +858,6 @@ struct RelationGraphView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-        }
         .allowsHitTesting(false)
     }
 
@@ -1246,9 +1255,6 @@ struct RelationGraphView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(background, in: Capsule())
-                    .overlay {
-                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                    }
                 Rectangle()
                     .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
@@ -1267,27 +1273,15 @@ struct RelationGraphView: View {
             let pillY = edgePillY(for: routed, placedByID: placedByID)
             let maxWidth = edgePillMaxWidth(for: routed, placedByID: placedByID)
 
-            HStack(spacing: 4) {
-                Image(systemName: routed.edge.kind.systemImage)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(accent)
-                Text(pillText(for: routed.edge))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(edgePillBackground, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(accent.opacity(0.55), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.10), radius: 4, y: 1.5)
-            .frame(maxWidth: maxWidth, alignment: .center)
+            RelationEdgeLabelView(
+                systemImage: routed.edge.kind.systemImage,
+                text: pillText(for: routed.edge),
+                expandedText: fullPillText(for: routed.edge),
+                accent: accent,
+                maxWidth: maxWidth
+            )
             .position(x: routed.labelPoint.x, y: pillY)
-            .zIndex(4)
-            .allowsHitTesting(false)
+            .zIndex(30)
         }
     }
 
@@ -1361,6 +1355,20 @@ struct RelationGraphView: View {
             return label
         }
         return "\(edge.linkCount) 处交集"
+    }
+
+    private func fullPillText(for edge: RelationEdge) -> String {
+        var parts: [String] = []
+        let relationTitle = edge.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        parts.append(relationTitle.isEmpty ? edge.kind.label : relationTitle)
+        if isCaseMode && edge.linkCount > 1 {
+            parts.append("\(edge.linkCount) 处交集")
+        }
+        let note = edge.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty {
+            parts.append(note)
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func pillAccent(for edge: RelationEdge) -> Color {
@@ -1451,14 +1459,10 @@ struct RelationGraphView: View {
         .padding(.horizontal, NetlasTheme.Space.s12)
         .padding(.vertical, NetlasTheme.Space.s8)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
         .allowsHitTesting(false)
     }
 }
@@ -1562,9 +1566,6 @@ private struct RelationCardView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(.regularMaterial, in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 0.75)
-                        }
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
                     role: .subtle,
@@ -1885,11 +1886,6 @@ private struct RelationCardView: View {
                 )
             } else if isHighlighted {
                 shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
-            } else {
-                shape.strokeBorder(
-                    Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08),
-                    lineWidth: 1
-                )
             }
         case .detail:
             if isCenter {
@@ -1901,11 +1897,6 @@ private struct RelationCardView: View {
                 )
             } else if isHighlighted {
                 shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
-            } else {
-                shape.strokeBorder(
-                    Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.08),
-                    lineWidth: 1
-                )
             }
         }
     }
@@ -1936,5 +1927,41 @@ extension RelationCardView: Equatable {
             && lhs.projectNoun == rhs.projectNoun
             && lhs.primaryLinkKind == rhs.primaryLinkKind
             && lhs.colorScheme == rhs.colorScheme
+    }
+}
+
+/// 关系图连线标签：静止时单行紧凑胶囊，悬停展开为完整类型 + 备注抬升卡片。
+private struct RelationEdgeLabelView: View {
+    let systemImage: String
+    let text: String
+    let expandedText: String
+    let accent: Color
+    let maxWidth: CGFloat
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let expanded = isHovered
+        let corner = expanded ? NetlasTheme.Radius.md : 11
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        HStack(alignment: expanded ? .top : .center, spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(expanded ? expandedText : text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(expanded ? nil : 1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: expanded)
+        }
+        .padding(.horizontal, expanded ? NetlasTheme.Space.s8 : 7)
+        .padding(.vertical, expanded ? NetlasTheme.Space.s6 : 3)
+        .frame(maxWidth: expanded ? 260 : maxWidth, alignment: .leading)
+        .background(NetlasTheme.Surface.surfaceRaised, in: shape)
+        .shadow(color: .black.opacity(expanded ? 0.18 : 0.10), radius: expanded ? 10 : 4, y: expanded ? 4 : 1.5)
+        .contentShape(shape)
+        .onHover { isHovered = $0 }
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
     }
 }

@@ -3,6 +3,57 @@ import SwiftUI
 import AppKit
 import Observation
 
+enum FeedbackAction: Equatable {
+    case none
+    case undo
+    case openChangelog
+}
+
+/// 轻量瞬时操作反馈（纯 UI 状态，不进入持久化数据，也不污染撤销栈）。
+struct TransientFeedback: Equatable, Identifiable {
+    let id: UUID
+    let icon: String
+    let tint: Color
+    let message: String
+    let canUndo: Bool
+    let action: FeedbackAction
+
+    init(
+        id: UUID = UUID(),
+        icon: String,
+        tint: Color = .accentColor,
+        message: String,
+        canUndo: Bool = false,
+        action: FeedbackAction = .none
+    ) {
+        self.id = id
+        self.icon = icon
+        self.tint = tint
+        self.message = message
+        self.canUndo = canUndo
+        self.action = action
+    }
+}
+
+/// 新建节点确认草稿（纯 UI 态：用户点「确认创建」前绝不写入 `data.nodes` / `data.links` 或磁盘）。
+struct NewNodeDraft: Identifiable, Equatable {
+    let id: UUID
+    var projectID: UUID
+    var title: String
+    var kind: NodeKind
+    var deadlineKind: DeadlineKind
+    var start: Date
+    var end: Date
+    var includesTime: Bool
+    var parentID: UUID?
+    var parentTitle: String?
+    var predecessorNodeID: UUID?
+    var predecessorTitle: String?
+    var linkToPredecessor: Bool
+    var proceedingID: UUID?
+    var notes: String
+}
+
 /// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
 struct ProjectEditorPartyInput {
     var existingPersonID: UUID?
@@ -100,6 +151,8 @@ final class AppStore {
     var relationFocus: RelationFocus?
     /// 是否显示全局快速定位浮层（⌘K）。
     var showQuickJump: Bool = false
+    /// 右下角瞬时操作反馈（纯 UI 状态；绝不递增 dataRevision、不落盘、不入撤销栈）。
+    var transientFeedback: TransientFeedback?
     /// 菜单 ⌘⌥I 触发节点详情显隐；ContentView 消费后按工具栏同一逻辑切换。
     var toggleInspectorTrigger: UInt64 = 0
     /// 是否显示行业模板 / 备份 / 更新设置。
@@ -116,6 +169,13 @@ final class AppStore {
     var pendingDemoReset: Bool = false
     /// 待确认清空当前工作区回到空白欢迎页。
     var pendingClearWorkspace: Bool = false
+    /// 待确认的新建节点草稿（纯 UI 态：不递增 dataRevision、不落盘、不入撤销栈）。
+    var pendingNewNodeDraft: NewNodeDraft?
+
+    /// 右侧 Inspector 抽屉当前是否应处于展开态（编辑已有节点或新建节点草稿）。
+    var isInspectorOpen: Bool {
+        pendingNewNodeDraft != nil || selectedNodeID != nil
+    }
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     var requestedView: AppView?
     /// 请求切回用户上次使用的工作台视图（如从人员库「筛选此人案件」返回时保留上次甘特/网络图/列表）。
@@ -152,6 +212,9 @@ final class AppStore {
     @ObservationIgnored private var lastUndoTime: Date = .distantPast
     @ObservationIgnored private var acknowledgedAlarmKeys: Set<String> = []
     @ObservationIgnored private var alarmTickerTask: Task<Void, Never>?
+    @ObservationIgnored private var feedbackDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var feedbackPaused = false
+    @ObservationIgnored private var pinsFeedbackForDemo = false
 
     // MARK: - O(1) 索引缓存（按 dataRevision 懒刷新）
 
@@ -291,6 +354,83 @@ final class AppStore {
         self.calendarAuthState = calendarSync.authorization
         configureReminderScheduler()
         syncRemindersAndBadge()
+        let args = ProcessInfo.processInfo.arguments
+        if self.useSeedOnly,
+           let index = args.firstIndex(of: "-demoToast"),
+           index + 1 < args.count,
+           args[index + 1] == "YES" {
+            pinsFeedbackForDemo = true
+            transientFeedback = TransientFeedback(
+                icon: "trash",
+                tint: Color.red,
+                message: "已删除节点「一审举证期限」",
+                canUndo: true
+            )
+        }
+        if self.useSeedOnly {
+            let demoNewNodeFlags = ["-demoNewNodeSheet", "-demoNewNodeDrawer"]
+            if demoNewNodeFlags.contains(where: { flag in
+                guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return false }
+                return args[index + 1] == "YES"
+            }) {
+                _ = requestNewNode()
+            }
+        }
+    }
+
+    // MARK: - 瞬时操作反馈
+
+    func showFeedback(
+        icon: String,
+        tint: Color = .accentColor,
+        message: String,
+        canUndo: Bool = false,
+        action: FeedbackAction = .none,
+        duration: Double = 4.0
+    ) {
+        feedbackDismissTask?.cancel()
+        feedbackPaused = false
+        transientFeedback = TransientFeedback(
+            icon: icon,
+            tint: tint,
+            message: message,
+            canUndo: canUndo,
+            action: action
+        )
+        if duration > 0 {
+            scheduleFeedbackDismiss(after: duration)
+        }
+    }
+
+    func setFeedbackHovered(_ hovered: Bool) {
+        guard transientFeedback != nil else {
+            feedbackPaused = false
+            return
+        }
+        if hovered {
+            feedbackPaused = true
+            feedbackDismissTask?.cancel()
+        } else if feedbackPaused {
+            feedbackPaused = false
+            scheduleFeedbackDismiss(after: 2.0)
+        }
+    }
+
+    func dismissFeedback() {
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = nil
+        feedbackPaused = false
+        transientFeedback = nil
+    }
+
+    private func scheduleFeedbackDismiss(after seconds: Double) {
+        guard !pinsFeedbackForDemo else { return }
+        feedbackDismissTask?.cancel()
+        feedbackDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            guard !Task.isCancelled else { return }
+            self?.dismissFeedback()
+        }
     }
 
     private func configureReminderScheduler() {
@@ -336,6 +476,13 @@ final class AppStore {
         lastUndoTime = .distantPast
         validateSelections()
         save()
+        showFeedback(
+            icon: "arrow.uturn.backward",
+            tint: Color.blue,
+            message: "已撤销",
+            canUndo: false,
+            duration: 2.0
+        )
     }
 
     func redo() {
@@ -348,6 +495,13 @@ final class AppStore {
         lastUndoTime = .distantPast
         validateSelections()
         save()
+        showFeedback(
+            icon: "arrow.uturn.forward",
+            tint: Color.blue,
+            message: "已重做",
+            canUndo: false,
+            duration: 2.0
+        )
     }
 
     private func recordUndoSnapshot(coalescingKey: String? = nil) {
@@ -587,6 +741,12 @@ final class AppStore {
         data.savedCaseGroups.append(group)
         focusedCaseGroupID = nil
         save()
+        showFeedback(
+            icon: "square.stack.3d.up.fill",
+            tint: Color.accentColor,
+            message: "已保存案件集「\(trimmed)」",
+            canUndo: false
+        )
         return group
     }
 
@@ -619,6 +779,12 @@ final class AppStore {
             clearCaseSelection()
         }
         save()
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: "已删除案件集「\(group.name)」",
+            canUndo: true
+        )
     }
 
     static let canonicalStageCategories: [String] = [
@@ -929,6 +1095,10 @@ final class AppStore {
 
     /// 菜单 ⌘⌥I：请求切换节点详情（Inspector）显隐。
     func requestToggleInspector() {
+        if pendingNewNodeDraft != nil {
+            cancelNewNodeDraft()
+            return
+        }
         toggleInspectorTrigger &+= 1
     }
 
@@ -1933,6 +2103,7 @@ final class AppStore {
         }
 
         if let index = targetIndex {
+            let previousStatus = data.projects[index].caseStatus
             var project = data.projects[index]
             project.name = trimmedName
             project.color = input.color
@@ -1969,6 +2140,22 @@ final class AppStore {
             }
             recordEditorCustomColor(customHex)
             save()
+            if project.caseStatus != previousStatus {
+                let message: String
+                if project.caseStatus.isArchivedEquivalent {
+                    message = "已归档「\(project.name)」"
+                } else if previousStatus.isArchivedEquivalent {
+                    message = "已恢复「\(project.name)」"
+                } else {
+                    message = "「\(project.name)」已设为\(project.caseStatus.label)"
+                }
+                showFeedback(
+                    icon: "archivebox",
+                    tint: Color.blue,
+                    message: message,
+                    canUndo: true
+                )
+            }
             return project
         }
 
@@ -1996,6 +2183,12 @@ final class AppStore {
         recordEditorCustomColor(customHex)
         selectedProjectID = project.id
         save()
+        showFeedback(
+            icon: "folder.badge.plus",
+            tint: Color.accentColor,
+            message: "已新建「\(project.name)」",
+            canUndo: true
+        )
         return project
     }
 
@@ -3028,9 +3221,31 @@ final class AppStore {
     }
 
     func setStatus(_ nodeID: UUID, _ status: NodeStatus) {
-        guard var node = node(with: nodeID) else { return }
+        guard var node = node(with: nodeID), node.status != status else { return }
+        let title = node.title
         node.status = status
         updateNode(node)
+        if status == .done {
+            showFeedback(
+                icon: "checkmark.circle.fill",
+                tint: Color.green,
+                message: "已完成「\(title)」",
+                canUndo: true
+            )
+        } else {
+            showFeedback(
+                icon: status.systemImage,
+                tint: status.color,
+                message: "「\(title)」已设为\(status.label)",
+                canUndo: true
+            )
+        }
+    }
+
+    /// 列表键盘导航用：切换节点完成态（统一由 `setStatus` 给出反馈）。
+    func toggleNodeDone(_ nodeID: UUID) {
+        guard let node = node(with: nodeID) else { return }
+        setStatus(nodeID, node.status == .done ? .notStarted : .done)
     }
 
     /// 甘特拖拽改期的原子入口：里程碑归并为单日，无变化不落撤销帧。
@@ -3041,10 +3256,25 @@ final class AppStore {
         let existing = data.nodes[index]
         let normalizedEnd = existing.isMilestone ? start : max(start, end)
         guard existing.start != start || existing.end != normalizedEnd else { return }
+        let oldStart = existing.start
+        let title = existing.title
         recordUndoSnapshot()
         data.nodes[index].start = start
         data.nodes[index].end = normalizedEnd
         save()
+        let calendar = Calendar.current
+        let dayDelta = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: oldStart),
+            to: calendar.startOfDay(for: start)
+        ).day ?? 0
+        let deltaText = dayDelta == 0 ? "同日" : (dayDelta > 0 ? "+\(dayDelta)天" : "\(dayDelta)天")
+        showFeedback(
+            icon: "calendar.badge.clock",
+            tint: .accentColor,
+            message: "已改期「\(title)」(\(deltaText))",
+            canUndo: true
+        )
     }
 
     /// 批量改状态：至多一帧撤销、一次落盘；完成态仍按同一条 `notifyOnSourceDone` 逻辑触发联动告警。
@@ -3063,6 +3293,12 @@ final class AppStore {
             }
         }
         save()
+        showFeedback(
+            icon: "checkmark.circle.fill",
+            tint: status == .done ? Color.green : Color.accentColor,
+            message: "已更新 \(indices.count) 个节点状态",
+            canUndo: true
+        )
     }
 
     /// 批量顺延：保留时分，里程碑保持单日；零天或无可改节点直接返回。
@@ -3082,6 +3318,12 @@ final class AppStore {
             data.nodes[index].end = shifted.end
         }
         save()
+        showFeedback(
+            icon: "calendar.badge.clock",
+            tint: .accentColor,
+            message: "已顺延 \(indices.count) 个节点",
+            canUndo: true
+        )
     }
 
     /// 批量删除：与 `deleteNode` 保持同一级联语义（不删磁盘原件），一帧撤销可整体恢复。
@@ -3116,6 +3358,12 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: "已删除 \(targetIDs.count) 个节点",
+            canUndo: true
+        )
     }
 
     /// 一个节点刚变为 `.done` 时的跨案/下游联动告警（幂等防重，批处理与单条编辑共用）。
@@ -3145,6 +3393,122 @@ final class AppStore {
                 )
             )
         }
+    }
+
+    /// 请求打开新建节点确认草稿（点击任何「新建节点 / 添加子任务 / 添加条件分支」入口）。
+    /// 纯 UI 状态：不改动 `data.nodes` / `data.links`，不落盘。
+    @discardableResult
+    func requestNewNode(projectID: UUID? = nil, parent: Node? = nil, kind: NodeKind = .task) -> Bool {
+        let candidates: [UUID?] = [
+            parent?.projectID,
+            projectID,
+            focusedProjectID,
+            selectedProjectID,
+            activeProjects.first?.id,
+            data.projects.first?.id,
+        ]
+        guard let pid = candidates.compactMap({ $0 }).first(where: { project(with: $0) != nil }),
+              let targetProject = project(with: pid) else { return false }
+
+        let cal = Calendar.current
+        let start: Date
+        let end: Date
+        if let parent {
+            let parentDay = cal.startOfDay(for: parent.end)
+            start = cal.date(byAdding: .day, value: 1, to: parentDay) ?? parent.end
+            end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        } else {
+            let today = cal.startOfDay(for: Date())
+            start = today
+            end = today
+        }
+
+        let predecessor: Node? = {
+            guard parent == nil, let selected = selectedNodeID else { return nil }
+            return node(with: selected)
+        }()
+
+        let parentProceedingID: UUID? = parent?.proceedingID.flatMap { id in
+            targetProject.proceedings.contains(where: { $0.id == id }) ? id : nil
+        }
+        let proceedingID = parentProceedingID ?? targetProject.proceedings.last?.id
+
+        pendingNewNodeDraft = NewNodeDraft(
+            id: UUID(),
+            projectID: pid,
+            title: "",
+            kind: kind,
+            deadlineKind: .planned,
+            start: start,
+            end: end,
+            includesTime: parent == nil,
+            parentID: parent?.id,
+            parentTitle: parent?.title,
+            predecessorNodeID: predecessor?.id,
+            predecessorTitle: predecessor?.title,
+            linkToPredecessor: predecessor != nil,
+            proceedingID: proceedingID,
+            notes: ""
+        )
+        return true
+    }
+
+    @discardableResult
+    func commitNewNodeDraft(_ draft: NewNodeDraft) -> Node? {
+        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty,
+              let targetProject = project(with: draft.projectID) else { return nil }
+
+        let normalizedEnd = draft.kind == .milestone ? draft.start : max(draft.start, draft.end)
+        let validProceedingID = draft.proceedingID.flatMap { id in
+            targetProject.proceedings.contains(where: { $0.id == id }) ? id : nil
+        }
+        let validParentID = draft.parentID.flatMap { id in
+            node(with: id) != nil ? id : nil
+        }
+
+        recordUndoSnapshot()
+        let node = Node(
+            title: trimmedTitle,
+            projectID: draft.projectID,
+            kind: draft.kind,
+            status: .notStarted,
+            start: draft.start,
+            end: normalizedEnd,
+            includesTime: draft.includesTime,
+            deadlineKind: draft.deadlineKind,
+            parentID: validParentID,
+            notes: draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.notes,
+            proceedingID: validProceedingID
+        )
+        data.nodes.append(node)
+        if draft.linkToPredecessor,
+           let predID = draft.predecessorNodeID,
+           self.node(with: predID) != nil {
+            data.links.append(
+                NodeLink(
+                    sourceNodeID: predID,
+                    targetNodeID: node.id,
+                    kind: .dependency,
+                    note: "",
+                    notifyOnSourceDone: false
+                )
+            )
+        }
+        pendingNewNodeDraft = nil
+        selectedNodeID = node.id
+        save()
+        showFeedback(
+            icon: "plus.circle.fill",
+            tint: .accentColor,
+            message: "已创建节点「\(node.title)」",
+            canUndo: true
+        )
+        return node
+    }
+
+    func cancelNewNodeDraft() {
+        pendingNewNodeDraft = nil
     }
 
     /// 新建节点。若当前无任何项目或显式传入的 projectID 不存在，返回 nil 且不写入孤儿节点。
@@ -3233,6 +3597,7 @@ final class AppStore {
     }
 
     func deleteNode(_ nodeID: UUID) {
+        let title = node(with: nodeID)?.title
         recordUndoSnapshot()
         data.nodes.removeAll { $0.id == nodeID }
         for i in data.nodes.indices where data.nodes[i].parentID == nodeID {
@@ -3252,6 +3617,13 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        let message = title.map { "已删除节点「\($0)」" } ?? "已删除节点"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     // MARK: - 文档与卷宗
@@ -3616,6 +3988,7 @@ final class AppStore {
     /// 删除人员：连同其在各项目的当事人引用、经办人员引用、以及涉及他的人员关系一并移除。
     /// 调用方（UI）须先向用户列出受影响案件并取得确认。
     func deletePerson(id: UUID) {
+        let name = person(id: id)?.name
         recordUndoSnapshot()
         data.persons.removeAll { $0.id == id }
         for index in data.projects.indices {
@@ -3633,6 +4006,13 @@ final class AppStore {
             relationFocus = nil
         }
         save()
+        let message = name.map { "已删除人员「\($0)」" } ?? "已删除人员"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     /// 涉及某人的全部关系（出入两个方向）。
@@ -3661,6 +4041,7 @@ final class AppStore {
 
     func toggleArchiveProject(_ projectID: UUID) {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let name = data.projects[index].name
         recordUndoSnapshot()
         data.projects[index].caseStatus = data.projects[index].caseStatus == .closed ? .active : .closed
         if data.projects[index].isArchived {
@@ -3668,10 +4049,18 @@ final class AppStore {
             let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
             activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
         }
+        let isArchived = data.projects[index].isArchived
         save()
+        showFeedback(
+            icon: "archivebox",
+            tint: Color.blue,
+            message: isArchived ? "已归档「\(name)」" : "已恢复「\(name)」",
+            canUndo: true
+        )
     }
 
     func deleteProject(_ projectID: UUID) {
+        let name = project(with: projectID)?.name
         recordUndoSnapshot()
         let removedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
         data.nodes.removeAll { $0.projectID == projectID }
@@ -3713,6 +4102,13 @@ final class AppStore {
         }
         if editingProjectID == projectID { editingProjectID = nil }
         save()
+        let message = name.map { "已删除「\($0)」" } ?? "已删除\(vocabulary.projectNoun)"
+        showFeedback(
+            icon: "trash",
+            tint: Color.red,
+            message: message,
+            canUndo: true
+        )
     }
 
     // MARK: - 关联连线与联动提醒变更
@@ -3736,6 +4132,12 @@ final class AppStore {
         )
         data.links.append(link)
         save()
+        showFeedback(
+            icon: "link.badge.plus",
+            tint: Color.accentColor,
+            message: "已建立关联",
+            canUndo: true
+        )
         return link
     }
 
@@ -3764,6 +4166,12 @@ final class AppStore {
         data.links.removeAll { $0.id == linkID }
         data.triggeredAlerts.removeAll { $0.linkID == linkID }
         save()
+        showFeedback(
+            icon: "link.badge.minus",
+            tint: Color.secondary,
+            message: "已移除关联",
+            canUndo: true
+        )
     }
 
     func resolveAlert(_ alertID: UUID) {

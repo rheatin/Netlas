@@ -86,10 +86,6 @@ struct InlineColorPicker: View {
         }
         .frame(height: 118)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-        }
         .accessibilityLabel("饱和度与明度取色区")
     }
 
@@ -121,10 +117,6 @@ struct InlineColorPicker: View {
         }
         .frame(height: 14)
         .clipShape(Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 1)
-        }
         .accessibilityLabel("色相条")
     }
 
@@ -145,13 +137,13 @@ struct InlineColorPicker: View {
 
             HStack(spacing: 3) {
                 Text("#")
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(.secondary)
                 TextField(text: $hexText, prompt: Text("RRGGBB")) {
                     EmptyView()
                 }
                 .textFieldStyle(.plain)
-                    .font(.system(size: 12.5, design: .monospaced))
+                    .font(.system(size: 13, design: .monospaced))
                     .frame(width: 52)
                     .focused($hexFocused)
                     .onSubmit { commitHex() }
@@ -232,7 +224,7 @@ struct InlineColorPicker: View {
         if !recentHexes.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 Text("最近用过")
-                    .font(.system(size: 10.5))
+                    .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(.secondary)
                 HStack(alignment: .center, spacing: 8) {
                     ForEach(recentHexes, id: \.self) { hex in

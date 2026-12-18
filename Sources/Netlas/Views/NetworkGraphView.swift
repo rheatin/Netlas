@@ -32,7 +32,7 @@ struct NetworkGraphView: View {
 
     private var effectiveInspectorInset: CGFloat {
         InspectorLayoutMetrics.effectiveInset(
-            isOpen: store.selectedNodeID != nil,
+            isOpen: store.isInspectorOpen,
             storedWidth: inspectorWidth
         )
     }
@@ -224,7 +224,7 @@ struct NetworkGraphView: View {
 
                     LegendView()
                         .padding(12)
-                        .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil, extra: 176)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen, extra: 176)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -237,7 +237,7 @@ struct NetworkGraphView: View {
                     )
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                     .padding(.trailing, 14)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
@@ -269,7 +269,7 @@ struct NetworkGraphView: View {
                         canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                     )
                     .padding(12)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
                 .overlay(alignment: .top) {
                     TimelineOffscreenCueBar(
@@ -303,7 +303,7 @@ struct NetworkGraphView: View {
                         }
                     )
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .inspectorTrailingPadding(isOpen: store.selectedNodeID != nil)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetworkLayout.axisHeight + 10)
                 }
                 .overlay {
@@ -440,10 +440,6 @@ struct NetworkGraphView: View {
         .padding(.vertical, 3.5)
         .frame(maxWidth: 172)
         .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(accent.opacity(0.75), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.12), radius: 4, y: 1.5)
     }
 
@@ -911,10 +907,6 @@ private struct NetworkFloatingLaneHeaders: View {
             NetlasTheme.Surface.surfaceRaised,
             in: Capsule()
         )
-        .overlay {
-            Capsule()
-                .strokeBorder(project.displayColor.opacity(0.42), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.14), radius: 4, y: 1.5)
     }
 }

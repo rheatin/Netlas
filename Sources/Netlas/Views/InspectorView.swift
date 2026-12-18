@@ -441,8 +441,27 @@ private struct InspectorBasicInfoCard: View {
     @Binding var scopeDraft: String
     @Binding var notesDraft: String
 
-    @State private var showKindPopover = false
     @State private var showStatusPopover = false
+
+    private var kindBinding: Binding<NodeKind> {
+        Binding(
+            get: { node.kind },
+            set: { newKind in
+                guard node.kind != newKind else { return }
+                inspectorUpdateNode(store, nodeID: nodeID) { $0.kind = newKind }
+            }
+        )
+    }
+
+    private var deadlineKindBinding: Binding<DeadlineKind> {
+        Binding(
+            get: { node.deadlineKind },
+            set: { newKind in
+                guard node.deadlineKind != newKind else { return }
+                inspectorUpdateNode(store, nodeID: nodeID) { $0.deadlineKind = newKind }
+            }
+        )
+    }
 
     var body: some View {
         InspectorCard("基本信息") {
@@ -454,18 +473,7 @@ private struct InspectorBasicInfoCard: View {
                     .onSubmit { commitTitle() }
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    showKindPopover = true
-                } label: {
-                    InspectorSelectPill(systemImage: node.kind.systemImage, text: node.kind.label)
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .popover(isPresented: $showKindPopover, arrowEdge: .bottom) {
-                    kindPicker
-                }
-
+            HStack(spacing: NetlasTheme.Space.s8) {
                 Button {
                     showStatusPopover = true
                 } label: {
@@ -481,34 +489,39 @@ private struct InspectorBasicInfoCard: View {
                     statusPicker
                 }
 
+                CapsuleFilterToggle(
+                    title: node.status == .done ? "已完成" : "标记完成",
+                    leadingSystemImage: node.status == .done ? "checkmark.circle.fill" : "checkmark.circle",
+                    isActive: node.status == .done,
+                    accentColor: NetlasTheme.Semantic.success.foreground,
+                    iconColor: NetlasTheme.Semantic.success.foreground
+                ) {
+                    store.setStatus(nodeID, node.status == .done ? .inProgress : .done)
+                }
+                .help(node.status == .done ? "取消完成，恢复为进行中" : "一键标记此节点为已完成")
+
                 Spacer(minLength: 0)
             }
 
             VStack(alignment: .leading, spacing: 5) {
+                InspectorFieldLabel(text: "节点类型")
+                CapsuleSegmentedPicker(
+                    items: NodeKind.allCases.map { .init(value: $0, title: $0.label) },
+                    selection: kindBinding
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
                 InspectorFieldLabel(text: "期限性质")
-                HStack(spacing: 2) {
-                    ForEach(DeadlineKind.allCases) { kind in
-                        let isActive = node.deadlineKind == kind
-                        Button {
-                            inspectorUpdateNode(store, nodeID: nodeID) { $0.deadlineKind = kind }
-                        } label: {
-                            Text(store.vocabulary.deadlineLabel(for: kind))
-                                .font(NetlasTheme.TypeScale.bodySmallMedium)
-                                .lineLimit(1)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    isActive ? Color.accentColor.opacity(0.18) : Color.clear,
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(isActive ? .primary : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(NetlasTheme.Control.fill, in: Capsule())
-                .fixedSize()
+                CapsuleSegmentedPicker(
+                    items: DeadlineKind.allCases.map {
+                        .init(value: $0, title: store.vocabulary.deadlineLabel(for: $0))
+                    },
+                    selection: deadlineKindBinding,
+                    accentColor: node.deadlineKind == .statutory
+                        ? NetlasTheme.Semantic.warning.foreground
+                        : .accentColor
+                )
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -545,24 +558,11 @@ private struct InspectorBasicInfoCard: View {
         }
     }
 
-    private var kindPicker: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(NodeKind.allCases) { kind in
-                InspectorPickerRow(systemImage: kind.systemImage, label: kind.label, isSelected: node.kind == kind) {
-                    inspectorUpdateNode(store, nodeID: nodeID) { $0.kind = kind }
-                    showKindPopover = false
-                }
-            }
-        }
-        .padding(6)
-        .frame(width: 180)
-    }
-
     private var statusPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(NodeStatus.allCases) { status in
                 InspectorPickerRow(systemImage: status.systemImage, label: status.label, isSelected: node.status == status, tint: status.color) {
-                    inspectorUpdateNode(store, nodeID: nodeID) { $0.status = status }
+                    store.setStatus(nodeID, status)
                     showStatusPopover = false
                 }
             }
@@ -927,19 +927,18 @@ private struct InspectorDateRow: View {
 
     private func stepDateButton(_ label: String, days: Int) -> some View {
         Button(label) {
-            inspectorUpdateNode(store, nodeID: nodeID) { node in
-                let calendar = Calendar.current
-                if field == .start {
-                    let nextStart = calendar.date(byAdding: .day, value: days, to: node.start) ?? node.start
-                    node.start = nextStart
-                    if node.end < node.start {
-                        node.end = node.start
-                    }
-                } else {
-                    let nextEnd = calendar.date(byAdding: .day, value: days, to: node.end) ?? node.end
-                    node.end = max(node.start, nextEnd)
-                }
+            guard let current = store.node(with: nodeID) else { return }
+            let calendar = Calendar.current
+            var nextStart = current.start
+            var nextEnd = current.end
+            if field == .start {
+                nextStart = calendar.date(byAdding: .day, value: days, to: current.start) ?? current.start
+                if nextEnd < nextStart { nextEnd = nextStart }
+            } else {
+                nextEnd = calendar.date(byAdding: .day, value: days, to: current.end) ?? current.end
+                nextEnd = max(current.start, nextEnd)
             }
+            store.rescheduleNode(nodeID, start: nextStart, end: nextEnd)
         }
         .buttonStyle(.plain)
         .font(NetlasTheme.TypeScale.caption)
@@ -1500,13 +1499,6 @@ private struct InspectorDocumentsCard: View {
                     NetlasTheme.Surface.surfaceSubtle,
                     in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 )
-                .overlay {
-                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                        .strokeBorder(
-                            NetlasTheme.Stroke.standard,
-                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                        )
-                }
 
                 Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
                     .font(.caption2)

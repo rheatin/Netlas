@@ -190,7 +190,7 @@ struct OnboardingTourView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("\(stepIndex + 1) / \(OnboardingTourStep.allCases.count)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -203,7 +203,7 @@ struct OnboardingTourView: View {
                 .font(.system(size: 15, weight: .semibold))
 
             Text(step.message)
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -230,10 +230,6 @@ struct OnboardingTourView: View {
         // 高度由内容撑开（上/下留白一致），不再固定 168pt 导致底部大片空白。
         .frame(width: rect.width, alignment: .topLeading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
         .offset(x: rect.minX, y: rect.minY)
     }
@@ -242,7 +238,7 @@ struct OnboardingTourView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("\(stepIndex + 1) / \(OnboardingTourStep.allCases.count)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -253,7 +249,7 @@ struct OnboardingTourView: View {
             Text(step.title)
                 .font(.system(size: 15, weight: .semibold))
             Text(step.message)
-                .font(.system(size: 11.5))
+                .font(NetlasTheme.TypeScale.bodySmall)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -278,10 +274,6 @@ struct OnboardingTourView: View {
         .padding(18)
         .frame(width: 360, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-        }
         .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
         .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
     }

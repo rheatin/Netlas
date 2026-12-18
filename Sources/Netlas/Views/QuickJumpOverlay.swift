@@ -83,10 +83,6 @@ struct QuickJumpOverlay: View {
                 .frame(maxHeight: 460)
                 .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous)
-                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-                }
                 .shadow(color: .black.opacity(0.28), radius: 26, y: 12)
                 .onKeyPress(.downArrow) {
                     moveSelection(by: 1, rows: currentRows())
@@ -197,9 +193,6 @@ struct QuickJumpOverlay: View {
                     .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                     .foregroundStyle(NetlasTheme.Text.secondary)
                 Spacer()
-                Text("↑↓ 选择 · ↩ 定位 · esc 关闭")
-                    .font(NetlasTheme.TypeScale.captionRegular)
-                    .foregroundStyle(NetlasTheme.Text.tertiary)
             }
             .padding(.horizontal, NetlasTheme.Space.s16)
             .padding(.top, NetlasTheme.Space.s8)
@@ -238,6 +231,19 @@ struct QuickJumpOverlay: View {
                     }
                 }
             }
+
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle)
+                .frame(height: 0.5)
+
+            HStack {
+                Text("↑↓ 选择 · ↩ 跳转 · Esc 关闭")
+                    .font(NetlasTheme.TypeScale.captionCompact)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                Spacer()
+            }
+            .padding(.horizontal, NetlasTheme.Space.s16)
+            .frame(height: 24)
         }
     }
 

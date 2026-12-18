@@ -2035,7 +2035,7 @@ private struct SidebarActiveCaseRow: View {
             leadingBadge
 
             VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
-                // 第 1 行：案件名 + 右侧计数（悬停切换为快捷操作）
+                // 第 1 行：案件名 + 右侧计数（悬停原地切为两枚紧致图标，不改行高、不包实白大胶囊）
                 HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
                     Text(project.name)
                         .font(NetlasTheme.TypeScale.bodyMedium)
@@ -2057,6 +2057,7 @@ private struct SidebarActiveCaseRow: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .frame(minHeight: 20)
 
                 // 第 2 行：副标题（案号/档案号）+ 克制状态胶囊
                 HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
@@ -2158,34 +2159,35 @@ private struct SidebarActiveCaseRow: View {
         HStack(spacing: NetlasTheme.Space.s2) {
             Button(action: onCreateNode) {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
                 role: .ghost,
-                shape: .circle
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
             ))
             .help("在「\(project.name)」新建节点")
 
             Button(action: onEdit) {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
                 role: .ghost,
-                shape: .circle
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
             ))
             .help("编辑案件信息")
         }
         .foregroundStyle(NetlasTheme.Text.secondary)
-        .padding(.horizontal, NetlasTheme.Space.s4)
-        .padding(.vertical, NetlasTheme.Space.s2)
-        .background(NetlasTheme.Surface.surfaceRaised, in: Capsule())
+        .fixedSize()
         .transition(.opacity)
-        .animation(NetlasTheme.Motion.hover, value: isHovered)
     }
 }
 

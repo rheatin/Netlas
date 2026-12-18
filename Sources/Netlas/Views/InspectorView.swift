@@ -1025,7 +1025,7 @@ private struct InspectorChecklistCard: View {
                         .font(.system(size: 15))
                         .foregroundStyle(trimmedTitle.isEmpty ? NetlasTheme.Text.tertiary : Color.accentColor)
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
                 .disabled(trimmedTitle.isEmpty)
                 .help("添加子动作")
             }
@@ -1365,7 +1365,7 @@ private struct InspectorReminderRow: View {
                             .font(NetlasTheme.TypeScale.body)
                             .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
                     .fixedSize()
                     .popover(isPresented: $showSnoozePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1396,7 +1396,7 @@ private struct InspectorReminderRow: View {
                             .font(NetlasTheme.TypeScale.body)
                             .foregroundStyle(NetlasTheme.Semantic.success.foreground)
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
                     .help("标记提醒已处理")
                 }
 
@@ -1715,7 +1715,7 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "eye")
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
             .disabled(url == nil)
             .help("Quick Look 预览")
 
@@ -1724,7 +1724,7 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "folder")
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
             .disabled(url == nil)
             .help("在 Finder 中显示")
 
@@ -2552,7 +2552,7 @@ private struct InspectorLinkRow: View {
                         .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s4))
                 .help("编辑此关联")
 
                 Button {

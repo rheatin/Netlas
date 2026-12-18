@@ -391,21 +391,27 @@ enum NetlasButtonShape {
 struct NetlasInteractiveButtonStyle: ButtonStyle {
     var role: NetlasButtonRole = .ghost
     var shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md)
-    var horizontalPadding: CGFloat = NetlasTheme.Space.s8
-    var verticalPadding: CGFloat = NetlasTheme.Space.s4
+    var horizontalPadding: CGFloat
+    var verticalPadding: CGFloat
     var fillsWidth: Bool = false
 
     init(
         role: NetlasButtonRole = .ghost,
         shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md),
-        horizontalPadding: CGFloat = NetlasTheme.Space.s8,
-        verticalPadding: CGFloat = NetlasTheme.Space.s4,
+        horizontalPadding: CGFloat? = nil,
+        verticalPadding: CGFloat? = nil,
         fillsWidth: Bool = false
     ) {
         self.role = role
         self.shape = shape
-        self.horizontalPadding = horizontalPadding
-        self.verticalPadding = verticalPadding
+        if case .circle = shape {
+            let pad = horizontalPadding ?? verticalPadding ?? 0
+            self.horizontalPadding = pad
+            self.verticalPadding = verticalPadding ?? pad
+        } else {
+            self.horizontalPadding = horizontalPadding ?? NetlasTheme.Space.s8
+            self.verticalPadding = verticalPadding ?? NetlasTheme.Space.s4
+        }
         self.fillsWidth = fillsWidth
     }
 
@@ -503,7 +509,9 @@ private struct NetlasInteractiveButtonBody: View {
             return NetlasTheme.Semantic.overdue.border
         case .destructiveGhost:
             return isActive ? NetlasTheme.Semantic.overdue.border : nil
-        case .ghost, .subtle:
+        case .subtle:
+            return isActive ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle
+        case .ghost:
             return nil
         }
     }

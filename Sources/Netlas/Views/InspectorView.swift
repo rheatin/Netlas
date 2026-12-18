@@ -203,14 +203,15 @@ private struct InspectorHeaderBar: View {
             Spacer(minLength: NetlasTheme.Space.s6)
 
             Button(action: onClose) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14))
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(NetlasTheme.Text.secondary)
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
-                horizontalPadding: NetlasTheme.Space.s4,
-                verticalPadding: NetlasTheme.Space.s2
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 5,
+                verticalPadding: 5
             ))
             .help("收起节点详情")
         }
@@ -995,10 +996,14 @@ private struct InspectorChecklistCard: View {
                         store.deleteChecklistItem(nodeID: nodeID, itemID: item.id)
                     } label: {
                         Image(systemName: "trash")
-                            .font(NetlasTheme.TypeScale.bodySmall)
-                            .foregroundStyle(NetlasTheme.Text.secondary)
+                            .font(.system(size: 11, weight: .semibold))
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(
+                        role: .destructiveGhost,
+                        shape: .circle,
+                        horizontalPadding: 4,
+                        verticalPadding: 4
+                    ))
                     .help("删除此子动作")
                 }
                 .padding(.vertical, 1)
@@ -1020,7 +1025,7 @@ private struct InspectorChecklistCard: View {
                         .font(.system(size: 15))
                         .foregroundStyle(trimmedTitle.isEmpty ? NetlasTheme.Text.tertiary : Color.accentColor)
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .disabled(trimmedTitle.isEmpty)
                 .help("添加子动作")
             }
@@ -1360,7 +1365,7 @@ private struct InspectorReminderRow: View {
                             .font(NetlasTheme.TypeScale.body)
                             .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                     .fixedSize()
                     .popover(isPresented: $showSnoozePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1370,7 +1375,8 @@ private struct InspectorReminderRow: View {
                                     showSnoozePopover = false
                                 }
                                 .buttonStyle(NetlasInteractiveButtonStyle(
-                                    cornerRadius: NetlasTheme.Radius.sm,
+                                    role: .ghost,
+                                    shape: .roundedRect(NetlasTheme.Radius.sm),
                                     horizontalPadding: NetlasTheme.Space.s8,
                                     verticalPadding: NetlasTheme.Space.s6,
                                     fillsWidth: true
@@ -1390,7 +1396,7 @@ private struct InspectorReminderRow: View {
                             .font(NetlasTheme.TypeScale.body)
                             .foregroundStyle(NetlasTheme.Semantic.success.foreground)
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                     .help("标记提醒已处理")
                 }
 
@@ -1398,10 +1404,14 @@ private struct InspectorReminderRow: View {
                     store.deleteReminder(nodeID: nodeID, ruleID: rule.id)
                 } label: {
                     Image(systemName: "trash")
-                        .font(NetlasTheme.TypeScale.bodySmall)
-                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .destructiveGhost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
+                ))
                 .help("删除此提醒")
             }
 
@@ -1705,7 +1715,7 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "eye")
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
             .disabled(url == nil)
             .help("Quick Look 预览")
 
@@ -1714,16 +1724,22 @@ private struct InspectorDocumentsCard: View {
             } label: {
                 Image(systemName: "folder")
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
             .disabled(url == nil)
             .help("在 Finder 中显示")
 
             Button {
                 store.deleteAttachment(nodeID: nodeID, attachmentID: attachment.id)
             } label: {
-                Image(systemName: "xmark.circle")
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .destructiveGhost,
+                shape: .circle,
+                horizontalPadding: 4,
+                verticalPadding: 4
+            ))
             .help("移除关联（不删除原件）")
         }
         .font(NetlasTheme.TypeScale.bodySmall)
@@ -2030,11 +2046,11 @@ private struct InspectorPaymentCard: View {
                                         amountText = ""
                                         commitAmount()
                                     } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(NetlasTheme.TypeScale.bodySmall)
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(.tertiary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                                     .help("清除金额")
                                 }
                             }
@@ -2536,17 +2552,21 @@ private struct InspectorLinkRow: View {
                         .font(NetlasTheme.TypeScale.bodySmall)
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
                 .help("编辑此关联")
 
                 Button {
                     store.deleteLink(link.id)
                 } label: {
                     Image(systemName: "trash")
-                        .font(NetlasTheme.TypeScale.bodySmall)
-                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .font(.system(size: 11, weight: .semibold))
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s4, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .destructiveGhost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
+                ))
                 .help("删除此关联")
             }
 
@@ -2617,11 +2637,11 @@ private struct InspectorDangerCard: View {
                     .font(NetlasTheme.TypeScale.bodySmallMedium)
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.xl,
+                role: .destructive,
+                shape: .capsule,
                 horizontalPadding: NetlasTheme.Space.s12,
                 verticalPadding: NetlasTheme.Space.s6
             ))
-            .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
             .confirmationDialog(
                 "删除「\(node.title)」？",
                 isPresented: $showDeleteConfirm,

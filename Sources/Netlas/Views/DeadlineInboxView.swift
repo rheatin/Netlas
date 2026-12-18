@@ -665,7 +665,8 @@ struct DeadlineInboxView: View {
                 .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.md,
+                role: .ghost,
+                shape: .roundedRect(NetlasTheme.Radius.md),
                 horizontalPadding: 0,
                 verticalPadding: 0
             ))
@@ -794,7 +795,8 @@ struct DeadlineInboxView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                role: .ghost,
+                shape: .roundedRect(NetlasTheme.Radius.sm),
                 horizontalPadding: 0,
                 verticalPadding: 0
             ))

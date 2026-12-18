@@ -92,11 +92,11 @@ struct WorkspaceSettingsSheet: View {
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 16))
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 5, verticalPadding: 5))
             .help("关闭设置")
         }
     }
@@ -125,7 +125,13 @@ struct WorkspaceSettingsSheet: View {
                     Button("清空为空白工作区…") {
                         showClearConfirm = true
                     }
-                    .controlSize(.small)
+                    .buttonStyle(NetlasInteractiveButtonStyle(
+                        role: .destructive,
+                        shape: .roundedRect(NetlasTheme.Radius.md),
+                        horizontalPadding: NetlasTheme.Space.s12,
+                        verticalPadding: NetlasTheme.Space.s6
+                    ))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
                     .disabled(store.data.projects.isEmpty)
                     Button("载入当前行业示范数据…") {
                         showDemoConfirm = true

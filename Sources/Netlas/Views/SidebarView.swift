@@ -342,14 +342,15 @@ struct SidebarView: View {
                 Button {
                     store.caseFilter.searchText = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(NetlasTheme.TypeScale.bodySmall)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.sm,
-                    horizontalPadding: NetlasTheme.Space.s2,
-                    verticalPadding: NetlasTheme.Space.s2
+                    role: .ghost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
                 ))
                 .help("清空筛选")
             }
@@ -407,7 +408,8 @@ struct SidebarView: View {
                     isMultiSelectMode = false
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    cornerRadius: NetlasTheme.Radius.sm,
+                    role: .ghost,
+                    shape: .roundedRect(NetlasTheme.Radius.sm),
                     horizontalPadding: NetlasTheme.Space.s6,
                     verticalPadding: NetlasTheme.Space.s4
                 ))
@@ -524,7 +526,7 @@ struct SidebarView: View {
                     store.clearCaseSelection()
                     isMultiSelectMode = false
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
@@ -533,7 +535,7 @@ struct SidebarView: View {
                 Button("完成") {
                     isMultiSelectMode = false
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
@@ -566,7 +568,7 @@ struct SidebarView: View {
                 store.clearCaseFocus()
                 isMultiSelectMode = false
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
             .font(NetlasTheme.TypeScale.caption.weight(.semibold))
             .foregroundStyle(Color.accentColor)
             .help("退出案件集，回到全部在办案件")
@@ -590,7 +592,8 @@ struct SidebarView: View {
             .foregroundStyle(Color.accentColor)
         }
         .buttonStyle(NetlasInteractiveButtonStyle(
-            cornerRadius: NetlasTheme.Radius.md,
+            role: .accent,
+            shape: .roundedRect(NetlasTheme.Radius.md),
             horizontalPadding: NetlasTheme.Space.s8,
             verticalPadding: NetlasTheme.Space.s4,
             fillsWidth: true
@@ -1083,7 +1086,7 @@ private struct SidebarFilterPopover: View {
                 Button("清空") {
                     clearPopoverCriteria()
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                 .font(NetlasTheme.TypeScale.bodySmallMedium)
                 .foregroundStyle(NetlasTheme.Text.secondary)
                 .help("清空弹窗内所有筛选维度")
@@ -1135,7 +1138,7 @@ private struct SidebarFilterPopover: View {
                         store.caseFilter.customStartDate = nil
                         store.caseFilter.customEndDate = nil
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                     .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
@@ -1257,11 +1260,11 @@ private struct SidebarFilterPopover: View {
                     Button {
                         date.wrappedValue = nil
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                     .help("清除\(label)")
                 }
             }
@@ -1308,7 +1311,7 @@ private struct SidebarFilterPopover: View {
                     Button("清空") {
                         store.caseFilter.personIDs.removeAll()
                     }
-                    .buttonStyle(NetlasInteractiveButtonStyle(cornerRadius: NetlasTheme.Radius.sm, horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                     .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(Color.accentColor)
                 }
@@ -1327,11 +1330,11 @@ private struct SidebarFilterPopover: View {
                     Button {
                         personSearchText = ""
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(NetlasTheme.Text.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                 }
             }
             .padding(.horizontal, 9)
@@ -2156,26 +2159,24 @@ private struct SidebarActiveCaseRow: View {
             Button(action: onCreateNode) {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 20, height: 18)
-                    .contentShape(Rectangle())
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
-                horizontalPadding: 0,
-                verticalPadding: 0
+                role: .ghost,
+                shape: .circle
             ))
             .help("在「\(project.name)」新建节点")
 
             Button(action: onEdit) {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 11))
-                    .frame(width: 20, height: 18)
-                    .contentShape(Rectangle())
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
-                horizontalPadding: 0,
-                verticalPadding: 0
+                role: .ghost,
+                shape: .circle
             ))
             .help("编辑案件信息")
         }

@@ -103,7 +103,8 @@ struct LegendView: View {
                 .foregroundStyle(NetlasTheme.Text.secondary)
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.md,
+                role: .subtle,
+                shape: .capsule,
                 horizontalPadding: NetlasTheme.Space.s8,
                 verticalPadding: NetlasTheme.Space.s4
             ))

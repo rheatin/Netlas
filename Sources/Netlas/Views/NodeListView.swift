@@ -308,7 +308,8 @@ struct NodeListView: View {
                 selectedNodeIDs = allSelected ? [] : visibleIDs
             }
             .buttonStyle(NetlasInteractiveButtonStyle(
-                cornerRadius: NetlasTheme.Radius.sm,
+                role: .ghost,
+                shape: .capsule,
                 horizontalPadding: NetlasTheme.Space.s6,
                 verticalPadding: NetlasTheme.Space.s2
             ))
@@ -355,8 +356,12 @@ struct NodeListView: View {
             Button("删除", role: .destructive) {
                 pendingBatchDelete = true
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .destructive,
+                shape: .capsule,
+                horizontalPadding: NetlasTheme.Space.s8,
+                verticalPadding: NetlasTheme.Space.s4
+            ))
             .disabled(activeSelectedIDs.isEmpty)
             .opacity(activeSelectedIDs.isEmpty ? 0.45 : 1)
         }
@@ -414,14 +419,15 @@ struct NodeListView: View {
                     Button {
                         searchText = ""
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(NetlasTheme.Text.secondary)
                     }
                     .buttonStyle(NetlasInteractiveButtonStyle(
-                        cornerRadius: NetlasTheme.Radius.sm,
-                        horizontalPadding: NetlasTheme.Space.s2,
-                        verticalPadding: NetlasTheme.Space.s2
+                        role: .ghost,
+                        shape: .circle,
+                        horizontalPadding: 4,
+                        verticalPadding: 4
                     ))
                 }
             }

@@ -174,14 +174,15 @@ struct QuickJumpOverlay: View {
                         query = ""
                         isSearchFocused = true
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(NetlasTheme.Text.secondary)
                     }
                     .buttonStyle(NetlasInteractiveButtonStyle(
-                        cornerRadius: NetlasTheme.Radius.sm,
-                        horizontalPadding: NetlasTheme.Space.s4,
-                        verticalPadding: NetlasTheme.Space.s2
+                        role: .ghost,
+                        shape: .circle,
+                        horizontalPadding: 4,
+                        verticalPadding: 4
                     ))
                     .help("清空搜索")
                 }

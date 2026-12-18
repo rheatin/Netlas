@@ -364,17 +364,70 @@ private struct NetlasNumericModifier: ViewModifier {
     }
 }
 
+/// 按钮语义角色：决定静止 / 悬停 / 按下三态的底色、描边与前景色。
+enum NetlasButtonRole {
+    /// 默认：图标 / 内联 / 关闭 / 菜单按钮。静止完全透明，仅悬停 / 按下出现中性底色。
+    case ghost
+    /// 独立次按钮：静止保留单层轻底（绝不放进已有胶囊容器内）。
+    case subtle
+    /// 主要建设性 CTA：清晰强调底色 + 强调前景。
+    case accent
+    /// 谨慎 / 解绑 / 半风险操作：暖琥珀底色 + 警示前景。
+    case warning
+    /// 显著破坏性 CTA：静止即柔红底 + 红描边 + 鲜明红字，悬停 / 按下加深。
+    case destructive
+    /// 行内破坏性图标按钮：静止透明（零方框！）但图标明确警示红，悬停 / 按下渐显圆形柔红底。
+    case destructiveGhost
+}
+
+/// 按钮几何形状。
+enum NetlasButtonShape {
+    case roundedRect(CGFloat)
+    case capsule
+    case circle
+}
+
 /// 可交互按钮的通用样式：自带悬停 / 按下反馈与柔和过渡，替代无反馈的 `.buttonStyle(.plain)`。
 struct NetlasInteractiveButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = NetlasTheme.Radius.md
+    var role: NetlasButtonRole = .ghost
+    var shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md)
     var horizontalPadding: CGFloat = NetlasTheme.Space.s8
     var verticalPadding: CGFloat = NetlasTheme.Space.s4
     var fillsWidth: Bool = false
 
+    init(
+        role: NetlasButtonRole = .ghost,
+        shape: NetlasButtonShape = .roundedRect(NetlasTheme.Radius.md),
+        horizontalPadding: CGFloat = NetlasTheme.Space.s8,
+        verticalPadding: CGFloat = NetlasTheme.Space.s4,
+        fillsWidth: Bool = false
+    ) {
+        self.role = role
+        self.shape = shape
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.fillsWidth = fillsWidth
+    }
+
+    init(
+        role: NetlasButtonRole = .ghost,
+        cornerRadius: CGFloat,
+        horizontalPadding: CGFloat = NetlasTheme.Space.s8,
+        verticalPadding: CGFloat = NetlasTheme.Space.s4,
+        fillsWidth: Bool = false
+    ) {
+        self.role = role
+        self.shape = .roundedRect(cornerRadius)
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.fillsWidth = fillsWidth
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         NetlasInteractiveButtonBody(
             configuration: configuration,
-            cornerRadius: cornerRadius,
+            role: role,
+            shape: shape,
             horizontalPadding: horizontalPadding,
             verticalPadding: verticalPadding,
             fillsWidth: fillsWidth
@@ -384,33 +437,119 @@ struct NetlasInteractiveButtonStyle: ButtonStyle {
 
 private struct NetlasInteractiveButtonBody: View {
     let configuration: ButtonStyleConfiguration
-    let cornerRadius: CGFloat
+    let role: NetlasButtonRole
+    let shape: NetlasButtonShape
     let horizontalPadding: CGFloat
     let verticalPadding: CGFloat
     let fillsWidth: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
+    private var isDark: Bool { colorScheme == .dark }
+    private var isActive: Bool { isHovered || configuration.isPressed }
+
+    private var resolvedShape: AnyShape {
+        switch shape {
+        case .roundedRect(let r):
+            return AnyShape(RoundedRectangle(cornerRadius: r, style: .continuous))
+        case .capsule:
+            return AnyShape(Capsule())
+        case .circle:
+            return AnyShape(Circle())
+        }
+    }
+
     private var fill: Color {
-        if configuration.isPressed { return NetlasTheme.Control.pressed }
-        if isHovered { return NetlasTheme.Control.hover }
-        return NetlasTheme.Control.fill
+        let pressed = configuration.isPressed
+        switch role {
+        case .ghost:
+            if pressed { return NetlasTheme.Control.pressed }
+            if isHovered { return NetlasTheme.Control.hover }
+            return .clear
+        case .subtle:
+            if pressed { return NetlasTheme.Control.pressed }
+            if isHovered { return NetlasTheme.Control.hover }
+            return NetlasTheme.Control.fill
+        case .accent:
+            if pressed { return Color.accentColor.opacity(isDark ? 0.34 : 0.24) }
+            if isHovered { return Color.accentColor.opacity(isDark ? 0.26 : 0.18) }
+            return Color.accentColor.opacity(isDark ? 0.18 : 0.12)
+        case .warning:
+            if pressed { return NetlasTheme.Semantic.warning.foreground.opacity(isDark ? 0.30 : 0.20) }
+            if isHovered { return NetlasTheme.Semantic.warning.foreground.opacity(isDark ? 0.22 : 0.14) }
+            return NetlasTheme.Semantic.warning.background
+        case .destructive:
+            if pressed { return Color.red.opacity(isDark ? 0.36 : 0.24) }
+            if isHovered { return Color.red.opacity(isDark ? 0.28 : 0.18) }
+            return NetlasTheme.Semantic.overdue.background
+        case .destructiveGhost:
+            if pressed { return Color.red.opacity(isDark ? 0.30 : 0.20) }
+            if isHovered { return NetlasTheme.Semantic.overdue.background }
+            return .clear
+        }
+    }
+
+    private var border: Color? {
+        switch role {
+        case .accent:
+            if isActive { return Color.accentColor.opacity(isDark ? 0.55 : 0.42) }
+            return Color.accentColor.opacity(isDark ? 0.36 : 0.24)
+        case .warning:
+            if isActive { return NetlasTheme.Semantic.warning.foreground.opacity(0.65) }
+            return NetlasTheme.Semantic.warning.border
+        case .destructive:
+            if isActive { return NetlasTheme.Semantic.overdue.foreground.opacity(0.65) }
+            return NetlasTheme.Semantic.overdue.border
+        case .destructiveGhost:
+            return isActive ? NetlasTheme.Semantic.overdue.border : nil
+        case .ghost, .subtle:
+            return nil
+        }
+    }
+
+    private var foreground: Color? {
+        switch role {
+        case .ghost, .subtle:
+            return nil
+        case .accent:
+            return Color.accentColor
+        case .warning:
+            return NetlasTheme.Semantic.warning.foreground
+        case .destructive:
+            return NetlasTheme.Semantic.overdue.foreground
+        case .destructiveGhost:
+            return isActive
+                ? NetlasTheme.Semantic.overdue.foreground
+                : NetlasTheme.Semantic.overdue.foreground.opacity(0.82)
+        }
     }
 
     var body: some View {
-        configuration.label
+        let resolvedShape = self.resolvedShape
+        let content = configuration.label
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(fill)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(NetlasTheme.Motion.hover, value: isHovered)
-            .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
-            .onHover { isHovered = $0 }
+
+        Group {
+            if let foreground {
+                content.foregroundStyle(foreground)
+            } else {
+                content
+            }
+        }
+        .background(resolvedShape.fill(fill))
+        .overlay {
+            if let border {
+                resolvedShape.stroke(border, lineWidth: 0.75)
+            }
+        }
+        .contentShape(resolvedShape)
+        .scaleEffect(configuration.isPressed ? 0.98 : 1)
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
+        .animation(NetlasTheme.Motion.hover, value: configuration.isPressed)
+        .onHover { isHovered = $0 }
     }
 }
 

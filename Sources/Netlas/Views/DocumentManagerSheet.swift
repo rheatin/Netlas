@@ -151,11 +151,11 @@ struct DocumentManagerSheet: View {
                     Button {
                         searchText = ""
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
                 }
             }
             .padding(.horizontal, 9)
@@ -512,6 +512,12 @@ private struct DocumentManagerRow: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .destructiveGhost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
+                ))
                 .help("移除关联（不删除原件）")
             }
             .buttonStyle(.plain)

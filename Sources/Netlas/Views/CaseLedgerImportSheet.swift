@@ -415,8 +415,8 @@ struct CaseLedgerImportSheet: View {
                         HStack(spacing: 4) {
                             Text("已按「\(anomalyShortLabel(selectedAnomalyKind))」筛选")
                                 .font(.system(size: 10.5, weight: .medium))
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 10))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
                         }
                         .foregroundStyle(tint)
                         .padding(.horizontal, 7)

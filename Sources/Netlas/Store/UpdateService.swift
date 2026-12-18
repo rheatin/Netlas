@@ -100,7 +100,29 @@ final class UpdateService: ObservableObject {
     }
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.6.0"
+    }
+
+    /// 升级后首次启动检测：返回新版本号（如 "0.6.0"）并更新已见版本；
+    /// 全新安装或 `-useSeed` 测试启动返回 nil 且不污染 UserDefaults。
+    func consumeUpgradedVersionIfNeeded() -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard !args.contains("-useSeed") else { return nil }
+        let defaults = UserDefaults.standard
+        let key = "netlas.lastSeenAppVersion"
+        let current = currentVersion
+        guard let lastSeen = defaults.string(forKey: key), !lastSeen.isEmpty else {
+            defaults.set(current, forKey: key)
+            return nil
+        }
+        if lastSeen != current, Self.isNewerVersion(current, than: lastSeen) {
+            defaults.set(current, forKey: key)
+            return current
+        }
+        if lastSeen != current {
+            defaults.set(current, forKey: key)
+        }
+        return nil
     }
 
     // MARK: - Pure helpers (StoreCheck-testable)

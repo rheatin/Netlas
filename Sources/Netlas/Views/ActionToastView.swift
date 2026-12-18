@@ -4,6 +4,7 @@ import SwiftUI
 struct ActionToastView: View {
     let feedback: TransientFeedback
     let onUndo: () -> Void
+    let onAction: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -20,7 +21,19 @@ struct ActionToastView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            if feedback.canUndo {
+            if feedback.action == .openChangelog {
+                Button(action: onAction) {
+                    Text("查看更新内容")
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .accent,
+                    shape: .capsule,
+                    horizontalPadding: NetlasTheme.Space.s8,
+                    verticalPadding: 3
+                ))
+                .help("打开版本更新内容")
+            } else if feedback.canUndo || feedback.action == .undo {
                 Button(action: onUndo) {
                     HStack(spacing: NetlasTheme.Space.s2) {
                         Image(systemName: "arrow.uturn.backward")

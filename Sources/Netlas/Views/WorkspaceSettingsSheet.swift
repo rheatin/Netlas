@@ -602,11 +602,82 @@ struct WorkspaceSettingsSheet: View {
                     updateStatusView
                 }
 
+                settingsCard(title: "版本更新内容", systemImage: "sparkles.rectangle.stack") {
+                    changelogEntryView(ReleaseChangelog.latest)
+                    let olderEntries = Array(ReleaseChangelog.entries.dropFirst())
+                    if !olderEntries.isEmpty {
+                        Divider().opacity(0.5)
+                        DisclosureGroup(
+                            "历史版本（\(olderEntries.map { "v\($0.version)" }.joined(separator: "、"))）"
+                        ) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(olderEntries) { entry in
+                                    changelogEntryView(entry)
+                                }
+                            }
+                            .padding(.top, 8)
+                        }
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                    }
+                }
+
                 Text("更新包会下载到临时目录并校验 SHA-256；仅当当前 App 位于可写 .app 包内时才会原地替换并重启。")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
             }
             .padding(20)
+        }
+    }
+
+    private var normalizedCurrentVersion: String {
+        var version = updater.currentVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if version.hasPrefix("v") || version.hasPrefix("V") {
+            version.removeFirst()
+        }
+        return version
+    }
+
+    private func changelogEntryView(_ entry: ReleaseChangelogEntry) -> some View {
+        let isCurrent = entry.version == normalizedCurrentVersion
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                NetlasPill(
+                    text: "v\(entry.version)",
+                    style: isCurrent ? .tinted(Color.accentColor) : .subtle,
+                    size: .compact
+                )
+                if isCurrent {
+                    NetlasPill(text: "当前版本", style: .tinted(Color.accentColor), size: .compact)
+                }
+                Spacer(minLength: 6)
+                Text(entry.date)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .monospacedDigit()
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+            }
+            Text(entry.headline)
+                .font(NetlasTheme.TypeScale.bodyMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(entry.highlights) { highlight in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            NetlasPill(text: highlight.category, style: .subtle, size: .compact)
+                            Text(highlight.title)
+                                .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                                .foregroundStyle(NetlasTheme.Text.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(highlight.detail)
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         }
     }
 
@@ -629,14 +700,23 @@ struct WorkspaceSettingsSheet: View {
                     .font(NetlasTheme.TypeScale.bodySmallSemibold)
                     .foregroundStyle(Color.accentColor)
                 if !info.notes.isEmpty {
-                    Text(info.notes)
-                        .font(NetlasTheme.TypeScale.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(6)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+                    ScrollView {
+                        Text(info.notes)
+                            .font(NetlasTheme.TypeScale.caption)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 160)
+                    .background(
+                        NetlasTheme.Surface.input,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                    }
                 }
                 Button("下载并安装更新") {
                     updater.downloadAndStage(info)

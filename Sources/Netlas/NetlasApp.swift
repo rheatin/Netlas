@@ -75,6 +75,10 @@ struct NetlasApp: App {
                     store.showWorkspaceSettings = true
                     updater.checkForUpdates()
                 }
+                Button("版本更新内容…") {
+                    store.workspaceSettingsTab = 3
+                    store.showWorkspaceSettings = true
+                }
                 Button("偏好设置与行业模板…") {
                     store.workspaceSettingsTab = 0
                     store.showWorkspaceSettings = true

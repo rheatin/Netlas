@@ -129,6 +129,13 @@ struct ContentView: View {
                             ActionToastView(
                                 feedback: feedback,
                                 onUndo: { store.undo() },
+                                onAction: {
+                                    if feedback.action == .openChangelog {
+                                        store.workspaceSettingsTab = 3
+                                        store.showWorkspaceSettings = true
+                                        store.dismissFeedback()
+                                    }
+                                },
                                 onDismiss: { store.dismissFeedback() }
                             )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -253,6 +260,15 @@ struct ContentView: View {
             }
             if demoUpdateInfo != nil {
                 showUpdateToast = true
+            }
+            if let upgraded = updater.consumeUpgradedVersionIfNeeded() {
+                store.showFeedback(
+                    icon: "sparkles",
+                    tint: .accentColor,
+                    message: "Netlas \(upgraded) 已更新",
+                    action: .openChangelog,
+                    duration: 8.0
+                )
             }
             consumeRequestedView()
             if store.didFallbackToSeed { showSeedAlert = true }
@@ -383,6 +399,7 @@ struct ContentView: View {
             || args.contains("-demoNewNodeSheet")
             || args.contains("-demoNewNodeDrawer")
             || args.contains("-demoUpdateToast")
+            || args.contains("-demoUpdateTab")
     }
 
     private var activeUpdateInfo: ReleaseInfo? {
@@ -460,6 +477,11 @@ struct ContentView: View {
         }
         if let rawTab = Self.argValue("-openSettingsTab"), let tab = Int(rawTab), (0...3).contains(tab) {
             store.workspaceSettingsTab = tab
+            store.showWorkspaceSettings = true
+        }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-useSeed"), Self.argValue("-demoUpdateTab") == "YES" {
+            store.workspaceSettingsTab = 3
             store.showWorkspaceSettings = true
         }
         if let argSelectNode,

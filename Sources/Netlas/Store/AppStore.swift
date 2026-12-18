@@ -3,6 +3,12 @@ import SwiftUI
 import AppKit
 import Observation
 
+enum FeedbackAction: Equatable {
+    case none
+    case undo
+    case openChangelog
+}
+
 /// 轻量瞬时操作反馈（纯 UI 状态，不进入持久化数据，也不污染撤销栈）。
 struct TransientFeedback: Equatable, Identifiable {
     let id: UUID
@@ -10,19 +16,22 @@ struct TransientFeedback: Equatable, Identifiable {
     let tint: Color
     let message: String
     let canUndo: Bool
+    let action: FeedbackAction
 
     init(
         id: UUID = UUID(),
         icon: String,
         tint: Color = .accentColor,
         message: String,
-        canUndo: Bool = false
+        canUndo: Bool = false,
+        action: FeedbackAction = .none
     ) {
         self.id = id
         self.icon = icon
         self.tint = tint
         self.message = message
         self.canUndo = canUndo
+        self.action = action
     }
 }
 
@@ -376,11 +385,18 @@ final class AppStore {
         tint: Color = .accentColor,
         message: String,
         canUndo: Bool = false,
+        action: FeedbackAction = .none,
         duration: Double = 4.0
     ) {
         feedbackDismissTask?.cancel()
         feedbackPaused = false
-        transientFeedback = TransientFeedback(icon: icon, tint: tint, message: message, canUndo: canUndo)
+        transientFeedback = TransientFeedback(
+            icon: icon,
+            tint: tint,
+            message: message,
+            canUndo: canUndo,
+            action: action
+        )
         if duration > 0 {
             scheduleFeedbackDismiss(after: duration)
         }

@@ -9419,12 +9419,17 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
               commitOK && undoClean)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据",
               inspectorOpensOnDraft && inspectorClosesOnCancel && draftOnlyDidNotMutate && inspectorStaysOpenOnCommit)
+        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0",
+              ReleaseChangelog.latest.version == "0.6.0"
+              && !ReleaseChangelog.latest.highlights.isEmpty
+              && UpdateService.isNewerVersion("0.6.0", than: "0.5.0"))
     } else {
         check("43.1 requestNewNode 仅打开 pendingNewNodeDraft，不改变 nodes/links/dataRevision", false)
         check("43.2 cancelNewNodeDraft 清空草稿且不改变 nodes/links", false)
         check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", false)
         check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退", false)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据", false)
+        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0", false)
     }
     _ = anchorNow
 }

@@ -838,7 +838,7 @@ struct SidebarView: View {
                 store.toggleCaseSelection(project.id)
             },
             onCreateNode: {
-                _ = store.addNode(projectID: project.id)
+                _ = store.requestNewNode(projectID: project.id)
             },
             onEdit: {
                 store.editingProjectID = project.id

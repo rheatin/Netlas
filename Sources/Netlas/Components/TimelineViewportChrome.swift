@@ -733,7 +733,7 @@ struct ScopedNodesEmptyState: View {
                 Button("显示已归档案件") { store.showArchivedProjects = true }
                     .buttonStyle(.bordered)
             }
-            Button("新建节点") { _ = store.addNode() }
+            Button("新建节点") { _ = store.requestNewNode() }
                 .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1303,10 +1303,10 @@ struct NodeContextMenu: View {
             }
         }
         if includeChildActions {
-            Button { store.addChildNode(parent: node, kind: .task) } label: {
+            Button { _ = store.requestNewNode(parent: node, kind: .task) } label: {
                 Label("添加子任务", systemImage: NodeKind.task.systemImage)
             }
-            Button { store.addChildNode(parent: node, kind: .branch) } label: {
+            Button { _ = store.requestNewNode(parent: node, kind: .branch) } label: {
                 Label("添加条件分支", systemImage: NodeKind.branch.systemImage)
             }
         } else {

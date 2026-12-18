@@ -106,7 +106,7 @@ struct NetlasApp: App {
             }
 
             CommandMenu("项目与节点") {
-                Button("新建节点") { _ = store.addNode() }
+                Button("新建节点") { _ = store.requestNewNode() }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(store.data.projects.isEmpty)
                 Button(store.vocabulary.newProjectTitle) { store.showNewProjectSheet = true }

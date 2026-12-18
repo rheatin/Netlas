@@ -26,6 +26,25 @@ struct TransientFeedback: Equatable, Identifiable {
     }
 }
 
+/// 新建节点确认草稿（纯 UI 态：用户点「确认创建」前绝不写入 `data.nodes` / `data.links` 或磁盘）。
+struct NewNodeDraft: Identifiable, Equatable {
+    let id: UUID
+    var projectID: UUID
+    var title: String
+    var kind: NodeKind
+    var deadlineKind: DeadlineKind
+    var start: Date
+    var end: Date
+    var includesTime: Bool
+    var parentID: UUID?
+    var parentTitle: String?
+    var predecessorNodeID: UUID?
+    var predecessorTitle: String?
+    var linkToPredecessor: Bool
+    var proceedingID: UUID?
+    var notes: String
+}
+
 /// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
 struct ProjectEditorPartyInput {
     var existingPersonID: UUID?
@@ -141,6 +160,8 @@ final class AppStore {
     var pendingDemoReset: Bool = false
     /// 待确认清空当前工作区回到空白欢迎页。
     var pendingClearWorkspace: Bool = false
+    /// 待确认的新建节点草稿（纯 UI 态：不递增 dataRevision、不落盘、不入撤销栈）。
+    var pendingNewNodeDraft: NewNodeDraft?
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     var requestedView: AppView?
     /// 请求切回用户上次使用的工作台视图（如从人员库「筛选此人案件」返回时保留上次甘特/网络图/列表）。
@@ -331,6 +352,12 @@ final class AppStore {
                 message: "已删除节点「一审举证期限」",
                 canUndo: true
             )
+        }
+        if self.useSeedOnly,
+           let index = args.firstIndex(of: "-demoNewNodeSheet"),
+           index + 1 < args.count,
+           args[index + 1] == "YES" {
+            _ = requestNewNode()
         }
     }
 
@@ -3292,6 +3319,122 @@ final class AppStore {
                 )
             )
         }
+    }
+
+    /// 请求打开新建节点确认草稿（点击任何「新建节点 / 添加子任务 / 添加条件分支」入口）。
+    /// 纯 UI 状态：不改动 `data.nodes` / `data.links`，不落盘。
+    @discardableResult
+    func requestNewNode(projectID: UUID? = nil, parent: Node? = nil, kind: NodeKind = .task) -> Bool {
+        let candidates: [UUID?] = [
+            parent?.projectID,
+            projectID,
+            focusedProjectID,
+            selectedProjectID,
+            activeProjects.first?.id,
+            data.projects.first?.id,
+        ]
+        guard let pid = candidates.compactMap({ $0 }).first(where: { project(with: $0) != nil }),
+              let targetProject = project(with: pid) else { return false }
+
+        let cal = Calendar.current
+        let start: Date
+        let end: Date
+        if let parent {
+            let parentDay = cal.startOfDay(for: parent.end)
+            start = cal.date(byAdding: .day, value: 1, to: parentDay) ?? parent.end
+            end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        } else {
+            let today = cal.startOfDay(for: Date())
+            start = today
+            end = today
+        }
+
+        let predecessor: Node? = {
+            guard parent == nil, let selected = selectedNodeID else { return nil }
+            return node(with: selected)
+        }()
+
+        let parentProceedingID: UUID? = parent?.proceedingID.flatMap { id in
+            targetProject.proceedings.contains(where: { $0.id == id }) ? id : nil
+        }
+        let proceedingID = parentProceedingID ?? targetProject.proceedings.last?.id
+
+        pendingNewNodeDraft = NewNodeDraft(
+            id: UUID(),
+            projectID: pid,
+            title: "",
+            kind: kind,
+            deadlineKind: .planned,
+            start: start,
+            end: end,
+            includesTime: parent == nil,
+            parentID: parent?.id,
+            parentTitle: parent?.title,
+            predecessorNodeID: predecessor?.id,
+            predecessorTitle: predecessor?.title,
+            linkToPredecessor: predecessor != nil,
+            proceedingID: proceedingID,
+            notes: ""
+        )
+        return true
+    }
+
+    @discardableResult
+    func commitNewNodeDraft(_ draft: NewNodeDraft) -> Node? {
+        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty,
+              let targetProject = project(with: draft.projectID) else { return nil }
+
+        let normalizedEnd = draft.kind == .milestone ? draft.start : max(draft.start, draft.end)
+        let validProceedingID = draft.proceedingID.flatMap { id in
+            targetProject.proceedings.contains(where: { $0.id == id }) ? id : nil
+        }
+        let validParentID = draft.parentID.flatMap { id in
+            node(with: id) != nil ? id : nil
+        }
+
+        recordUndoSnapshot()
+        let node = Node(
+            title: trimmedTitle,
+            projectID: draft.projectID,
+            kind: draft.kind,
+            status: .notStarted,
+            start: draft.start,
+            end: normalizedEnd,
+            includesTime: draft.includesTime,
+            deadlineKind: draft.deadlineKind,
+            parentID: validParentID,
+            notes: draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.notes,
+            proceedingID: validProceedingID
+        )
+        data.nodes.append(node)
+        if draft.linkToPredecessor,
+           let predID = draft.predecessorNodeID,
+           self.node(with: predID) != nil {
+            data.links.append(
+                NodeLink(
+                    sourceNodeID: predID,
+                    targetNodeID: node.id,
+                    kind: .dependency,
+                    note: "",
+                    notifyOnSourceDone: false
+                )
+            )
+        }
+        selectedNodeID = node.id
+        pendingNewNodeDraft = nil
+        save()
+        showFeedback(
+            icon: "plus.circle.fill",
+            tint: .accentColor,
+            message: "已创建节点「\(node.title)」",
+            canUndo: true
+        )
+        return node
+    }
+
+    func cancelNewNodeDraft() {
+        pendingNewNodeDraft = nil
     }
 
     /// 新建节点。若当前无任何项目或显式传入的 projectID 不存在，返回 nil 且不写入孤儿节点。

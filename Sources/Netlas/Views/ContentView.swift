@@ -156,7 +156,7 @@ struct ContentView: View {
                     }
 
                     Button {
-                        _ = store.addNode()
+                        _ = store.requestNewNode()
                     } label: {
                         if let focusedID = store.focusedProjectID,
                            let focused = store.project(with: focusedID) {
@@ -172,7 +172,7 @@ struct ContentView: View {
                         Menu("新建节点到指定\(store.vocabulary.projectNoun)") {
                             ForEach(store.activeProjects) { project in
                                 Button(project.name) {
-                                    _ = store.addNode(projectID: project.id)
+                                    _ = store.requestNewNode(projectID: project.id)
                                 }
                             }
                         }
@@ -220,6 +220,9 @@ struct ContentView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
             saveWindowSize(newSize)
+        }
+        .sheet(item: $bindableStore.pendingNewNodeDraft) { draft in
+            NewNodeSheet(store: store, initialDraft: draft)
         }
         .sheet(isPresented: $bindableStore.showNewProjectSheet) {
             ProjectEditorSheet(store: store)
@@ -364,6 +367,7 @@ struct ContentView: View {
             || args.contains("-appearance")
             || args.contains("-perfLedger")
             || args.contains("-perfScroll")
+            || args.contains("-demoNewNodeSheet")
     }
 
     private func handleUpdateStateChange(_ state: UpdateState) {

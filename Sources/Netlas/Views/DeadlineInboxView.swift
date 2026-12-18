@@ -334,7 +334,7 @@ struct DeadlineInboxView: View {
             Spacer()
 
             Button {
-                _ = store.addNode()
+                _ = store.requestNewNode()
             } label: {
                 Label("新建节点", systemImage: "plus")
             }

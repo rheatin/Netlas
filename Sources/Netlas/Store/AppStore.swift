@@ -9,6 +9,14 @@ enum FeedbackAction: Equatable {
     case openChangelog
 }
 
+enum CanvasViewportCommand: String, Sendable {
+    case zoomIn
+    case zoomOut
+    case resetZoom
+    case fitToWindow
+    case centerFocus
+}
+
 /// 轻量瞬时操作反馈（纯 UI 状态，不进入持久化数据，也不污染撤销栈）。
 struct TransientFeedback: Equatable, Identifiable {
     let id: UUID
@@ -52,6 +60,7 @@ struct NewNodeDraft: Identifiable, Equatable {
     var linkToPredecessor: Bool
     var proceedingID: UUID?
     var notes: String
+    var reminderPreset: TemplateReminderPreset? = nil
 }
 
 /// 项目编辑器提交的当事人草稿：引用人员库已有人员，或现场新建人员。
@@ -131,7 +140,17 @@ final class AppStore {
     private(set) var data: AppData {
         didSet { dataRevision &+= 1 }
     }
-    var selectedNodeID: UUID?
+    var selectedNodeID: UUID? {
+        didSet {
+            if selectedNodeID != oldValue {
+                sealPendingAuditTransaction()
+            }
+            if selectedNodeID != nil {
+                pendingNewNodeDraft = nil
+                dossierProjectID = nil
+            }
+        }
+    }
     var selectedProjectID: UUID?
     /// 人员库当前选中的人员（⌘K 人员跳转与列表共用）。
     var selectedPersonID: UUID?
@@ -143,12 +162,27 @@ final class AppStore {
     var editingProjectID: UUID?
     /// 当前在侧栏聚焦的单个案件 id；nil 表示查看「全部在办案件」。
     var focusedProjectID: UUID?
+    /// 最近单案聚焦过的案件 MRU 列表（最多 8 个；供 ⌘K 空查询快速定位使用）。
+    private(set) var recentProjectIDs: [UUID] = []
+    /// 侧栏置顶的案件 ID 列表（按置顶顺序持久化至 UserDefaults）。
+    private(set) var pinnedProjectIDs: [UUID] = []
     /// 当前通过侧栏案件集导航进入的案件集合；nil 表示未进入案件集。
     var focusedCaseGroupID: UUID?
+    /// 右侧卷宗概览抽屉正在展示的案件 ID（与 `selectedNodeID` 互斥）。
+    var dossierProjectID: UUID? = nil
     /// 侧栏统一筛选：驱动侧栏行集与全部右侧视图的数据范围。
     var caseFilter = SidebarCaseFilter()
     /// 关系图谱当前聚焦的节点或案件；nil 时由 RelationGraphView 自动解析。
     var relationFocus: RelationFocus?
+    /// 关系图谱历史导航栈（⌘[ / ⌘]，各自最多保留 24 步）。
+    private(set) var relationBackStack: [RelationFocus] = []
+    private(set) var relationForwardStack: [RelationFocus] = []
+    private static let relationHistoryLimit = 24
+    var canNavigateRelationBack: Bool { !relationBackStack.isEmpty }
+    var canNavigateRelationForward: Bool { !relationForwardStack.isEmpty }
+    /// 画布标准视口命令（⌘= / ⌘- / ⌘0 / ⇧⌘0 / ⌘J）分发令牌与最近命令。
+    private(set) var canvasCommandToken: UInt64 = 0
+    private(set) var lastCanvasCommand: CanvasViewportCommand? = nil
     /// 是否显示全局快速定位浮层（⌘K）。
     var showQuickJump: Bool = false
     /// 右下角瞬时操作反馈（纯 UI 状态；绝不递增 dataRevision、不落盘、不入撤销栈）。
@@ -172,9 +206,9 @@ final class AppStore {
     /// 待确认的新建节点草稿（纯 UI 态：不递增 dataRevision、不落盘、不入撤销栈）。
     var pendingNewNodeDraft: NewNodeDraft?
 
-    /// 右侧 Inspector 抽屉当前是否应处于展开态（编辑已有节点或新建节点草稿）。
+    /// 右侧 Inspector 抽屉当前是否应处于展开态（新建节点草稿 / 节点详情 / 案件卷宗概览）。
     var isInspectorOpen: Bool {
-        pendingNewNodeDraft != nil || selectedNodeID != nil
+        pendingNewNodeDraft != nil || selectedNodeID != nil || dossierProjectID != nil
     }
     /// 由其他视图发起的视图切换请求，ContentView 消费后清空。
     var requestedView: AppView?
@@ -183,6 +217,15 @@ final class AppStore {
     /// 撤销 / 重做快照（AppData 为纯值类型，最多保留 40 步）。
     private(set) var undoStack: [AppData] = []
     private(set) var redoStack: [AppData] = []
+
+    /// 本地操作人身份与链式审计日志（Phase 3 审计流水线）。
+    let operatorStore: OperatorProfileStore
+    let auditStore: AuditLogStore
+    var activityFilterProjectID: UUID?
+    var activityFilterEntityID: UUID?
+    var activityHighlightEntryID: UUID?
+    private(set) var activityNavigationToken: UInt64 = 0
+    var showOperatorPopover = false
 
     /// 数据文件损坏时回退到种子数据，置位供界面/报告说明。
     private(set) var didFallbackToSeed = false
@@ -199,6 +242,7 @@ final class AppStore {
 
     @ObservationIgnored private let store: JSONFileStore
     @ObservationIgnored private let useSeedOnly: Bool
+    @ObservationIgnored private let nowProvider: () -> Date
     let reminderScheduler = ReminderScheduler()
     let calendarSync = CalendarSyncService()
     /// 日历同步状态镜像（供设置页展示；服务本身在后台队列工作）。
@@ -214,6 +258,7 @@ final class AppStore {
     @ObservationIgnored private var alarmTickerTask: Task<Void, Never>?
     @ObservationIgnored private var feedbackDismissTask: Task<Void, Never>?
     @ObservationIgnored private var feedbackPaused = false
+    @ObservationIgnored private var isFeedbackHovered = false
     @ObservationIgnored private var pinsFeedbackForDemo = false
 
     // MARK: - O(1) 索引缓存（按 dataRevision 懒刷新）
@@ -294,64 +339,157 @@ final class AppStore {
     @ObservationIgnored private var conflictCacheAll: [InterestConflict] = []
     @ObservationIgnored private var conflictCacheByPersonID: [UUID: [InterestConflict]] = [:]
 
-    // MARK: - 防抖后台落盘
+    // MARK: - 防抖后台落盘与审计事务协调
 
-    @ObservationIgnored private let saveQueue = DispatchQueue(
-        label: "com.char.netlas.persist",
-        qos: .utility
-    )
+    private struct PendingAuditBuffer {
+        let baselineBefore: AppData
+        let actor: AuditActorSnapshot
+        let source: AuditActionSource
+        let coalescingKey: String
+        let summaryHint: String?
+        let detailNote: String?
+        var lastUpdatedAt: Date
+    }
+
+    @ObservationIgnored private let saveQueue: DispatchQueue
     @ObservationIgnored private var debouncedSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored private var hasPendingDebouncedSave = false
     @ObservationIgnored private var saveGeneration: UInt64 = 0
+    @ObservationIgnored private var pendingAuditBuffer: PendingAuditBuffer?
+    @ObservationIgnored private var auditCoalesceWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var auditCoalesceGeneration: UInt64 = 0
+    @ObservationIgnored private var transactionDepth = 0
+    @ObservationIgnored private var outermostSource: AuditActionSource?
+    @ObservationIgnored private var outermostSummaryHint: String?
+    @ObservationIgnored private var outermostDetailNote: String?
+    @ObservationIgnored private var deferredSaveInTransaction = false
+
+    private static let recentProjectIDsDefaultsKey = "netlas.recentProjectIDs.v1"
+    private static let pinnedProjectIDsDefaultsKey = "netlas.pinnedProjectIDs.v1"
+
+    private var shouldPersistAuditToDisk: Bool {
+        !useSeedOnly && !isWriteProtectedForSafety
+    }
 
     init(
         store: JSONFileStore = JSONFileStore(),
         useSeedOnly: Bool = false,
-        initialDataOverride: AppData? = nil
+        initialDataOverride: AppData? = nil,
+        operatorStore: OperatorProfileStore? = nil,
+        nowProvider: @escaping () -> Date = Date.init
     ) {
+        let persistQueue = DispatchQueue(
+            label: "com.char.netlas.persist",
+            qos: .utility
+        )
+        let effectiveUseSeedOnly = (initialDataOverride != nil) ? true : useSeedOnly
+        let resolvedOperatorStore = operatorStore ?? OperatorProfileStore.make(
+            useSeedOnly: effectiveUseSeedOnly,
+            isCustomStoreFileURL: store.isCustomLocation
+        )
+        let resolvedAuditStore = AuditLogStore(
+            fileURL: effectiveUseSeedOnly
+                ? nil
+                : store.fileURL.deletingLastPathComponent().appendingPathComponent("activity-log.jsonl"),
+            backupsDirectoryURL: store.backupDirectoryURL(),
+            ioQueue: persistQueue,
+            inMemoryOnly: effectiveUseSeedOnly
+        )
+
         self.store = store
+        self.saveQueue = persistQueue
+        self.nowProvider = nowProvider
+        self.useSeedOnly = effectiveUseSeedOnly
+        self.operatorStore = resolvedOperatorStore
+        self.auditStore = resolvedAuditStore
+
+        var pendingMigrationAudit: (fromVersion: Int, backupURL: URL?)? = nil
+
         if let override = initialDataOverride {
             // 内存态数据集（截图 / 压力测试）：永不写回磁盘 data.json。
-            self.useSeedOnly = true
             self.data = override
+        } else if effectiveUseSeedOnly {
+            self.data = AppData.seed()
         } else {
-            self.useSeedOnly = useSeedOnly
-            if useSeedOnly {
-                self.data = AppData.seed()
-            } else {
-                do {
-                    switch try store.loadDetailed() {
-                    case .empty:
-                        self.data = AppData.empty()
-                    case .loaded(let loaded):
-                        self.data = loaded
-                    case .migrated(let loaded, _, let backupURL):
-                        self.data = loaded
-                        self.lastBackupURL = backupURL
-                        do {
-                            try store.save(loaded)
-                            self.lastError = nil
-                        } catch {
-                            self.lastError = "迁移后保存失败：\(error.localizedDescription)"
-                        }
-                    case .newerSchema(let loaded, let fileVersion, let backupURL):
-                        self.data = loaded
-                        self.lastBackupURL = backupURL
-                        self.isWriteProtectedForSafety = true
-                        self.safetyBannerMessage = "当前数据由更新版本的 Netlas (v\(fileVersion)) 创建，已自动备份并开启只读保护，请先更新应用后再保存修改。"
+            do {
+                switch try store.loadDetailed() {
+                case .empty:
+                    self.data = AppData.empty()
+                case .loaded(let loaded):
+                    self.data = loaded
+                case .migrated(let loaded, let fromVersion, let backupURL):
+                    self.data = loaded
+                    self.lastBackupURL = backupURL
+                    do {
+                        try store.save(loaded)
+                        self.lastError = nil
+                        pendingMigrationAudit = (fromVersion, backupURL)
+                    } catch {
+                        self.lastError = "迁移后保存失败：\(error.localizedDescription)"
                     }
-                } catch {
-                    // 数据文件损坏：回退种子数据，不崩溃。
-                    self.data = AppData.seed()
-                    self.didFallbackToSeed = true
+                case .newerSchema(let loaded, let fileVersion, let backupURL):
+                    self.data = loaded
+                    self.lastBackupURL = backupURL
                     self.isWriteProtectedForSafety = true
-                    self.lastBackupURL = store.quarantineCorruptFile()
-                    self.lastError = "数据文件损坏，已回退到种子数据：\(error.localizedDescription)"
-                    self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
+                    self.safetyBannerMessage = "当前数据由更新版本的 Netlas (v\(fileVersion)) 创建，已自动备份并开启只读保护，请先更新应用后再保存修改。"
                 }
+            } catch {
+                // 数据文件损坏：回退种子数据，不崩溃。
+                self.data = AppData.seed()
+                self.didFallbackToSeed = true
+                self.isWriteProtectedForSafety = true
+                self.lastBackupURL = store.quarantineCorruptFile()
+                self.lastError = "数据文件损坏，已回退到种子数据：\(error.localizedDescription)"
+                self.safetyBannerMessage = "数据文件无法读取，已隔离原文件并开启只读保护。请从备份恢复或开始新数据后再保存修改。"
             }
         }
+
+        self.operatorStore.onWillSwitchOperator = { [weak self] in
+            self?.sealPendingAuditTransaction()
+        }
+
+        if let migration = pendingMigrationAudit {
+            self.auditStore.appendEntry(
+                actor: .system,
+                source: .schemaMigration,
+                summary: "数据结构自动升级（v\(migration.fromVersion) → v\(AppData.currentSchemaVersion)）",
+                detailNote: migration.backupURL.map { "升级前快照：\($0.lastPathComponent)" },
+                relatedProjectIDs: [],
+                changes: [],
+                recordedAt: self.nowProvider(),
+                persistToDisk: !effectiveUseSeedOnly && !self.isWriteProtectedForSafety
+            )
+        }
+
         self.calendarAuthState = calendarSync.authorization
+        if !effectiveUseSeedOnly && !store.isCustomLocation {
+            let existingIDs = Set(self.data.projects.map(\.id))
+            if let rawIDs = UserDefaults.standard.stringArray(forKey: Self.recentProjectIDsDefaultsKey) {
+                var seen = Set<UUID>()
+                var loaded: [UUID] = []
+                for raw in rawIDs {
+                    if let uuid = UUID(uuidString: raw),
+                       existingIDs.contains(uuid),
+                       seen.insert(uuid).inserted {
+                        loaded.append(uuid)
+                        if loaded.count == 8 { break }
+                    }
+                }
+                self.recentProjectIDs = loaded
+            }
+            if let rawPinnedIDs = UserDefaults.standard.stringArray(forKey: Self.pinnedProjectIDsDefaultsKey) {
+                var seen = Set<UUID>()
+                var loaded: [UUID] = []
+                for raw in rawPinnedIDs {
+                    if let uuid = UUID(uuidString: raw),
+                       existingIDs.contains(uuid),
+                       seen.insert(uuid).inserted {
+                        loaded.append(uuid)
+                    }
+                }
+                self.pinnedProjectIDs = loaded
+            }
+        }
         configureReminderScheduler()
         syncRemindersAndBadge()
         let args = ProcessInfo.processInfo.arguments
@@ -389,7 +527,7 @@ final class AppStore {
         duration: Double = 4.0
     ) {
         feedbackDismissTask?.cancel()
-        feedbackPaused = false
+        feedbackDismissTask = nil
         transientFeedback = TransientFeedback(
             icon: icon,
             tint: tint,
@@ -397,12 +535,18 @@ final class AppStore {
             canUndo: canUndo,
             action: action
         )
-        if duration > 0 {
-            scheduleFeedbackDismiss(after: duration)
+        if isFeedbackHovered {
+            feedbackPaused = true
+        } else {
+            feedbackPaused = false
+            if duration > 0 {
+                scheduleFeedbackDismiss(after: duration)
+            }
         }
     }
 
     func setFeedbackHovered(_ hovered: Bool) {
+        isFeedbackHovered = hovered
         guard transientFeedback != nil else {
             feedbackPaused = false
             return
@@ -410,6 +554,7 @@ final class AppStore {
         if hovered {
             feedbackPaused = true
             feedbackDismissTask?.cancel()
+            feedbackDismissTask = nil
         } else if feedbackPaused {
             feedbackPaused = false
             scheduleFeedbackDismiss(after: 2.0)
@@ -420,6 +565,7 @@ final class AppStore {
         feedbackDismissTask?.cancel()
         feedbackDismissTask = nil
         feedbackPaused = false
+        isFeedbackHovered = false
         transientFeedback = nil
     }
 
@@ -464,17 +610,36 @@ final class AppStore {
     var canRedo: Bool { !redoStack.isEmpty }
     var vocabulary: DomainVocabulary { data.workspaceTemplate.vocabulary }
 
-    // MARK: - 撤销 / 重做
+    // MARK: - 撤销 / 重做与审计事务协调
 
     func undo() {
+        sealPendingAuditTransaction()
         flushPendingSave()
         guard let previous = undoStack.popLast() else { return }
+        let before = data
         redoStack.append(data)
         trimUndoStacks()
         data = previous
         lastUndoCoalescingKey = nil
         lastUndoTime = .distantPast
         validateSelections()
+        if let diffOut = AppDataDiffEngine.diff(
+            before: before,
+            after: data,
+            source: .undo,
+            vocabulary: vocabulary
+        ) {
+            auditStore.appendEntry(
+                actor: operatorStore.currentActorSnapshot,
+                source: .undo,
+                summary: diffOut.summary,
+                detailNote: diffOut.detailNote,
+                relatedProjectIDs: diffOut.relatedProjectIDs,
+                changes: diffOut.changes,
+                recordedAt: nowProvider(),
+                persistToDisk: shouldPersistAuditToDisk
+            )
+        }
         save()
         showFeedback(
             icon: "arrow.uturn.backward",
@@ -486,14 +651,33 @@ final class AppStore {
     }
 
     func redo() {
+        sealPendingAuditTransaction()
         flushPendingSave()
         guard let next = redoStack.popLast() else { return }
+        let before = data
         undoStack.append(data)
         trimUndoStacks()
         data = next
         lastUndoCoalescingKey = nil
         lastUndoTime = .distantPast
         validateSelections()
+        if let diffOut = AppDataDiffEngine.diff(
+            before: before,
+            after: data,
+            source: .redo,
+            vocabulary: vocabulary
+        ) {
+            auditStore.appendEntry(
+                actor: operatorStore.currentActorSnapshot,
+                source: .redo,
+                summary: diffOut.summary,
+                detailNote: diffOut.detailNote,
+                relatedProjectIDs: diffOut.relatedProjectIDs,
+                changes: diffOut.changes,
+                recordedAt: nowProvider(),
+                persistToDisk: shouldPersistAuditToDisk
+            )
+        }
         save()
         showFeedback(
             icon: "arrow.uturn.forward",
@@ -505,7 +689,7 @@ final class AppStore {
     }
 
     private func recordUndoSnapshot(coalescingKey: String? = nil) {
-        let now = Date()
+        let now = nowProvider()
         if let coalescingKey,
            coalescingKey == lastUndoCoalescingKey,
            now.timeIntervalSince(lastUndoTime) < 1.2 {
@@ -524,6 +708,478 @@ final class AppStore {
         if redoStack.count > 40 { redoStack.removeFirst(redoStack.count - 40) }
     }
 
+    @discardableResult
+    private func performAuditedMutation<R>(
+        source: AuditActionSource,
+        coalescingKey: String? = nil,
+        coalesceAudit: Bool = false,
+        summaryHint: String? = nil,
+        detailNote: String? = nil,
+        mutate: @MainActor () -> R
+    ) -> R {
+        if transactionDepth > 0 {
+            return mutate()
+        }
+
+        if coalesceAudit {
+            let now = nowProvider()
+            let key = coalescingKey ?? "coalesced"
+            let currentActor = operatorStore.currentActorSnapshot
+
+            if var pending = pendingAuditBuffer,
+               pending.coalescingKey == key,
+               pending.actor.actorID == currentActor.actorID,
+               now.timeIntervalSince(pending.lastUpdatedAt) < 1.2 {
+                pending.lastUpdatedAt = now
+                pendingAuditBuffer = pending
+                lastUndoTime = now
+                deferredSaveInTransaction = false
+                transactionDepth = 1
+                let result = mutate()
+                let needsSave = deferredSaveInTransaction
+                transactionDepth = 0
+                deferredSaveInTransaction = false
+                if needsSave {
+                    save()
+                }
+                scheduleAuditCoalesceTimer()
+                return result
+            } else {
+                sealPendingAuditTransaction()
+                let baselineBefore = data
+                let savedUndoStack = undoStack
+                let savedRedoStack = redoStack
+                let savedKey = lastUndoCoalescingKey
+                let savedTime = lastUndoTime
+                undoStack.append(baselineBefore)
+                trimUndoStacks()
+                redoStack.removeAll()
+                lastUndoCoalescingKey = key
+                lastUndoTime = now
+                pendingAuditBuffer = PendingAuditBuffer(
+                    baselineBefore: baselineBefore,
+                    actor: currentActor,
+                    source: source,
+                    coalescingKey: key,
+                    summaryHint: summaryHint,
+                    detailNote: detailNote,
+                    lastUpdatedAt: now
+                )
+                deferredSaveInTransaction = false
+                transactionDepth = 1
+                let result = mutate()
+                let needsSave = deferredSaveInTransaction
+                transactionDepth = 0
+                deferredSaveInTransaction = false
+                if data == baselineBefore,
+                   AppDataDiffEngine.diff(
+                       before: baselineBefore,
+                       after: data,
+                       source: source,
+                       vocabulary: vocabulary
+                   ) == nil {
+                    undoStack = savedUndoStack
+                    redoStack = savedRedoStack
+                    lastUndoCoalescingKey = savedKey
+                    lastUndoTime = savedTime
+                    pendingAuditBuffer = nil
+                    return result
+                }
+                if needsSave {
+                    save()
+                }
+                scheduleAuditCoalesceTimer()
+                return result
+            }
+        }
+
+        sealPendingAuditTransaction()
+        let beforeData = data
+        let savedUndoStack = undoStack
+        let savedRedoStack = redoStack
+        let savedKey = lastUndoCoalescingKey
+        let savedTime = lastUndoTime
+        recordUndoSnapshot(coalescingKey: nil)
+
+        transactionDepth = 1
+        outermostSource = source
+        outermostSummaryHint = summaryHint
+        outermostDetailNote = detailNote
+        deferredSaveInTransaction = false
+
+        let result = mutate()
+
+        let effectiveSource = outermostSource ?? source
+        let effectiveSummaryHint = outermostSummaryHint ?? summaryHint
+        let effectiveDetailNote = outermostDetailNote ?? detailNote
+        let needsSave = deferredSaveInTransaction
+
+        transactionDepth = 0
+        outermostSource = nil
+        outermostSummaryHint = nil
+        outermostDetailNote = nil
+        deferredSaveInTransaction = false
+
+        if let diffOut = AppDataDiffEngine.diff(
+            before: beforeData,
+            after: data,
+            source: effectiveSource,
+            customSummaryHint: effectiveSummaryHint,
+            detailNote: effectiveDetailNote,
+            vocabulary: vocabulary
+        ) {
+            auditStore.appendEntry(
+                actor: operatorStore.currentActorSnapshot,
+                source: effectiveSource,
+                summary: diffOut.summary,
+                detailNote: diffOut.detailNote,
+                relatedProjectIDs: diffOut.relatedProjectIDs,
+                changes: diffOut.changes,
+                recordedAt: nowProvider(),
+                persistToDisk: shouldPersistAuditToDisk
+            )
+        } else if beforeData == data {
+            undoStack = savedUndoStack
+            redoStack = savedRedoStack
+            lastUndoCoalescingKey = savedKey
+            lastUndoTime = savedTime
+        }
+
+        if needsSave {
+            save()
+        }
+
+        return result
+    }
+
+    private func scheduleAuditCoalesceTimer() {
+        auditCoalesceWorkItem?.cancel()
+        auditCoalesceGeneration &+= 1
+        let generation = auditCoalesceGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.auditCoalesceGeneration == generation else { return }
+                self.sealPendingAuditTransaction()
+            }
+        }
+        auditCoalesceWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: workItem)
+    }
+
+    func sealPendingAuditTransaction() {
+        auditCoalesceWorkItem?.cancel()
+        auditCoalesceWorkItem = nil
+        auditCoalesceGeneration &+= 1
+        lastUndoCoalescingKey = nil
+        lastUndoTime = .distantPast
+
+        guard let pending = pendingAuditBuffer else { return }
+        pendingAuditBuffer = nil
+
+        if let diffOut = AppDataDiffEngine.diff(
+            before: pending.baselineBefore,
+            after: data,
+            source: pending.source,
+            customSummaryHint: pending.summaryHint,
+            detailNote: pending.detailNote,
+            vocabulary: vocabulary
+        ) {
+            auditStore.appendEntry(
+                actor: pending.actor,
+                source: pending.source,
+                summary: diffOut.summary,
+                detailNote: diffOut.detailNote,
+                relatedProjectIDs: diffOut.relatedProjectIDs,
+                changes: diffOut.changes,
+                recordedAt: pending.lastUpdatedAt,
+                persistToDisk: shouldPersistAuditToDisk
+            )
+        } else if undoStack.last == pending.baselineBefore {
+            undoStack.removeLast()
+            lastUndoCoalescingKey = nil
+            lastUndoTime = .distantPast
+        }
+    }
+
+    // MARK: - 公开审计与选择性还原 API
+
+    @discardableResult
+    func revertAuditEntry(
+        _ entryID: UUID,
+        reasonNote: String? = nil
+    ) -> Result<[String], AuditRevertError> {
+        if isWriteProtectedForSafety {
+            return .failure(.corruptPayload(
+                isNewerSchemaProtected
+                    ? "当前处于高版本数据只读保护状态，无法执行还原。"
+                    : "当前处于数据恢复只读保护状态，请先点击顶部横幅「开始新数据」或从备份恢复后再执行还原。"
+            ))
+        }
+        flushPendingSave()
+        guard let entry = auditStore.entry(with: entryID) else {
+            return .failure(.missingRevertPayload)
+        }
+        switch AuditRevertEngine.preflightAndApply(
+            entry: entry,
+            currentData: data,
+            vocabulary: vocabulary
+        ) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let outcome):
+            let beforeData = data
+            undoStack.append(beforeData)
+            trimUndoStacks()
+            redoStack.removeAll()
+            lastUndoCoalescingKey = nil
+            lastUndoTime = .distantPast
+
+            data = outcome.updatedData
+            validateSelections()
+
+            var noteParts: [String] = []
+            if let reason = reasonNote.trimmedNonEmpty {
+                noteParts.append(reason)
+            }
+            if !outcome.warnings.isEmpty {
+                noteParts.append("注意：\(outcome.warnings.joined(separator: "；"))")
+            }
+            let combinedNote: String? = noteParts.isEmpty ? nil : noteParts.joined(separator: "；")
+
+            let diffOut = AppDataDiffEngine.diff(
+                before: beforeData,
+                after: data,
+                source: .selectiveRevert,
+                customSummaryHint: outcome.summary,
+                detailNote: combinedNote,
+                vocabulary: vocabulary
+            )
+            auditStore.appendEntry(
+                actor: operatorStore.currentActorSnapshot,
+                source: .selectiveRevert,
+                revertedTargetEntryID: entry.id,
+                summary: outcome.summary,
+                detailNote: combinedNote,
+                relatedProjectIDs: diffOut?.relatedProjectIDs ?? entry.relatedProjectIDs,
+                changes: diffOut?.changes ?? [],
+                recordedAt: nowProvider(),
+                persistToDisk: shouldPersistAuditToDisk
+            )
+            save()
+            showFeedback(
+                icon: "arrow.uturn.backward.circle.fill",
+                tint: .accentColor,
+                message: "已还原历史变动",
+                canUndo: true,
+                duration: 4.0
+            )
+            return .success(outcome.warnings)
+        }
+    }
+
+    @discardableResult
+    func addAuditAnnotation(entryID: UUID, note: String) -> Bool {
+        sealPendingAuditTransaction()
+        return auditStore.appendAnnotation(
+            entryID: entryID,
+            note: note,
+            actor: operatorStore.currentActorSnapshot,
+            now: nowProvider(),
+            persistToDisk: shouldPersistAuditToDisk
+        ) != nil
+    }
+
+    @discardableResult
+    func redactProjectAuditHistory(
+        projectID: UUID,
+        reasonLabel: String = "涉密案卷历史脱敏清除"
+    ) -> Int {
+        sealPendingAuditTransaction()
+        undoStack.removeAll { snapshotDiffersFromLiveData($0, forProjectID: projectID) }
+        redoStack.removeAll { snapshotDiffersFromLiveData($0, forProjectID: projectID) }
+        lastUndoCoalescingKey = nil
+        lastUndoTime = .distantPast
+
+        let redactedCount = auditStore.redactProjectHistory(
+            projectID: projectID,
+            reasonLabel: reasonLabel,
+            actor: operatorStore.currentActorSnapshot,
+            now: nowProvider(),
+            persistToDisk: shouldPersistAuditToDisk
+        )
+
+        if activityFilterProjectID == projectID && project(with: projectID) == nil {
+            activityFilterProjectID = nil
+            activityFilterEntityID = nil
+            activityHighlightEntryID = nil
+        } else if let entityID = activityFilterEntityID,
+                  node(with: entityID) == nil,
+                  project(with: entityID) == nil,
+                  person(id: entityID) == nil,
+                  auditStore.entries(forEntityID: entityID, limit: 1).isEmpty {
+            activityFilterEntityID = nil
+            activityHighlightEntryID = nil
+        }
+        if let highlightID = activityHighlightEntryID,
+           auditStore.entry(with: highlightID)?.isRedacted == true {
+            activityHighlightEntryID = nil
+        }
+
+        if redactedCount > 0 {
+            showFeedback(
+                icon: "lock.shield.fill",
+                tint: .secondary,
+                message: "已脱敏抹除 \(redactedCount) 条操作记录",
+                canUndo: false,
+                duration: 3.5
+            )
+        }
+
+        return redactedCount
+    }
+
+    private func snapshotDiffersFromLiveData(_ snapshot: AppData, forProjectID projectID: UUID) -> Bool {
+        let liveProject = data.projects.first(where: { $0.id == projectID })
+        let snapProject = snapshot.projects.first(where: { $0.id == projectID })
+        if liveProject != snapProject {
+            return true
+        }
+
+        let liveNodes = data.nodes.filter { $0.projectID == projectID }
+        let snapNodes = snapshot.nodes.filter { $0.projectID == projectID }
+        if liveNodes.count != snapNodes.count {
+            return true
+        }
+        let liveNodesByID = Dictionary(liveNodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let snapNodesByID = Dictionary(snapNodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if liveNodesByID != snapNodesByID {
+            return true
+        }
+
+        let relevantNodeIDs = Set(liveNodesByID.keys).union(snapNodesByID.keys)
+        let liveLinks = data.links.filter {
+            relevantNodeIDs.contains($0.sourceNodeID) || relevantNodeIDs.contains($0.targetNodeID)
+        }
+        let snapLinks = snapshot.links.filter {
+            relevantNodeIDs.contains($0.sourceNodeID) || relevantNodeIDs.contains($0.targetNodeID)
+        }
+        if liveLinks.count != snapLinks.count {
+            return true
+        }
+        let liveLinksByID = Dictionary(liveLinks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let snapLinksByID = Dictionary(snapLinks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if liveLinksByID != snapLinksByID {
+            return true
+        }
+
+        let relevantLinkIDs = Set(liveLinksByID.keys).union(snapLinksByID.keys)
+        let liveAlerts = data.triggeredAlerts.filter {
+            relevantNodeIDs.contains($0.sourceNodeID)
+                || relevantNodeIDs.contains($0.targetNodeID)
+                || relevantLinkIDs.contains($0.linkID)
+        }
+        let snapAlerts = snapshot.triggeredAlerts.filter {
+            relevantNodeIDs.contains($0.sourceNodeID)
+                || relevantNodeIDs.contains($0.targetNodeID)
+                || relevantLinkIDs.contains($0.linkID)
+        }
+        if liveAlerts.count != snapAlerts.count {
+            return true
+        }
+        let liveAlertsByID = Dictionary(liveAlerts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let snapAlertsByID = Dictionary(snapAlerts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if liveAlertsByID != snapAlertsByID {
+            return true
+        }
+
+        let liveGroups = data.savedCaseGroups.filter { $0.projectIDs.contains(projectID) }
+        let snapGroups = snapshot.savedCaseGroups.filter { $0.projectIDs.contains(projectID) }
+        if liveGroups.count != snapGroups.count {
+            return true
+        }
+        let liveGroupsByID = Dictionary(liveGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let snapGroupsByID = Dictionary(snapGroups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if liveGroupsByID != snapGroupsByID {
+            return true
+        }
+
+        var relevantPersonIDs: Set<UUID> = []
+        for project in [liveProject, snapProject].compactMap({ $0 }) {
+            for party in project.parties {
+                relevantPersonIDs.insert(party.personId)
+            }
+            for handler in project.handlers {
+                relevantPersonIDs.insert(handler.personId)
+                if let repID = handler.representedPartyPersonId {
+                    relevantPersonIDs.insert(repID)
+                }
+            }
+        }
+        if !relevantPersonIDs.isEmpty {
+            let livePersons = data.persons.filter { relevantPersonIDs.contains($0.id) }
+            let snapPersons = snapshot.persons.filter { relevantPersonIDs.contains($0.id) }
+            if livePersons.count != snapPersons.count {
+                return true
+            }
+            let livePersonsByID = Dictionary(livePersons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let snapPersonsByID = Dictionary(snapPersons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if livePersonsByID != snapPersonsByID {
+                return true
+            }
+
+            let liveRelations = data.personRelations.filter {
+                relevantPersonIDs.contains($0.fromId) || relevantPersonIDs.contains($0.toId)
+            }
+            let snapRelations = snapshot.personRelations.filter {
+                relevantPersonIDs.contains($0.fromId) || relevantPersonIDs.contains($0.toId)
+            }
+            if liveRelations.count != snapRelations.count {
+                return true
+            }
+            let liveRelationsByID = Dictionary(liveRelations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let snapRelationsByID = Dictionary(snapRelations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if liveRelationsByID != snapRelationsByID {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    @discardableResult
+    func pruneAuditHistory(keepingMaxEntries maxEntries: Int) -> Int {
+        sealPendingAuditTransaction()
+        return auditStore.pruneOldEntries(
+            keepingMaxEntries: maxEntries,
+            actor: operatorStore.currentActorSnapshot,
+            now: nowProvider(),
+            persistToDisk: shouldPersistAuditToDisk
+        )
+    }
+
+    func verifyAuditIntegrity() -> AuditChainVerificationResult {
+        auditStore.verifyIntegrity()
+    }
+
+    func flushPendingAudit() {
+        sealPendingAuditTransaction()
+        auditStore.flushDiskQueue()
+    }
+
+    func openActivityLog(
+        projectID: UUID? = nil,
+        entityID: UUID? = nil,
+        highlightEntryID: UUID? = nil
+    ) {
+        sealPendingAuditTransaction()
+        activityFilterProjectID = projectID
+        activityFilterEntityID = entityID
+        activityHighlightEntryID = highlightEntryID
+        activityNavigationToken &+= 1
+        requestReturnToWorkspace = false
+        requestedView = .activity
+    }
+
     private func validateSelections() {
         ensureIndexCache()
         if let selectedNodeID, node(with: selectedNodeID) == nil { self.selectedNodeID = nil }
@@ -531,11 +1187,26 @@ final class AppStore {
         if let selectedPersonID, person(id: selectedPersonID) == nil { self.selectedPersonID = nil }
         if let pendingDeleteNodeID, node(with: pendingDeleteNodeID) == nil { self.pendingDeleteNodeID = nil }
         if let focusedProjectID, project(with: focusedProjectID) == nil { self.focusedProjectID = nil }
+        if let dossierProjectID, project(with: dossierProjectID) == nil { self.dossierProjectID = nil }
         if let focusedCaseGroupID,
            !data.savedCaseGroups.contains(where: { $0.id == focusedCaseGroupID }) {
             self.focusedCaseGroupID = nil
         }
         if let editingProjectID, project(with: editingProjectID) == nil { self.editingProjectID = nil }
+        if !recentProjectIDs.isEmpty {
+            let filtered = recentProjectIDs.filter { project(with: $0) != nil }
+            if filtered != recentProjectIDs {
+                recentProjectIDs = filtered
+                persistRecentProjectIDs()
+            }
+        }
+        if !pinnedProjectIDs.isEmpty {
+            let filtered = pinnedProjectIDs.filter { project(with: $0) != nil }
+            if filtered != pinnedProjectIDs {
+                pinnedProjectIDs = filtered
+                persistPinnedProjectIDs()
+            }
+        }
         if !caseFilter.selectedProjectIDs.isEmpty {
             caseFilter.selectedProjectIDs = caseFilter.selectedProjectIDs.filter {
                 guard let project = project(with: $0) else { return false }
@@ -566,6 +1237,7 @@ final class AppStore {
         default:
             break
         }
+        pruneInvalidRelationHistory()
     }
 
     /// 当前可见项目（未归档项目；开启 `showArchivedProjects` 时包含全部项目）。
@@ -704,6 +1376,21 @@ final class AppStore {
         caseFilter.selectedProjectIDs.removeAll()
     }
 
+    /// 打开指定案件的右侧卷宗概览抽屉。
+    func openCaseDossier(_ projectID: UUID) {
+        guard project(with: projectID) != nil else { return }
+        pendingNewNodeDraft = nil
+        selectedNodeID = nil
+        dossierProjectID = projectID
+    }
+
+    /// 关闭右侧抽屉（新建节点草稿 / 节点详情 / 案件卷宗概览）。
+    func closeInspector() {
+        pendingNewNodeDraft = nil
+        selectedNodeID = nil
+        dossierProjectID = nil
+    }
+
     /// 单案聚焦是更窄的临时状态，进入时清空其他多选案件。
     func focusSingleCase(_ projectID: UUID) {
         guard project(with: projectID) != nil else { return }
@@ -712,6 +1399,62 @@ final class AppStore {
             focusedCaseGroupID = nil
         }
         focusedProjectID = projectID
+        if dossierProjectID != nil {
+            dossierProjectID = focusedProjectID
+        }
+        recordRecentProject(projectID)
+    }
+
+    func isProjectPinned(_ projectID: UUID) -> Bool {
+        pinnedProjectIDs.contains(projectID)
+    }
+
+    func togglePinProject(_ projectID: UUID) {
+        guard let proj = project(with: projectID) else { return }
+        let isPinned: Bool
+        if let index = pinnedProjectIDs.firstIndex(of: projectID) {
+            pinnedProjectIDs.remove(at: index)
+            isPinned = false
+        } else {
+            pinnedProjectIDs.append(projectID)
+            isPinned = true
+        }
+        persistPinnedProjectIDs()
+        showFeedback(
+            icon: isPinned ? "pin.fill" : "pin.slash",
+            tint: .accentColor,
+            message: isPinned ? "已置顶「\(proj.name)」" : "已取消置顶",
+            canUndo: false,
+            duration: 2.5
+        )
+    }
+
+    private func persistPinnedProjectIDs() {
+        guard !useSeedOnly, !store.isCustomLocation else { return }
+        UserDefaults.standard.set(
+            pinnedProjectIDs.map(\.uuidString),
+            forKey: Self.pinnedProjectIDsDefaultsKey
+        )
+    }
+
+    private func recordRecentProject(_ projectID: UUID) {
+        var next = recentProjectIDs.filter { $0 != projectID }
+        next.insert(projectID, at: 0)
+        if next.count > 8 {
+            next = Array(next.prefix(8))
+        }
+        if next != recentProjectIDs {
+            recentProjectIDs = next
+            persistRecentProjectIDs()
+        }
+    }
+
+    private func persistRecentProjectIDs() {
+        guard !useSeedOnly, !store.isCustomLocation else { return }
+        UserDefaults.standard.set(
+            recentProjectIDs.map(\.uuidString),
+            forKey: Self.recentProjectIDsDefaultsKey
+        )
     }
 
     private func projectBelongsToActiveGroup(_ projectID: UUID) -> Bool {
@@ -723,9 +1466,12 @@ final class AppStore {
         focusedProjectID = nil
         focusedCaseGroupID = nil
         clearCaseSelection()
+        if dossierProjectID != nil {
+            dossierProjectID = focusedProjectID
+        }
     }
 
-    /// 将当前多选批次保存为可复用的案件集。
+    /// 将当前多选批次保存为可复用的案件集，并立即进入该案件集导航。
     @discardableResult
     func saveCaseSelectionGroup(name: String) -> SavedCaseGroup? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -736,18 +1482,146 @@ final class AppStore {
             .map(\.id)
         guard !orderedIDs.isEmpty else { return nil }
 
-        let group = SavedCaseGroup(name: trimmed, projectIDs: orderedIDs)
-        recordUndoSnapshot()
-        data.savedCaseGroups.append(group)
-        focusedCaseGroupID = nil
-        save()
+        return createCaseGroup(name: trimmed, projectIDs: orderedIDs)
+    }
+
+    /// 直接创建包含指定案件的案件集并进入导航。
+    @discardableResult
+    func createCaseGroup(name: String, projectIDs: [UUID]) -> SavedCaseGroup? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var seen = Set<UUID>()
+        let validIDs = projectIDs.filter { project(with: $0) != nil && seen.insert($0).inserted }
+        guard !validIDs.isEmpty else { return nil }
+
+        let group = SavedCaseGroup(name: trimmed, projectIDs: validIDs)
+        performAuditedMutation(source: .saveCaseGroup) {
+            data.savedCaseGroups.append(group)
+            focusedCaseGroupID = nil
+            save()
+        }
+        applyCaseGroup(group.id)
         showFeedback(
             icon: "square.stack.3d.up.fill",
             tint: Color.accentColor,
             message: "已保存案件集「\(trimmed)」",
-            canUndo: false
+            canUndo: true
         )
         return group
+    }
+
+    @discardableResult
+    func renameCaseGroup(_ groupID: UUID, newName: String) -> Bool {
+        guard let trimmed = newName.trimmedNonEmpty,
+              let index = data.savedCaseGroups.firstIndex(where: { $0.id == groupID }) else {
+            return false
+        }
+        guard data.savedCaseGroups[index].name != trimmed else { return true }
+        performAuditedMutation(
+            source: .saveCaseGroup,
+            summaryHint: "重命名案件集「\(trimmed)」"
+        ) {
+            data.savedCaseGroups[index].name = trimmed
+            save()
+        }
+        showFeedback(
+            icon: "pencil",
+            tint: Color.accentColor,
+            message: "已重命名案件集「\(trimmed)」",
+            canUndo: true
+        )
+        return true
+    }
+
+    func updateCaseGroupMembers(_ groupID: UUID, projectIDs: [UUID]) {
+        guard let index = data.savedCaseGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        var seen = Set<UUID>()
+        let deduped = projectIDs.filter { project(with: $0) != nil && seen.insert($0).inserted }
+        guard data.savedCaseGroups[index].projectIDs != deduped else { return }
+        let groupName = data.savedCaseGroups[index].name
+        performAuditedMutation(
+            source: .saveCaseGroup,
+            summaryHint: "更新案件集「\(groupName)」成员"
+        ) {
+            data.savedCaseGroups[index].projectIDs = deduped
+            if focusedCaseGroupID == groupID,
+               let focusedID = focusedProjectID,
+               !deduped.contains(focusedID) {
+                focusedProjectID = nil
+                if dossierProjectID == focusedID {
+                    dossierProjectID = nil
+                }
+            }
+            if focusedCaseGroupID == groupID {
+                caseFilter.selectedProjectIDs = caseFilter.selectedProjectIDs.intersection(Set(deduped))
+            }
+            save()
+        }
+        showFeedback(
+            icon: "square.stack.3d.up.fill",
+            tint: Color.accentColor,
+            message: "已更新案件集「\(groupName)」",
+            canUndo: true
+        )
+    }
+
+    func addProjectToCaseGroup(_ projectID: UUID, groupID: UUID) {
+        guard project(with: projectID) != nil,
+              let index = data.savedCaseGroups.firstIndex(where: { $0.id == groupID }) else {
+            return
+        }
+        let groupName = data.savedCaseGroups[index].name
+        guard !data.savedCaseGroups[index].projectIDs.contains(projectID) else {
+            showFeedback(
+                icon: "checkmark.circle",
+                tint: .secondary,
+                message: "已在案件集「\(groupName)」中",
+                canUndo: false,
+                duration: 2.0
+            )
+            return
+        }
+        performAuditedMutation(
+            source: .saveCaseGroup,
+            summaryHint: "将案件加入「\(groupName)」"
+        ) {
+            data.savedCaseGroups[index].projectIDs.append(projectID)
+            save()
+        }
+        showFeedback(
+            icon: "folder.badge.plus",
+            tint: Color.accentColor,
+            message: "已加入案件集「\(groupName)」",
+            canUndo: true
+        )
+    }
+
+    func removeProjectFromCaseGroup(_ projectID: UUID, groupID: UUID) {
+        guard let index = data.savedCaseGroups.firstIndex(where: { $0.id == groupID }),
+              data.savedCaseGroups[index].projectIDs.contains(projectID) else {
+            return
+        }
+        let groupName = data.savedCaseGroups[index].name
+        performAuditedMutation(
+            source: .saveCaseGroup,
+            summaryHint: "将案件移出「\(groupName)」"
+        ) {
+            data.savedCaseGroups[index].projectIDs.removeAll { $0 == projectID }
+            if focusedCaseGroupID == groupID, focusedProjectID == projectID {
+                focusedProjectID = nil
+                if dossierProjectID == projectID {
+                    dossierProjectID = nil
+                }
+            }
+            caseFilter.selectedProjectIDs.remove(projectID)
+            save()
+        }
+        showFeedback(
+            icon: "folder.badge.minus",
+            tint: Color.secondary,
+            message: "已从案件集移出",
+            canUndo: true
+        )
     }
 
     /// 进入案件集导航（等同打开文件夹）：清空筛选与多选，只显示组内仍在办的案件。
@@ -768,17 +1642,18 @@ final class AppStore {
         guard let group = data.savedCaseGroups.first(where: { $0.id == groupID }) else {
             return
         }
-        recordUndoSnapshot()
-        let isCurrentlyFocused = focusedCaseGroupID == groupID
-        let wasSelectedAsBatch = caseFilter.selectedProjectIDs == Set(group.projectIDs)
-        data.savedCaseGroups.removeAll { $0.id == groupID }
-        if isCurrentlyFocused {
-            focusedCaseGroupID = nil
+        performAuditedMutation(source: .deleteCaseGroup) {
+            let isCurrentlyFocused = focusedCaseGroupID == groupID
+            let wasSelectedAsBatch = caseFilter.selectedProjectIDs == Set(group.projectIDs)
+            data.savedCaseGroups.removeAll { $0.id == groupID }
+            if isCurrentlyFocused {
+                focusedCaseGroupID = nil
+            }
+            if wasSelectedAsBatch {
+                clearCaseSelection()
+            }
+            save()
         }
-        if wasSelectedAsBatch {
-            clearCaseSelection()
-        }
-        save()
         showFeedback(
             icon: "trash",
             tint: Color.red,
@@ -1037,8 +1912,19 @@ final class AppStore {
         return false
     }
 
-    /// 将关系图谱聚焦到指定节点或案件，并请求切换到关系图谱视图。
+    /// 将关系图谱聚焦到指定节点、案件或人员，记录历史栈并请求切换到关系图谱视图。
     func focusInRelationGraph(_ focus: RelationFocus) {
+        if let current = relationFocus, current != focus, isValidRelationFocus(current) {
+            if relationBackStack.last != current {
+                relationBackStack.append(current)
+            }
+            if relationBackStack.count > Self.relationHistoryLimit {
+                relationBackStack.removeFirst(relationBackStack.count - Self.relationHistoryLimit)
+            }
+        }
+        if relationFocus != focus {
+            relationForwardStack.removeAll()
+        }
         relationFocus = focus
         if case .node(let id) = focus {
             selectedNodeID = id
@@ -1047,12 +1933,99 @@ final class AppStore {
         requestedView = .relation
     }
 
+    /// 关系图谱后退到上一个图谱中心（⌘[）。
+    func navigateRelationBack() {
+        pruneInvalidRelationHistory()
+        guard let target = relationBackStack.popLast() else { return }
+        if let current = relationFocus, current != target, isValidRelationFocus(current) {
+            if relationForwardStack.last != current {
+                relationForwardStack.append(current)
+            }
+            if relationForwardStack.count > Self.relationHistoryLimit {
+                relationForwardStack.removeFirst(relationForwardStack.count - Self.relationHistoryLimit)
+            }
+        }
+        relationFocus = target
+        if case .node(let id) = target {
+            selectedNodeID = id
+        }
+        requestReturnToWorkspace = false
+        requestedView = .relation
+    }
+
+    /// 关系图谱前进到下一个图谱中心（⌘]）。
+    func navigateRelationForward() {
+        pruneInvalidRelationHistory()
+        guard let target = relationForwardStack.popLast() else { return }
+        if let current = relationFocus, current != target, isValidRelationFocus(current) {
+            if relationBackStack.last != current {
+                relationBackStack.append(current)
+            }
+            if relationBackStack.count > Self.relationHistoryLimit {
+                relationBackStack.removeFirst(relationBackStack.count - Self.relationHistoryLimit)
+            }
+        }
+        relationFocus = target
+        if case .node(let id) = target {
+            selectedNodeID = id
+        }
+        requestReturnToWorkspace = false
+        requestedView = .relation
+    }
+
+    /// 分发画布标准视口缩放/居中命令。
+    func triggerCanvasCommand(_ command: CanvasViewportCommand) {
+        lastCanvasCommand = command
+        canvasCommandToken &+= 1
+    }
+
+    private func isValidRelationFocus(_ focus: RelationFocus) -> Bool {
+        switch focus {
+        case .node(let id):
+            return node(with: id) != nil
+        case .project(let id):
+            return project(with: id) != nil
+        case .person(let id):
+            return person(id: id) != nil
+        }
+    }
+
+    private func pruneInvalidRelationHistory() {
+        if !relationBackStack.isEmpty {
+            relationBackStack = Self.deduplicatingAdjacentHistory(
+                relationBackStack.filter { isValidRelationFocus($0) }
+            )
+            if let relationFocus {
+                while relationBackStack.last == relationFocus {
+                    relationBackStack.removeLast()
+                }
+            }
+        }
+        if !relationForwardStack.isEmpty {
+            relationForwardStack = Self.deduplicatingAdjacentHistory(
+                relationForwardStack.filter { isValidRelationFocus($0) }
+            )
+            if let relationFocus {
+                while relationForwardStack.last == relationFocus {
+                    relationForwardStack.removeLast()
+                }
+            }
+        }
+    }
+
+    private static func deduplicatingAdjacentHistory(_ stack: [RelationFocus]) -> [RelationFocus] {
+        var result: [RelationFocus] = []
+        result.reserveCapacity(stack.count)
+        for item in stack where result.last != item {
+            result.append(item)
+        }
+        return result
+    }
+
     /// 从人员库/提醒总览跳转到人员视角关系图谱。
     func focusPersonInRelationGraph(_ personID: UUID) {
         guard person(id: personID) != nil else { return }
-        relationFocus = .person(personID)
-        requestReturnToWorkspace = false
-        requestedView = .relation
+        focusInRelationGraph(.person(personID))
     }
 
     /// 跳转到人员库并选中指定人员（⌘K 人员命中与关系行点击共用）。
@@ -1093,12 +2066,8 @@ final class AppStore {
         }
     }
 
-    /// 菜单 ⌘⌥I：请求切换节点详情（Inspector）显隐。
+    /// 菜单 ⌘⌥I：请求切换右侧详情/卷宗抽屉显隐。
     func requestToggleInspector() {
-        if pendingNewNodeDraft != nil {
-            cancelNewNodeDraft()
-            return
-        }
         toggleInspectorTrigger &+= 1
     }
 
@@ -1700,6 +2669,10 @@ final class AppStore {
     // MARK: - 持久化与演示数据重置
 
     func save() {
+        if transactionDepth > 0 {
+            deferredSaveInTransaction = true
+            return
+        }
         flushPendingSave()
         syncRemindersAndBadge()
         guard !useSeedOnly else { return }
@@ -1748,27 +2721,33 @@ final class AppStore {
         saveQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
-    /// 同步冲刷任何待写防抖快照；退出应用、撤销/导入/重置与显式 save 前调用。
+    /// 同步冲刷任何待写防抖快照与待封口审计事务；退出应用、撤销/导入/重置与显式 save 前调用。
     func flushPendingSave() {
+        sealPendingAuditTransaction()
         debouncedSaveWorkItem?.cancel()
         debouncedSaveWorkItem = nil
         saveGeneration &+= 1
-        guard hasPendingDebouncedSave else { return }
-        hasPendingDebouncedSave = false
-        guard !useSeedOnly, !isWriteProtectedForSafety else {
-            syncRemindersAndBadge()
-            return
+        if hasPendingDebouncedSave {
+            hasPendingDebouncedSave = false
+            if !useSeedOnly, !isWriteProtectedForSafety {
+                do {
+                    try saveQueue.sync { try store.save(data) }
+                    lastError = nil
+                } catch {
+                    lastError = "保存失败：\(error.localizedDescription)"
+                    syncRemindersAndBadge()
+                    auditStore.flushDiskQueue()
+                    return
+                }
+                syncRemindersAndBadge()
+                syncCalendarAfterSave()
+            } else {
+                syncRemindersAndBadge()
+            }
         }
-        do {
-            try saveQueue.sync { try store.save(data) }
-            lastError = nil
-        } catch {
-            lastError = "保存失败：\(error.localizedDescription)"
-            syncRemindersAndBadge()
-            return
+        if !useSeedOnly && !isWriteProtectedForSafety {
+            auditStore.flushDiskQueue()
         }
-        syncRemindersAndBadge()
-        syncCalendarAfterSave()
     }
 
     // MARK: - 日历同步（EventKit 直写）
@@ -1845,6 +2824,24 @@ final class AppStore {
         didFallbackToSeed = false
     }
 
+    func adoptCurrentStateAfterSafetyUnlock() {
+        sealPendingAuditTransaction()
+        unlockSafetyWriteProtection()
+        save()
+        if shouldPersistAuditToDisk {
+            auditStore.appendEntry(
+                actor: operatorStore.currentActorSnapshot,
+                source: .safetyRecoveryBaseline,
+                summary: "解除只读保护并以当前工作区作为新数据基线",
+                relatedProjectIDs: data.projects.map(\.id),
+                changes: [],
+                recordedAt: nowProvider(),
+                persistToDisk: true
+            )
+            auditStore.flushDiskQueue()
+        }
+    }
+
     func openBackupsFolder() {
         guard let url = store.backupDirectoryURL() else { return }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -1858,30 +2855,46 @@ final class AppStore {
             return
         }
         flushPendingSave()
-        recordUndoSnapshot()
-        unlockSafetyWriteProtection()
-        data = AppData.empty(template: data.workspaceTemplate)
-        selectedNodeID = nil
-        selectedProjectID = nil
-        selectedPersonID = nil
-        focusedProjectID = nil
-        focusedCaseGroupID = nil
-        resetCaseFilter()
-        relationFocus = nil
-        editingProjectID = nil
-        pendingDeleteNodeID = nil
-        didFallbackToSeed = false
-        validateSelections()
-        save()
+        performAuditedMutation(source: .resetWorkspace) {
+            unlockSafetyWriteProtection()
+            data = AppData.empty(template: data.workspaceTemplate)
+            selectedNodeID = nil
+            selectedProjectID = nil
+            selectedPersonID = nil
+            focusedProjectID = nil
+            dossierProjectID = nil
+            focusedCaseGroupID = nil
+            if !recentProjectIDs.isEmpty {
+                recentProjectIDs = []
+                persistRecentProjectIDs()
+            }
+            if !pinnedProjectIDs.isEmpty {
+                pinnedProjectIDs = []
+                persistPinnedProjectIDs()
+            }
+            activityFilterProjectID = nil
+            activityFilterEntityID = nil
+            activityHighlightEntryID = nil
+            resetCaseFilter()
+            relationFocus = nil
+            relationBackStack.removeAll()
+            relationForwardStack.removeAll()
+            editingProjectID = nil
+            pendingDeleteNodeID = nil
+            didFallbackToSeed = false
+            validateSelections()
+            save()
+        }
     }
 
     // MARK: - 行业模板与流程蓝图
 
     func setWorkspaceTemplate(_ template: WorkspaceTemplate) {
         guard data.workspaceTemplate != template else { return }
-        recordUndoSnapshot()
-        data.workspaceTemplate = template
-        save()
+        performAuditedMutation(source: .switchTemplate) {
+            data.workspaceTemplate = template
+            save()
+        }
     }
 
     /// 项目编辑器唯一保存入口：创建/编辑、v4 一等字段、内联人员、流程模板、卷宗绑定与最近用色
@@ -1948,248 +2961,271 @@ final class AppStore {
         let resolvedCurrentProceedingID = currentProceedingID ?? input.currentProceedingID
         let resolvedFinancials = financials ?? input.financials
 
-        recordUndoSnapshot()
-        let resolvedPartiesResult = resolveEditorParties(input.parties)
-        let references = resolvedPartiesResult.references
-        let partySideByPersonID: [UUID: PartySide?] = Dictionary(
-            uniqueKeysWithValues: references.map { ($0.personId, $0.side) }
-        )
-        let resolvedHandlers: [CaseHandlerReference]?
-        if let handlers {
-            resolvedHandlers = handlers
-        } else if let handlerInputs = input.handlerInputs {
-            resolvedHandlers = resolveEditorHandlers(
-                handlerInputs,
-                partyPersonIDByInputIndex: resolvedPartiesResult.personIDByInputIndex,
-                partySideByPersonID: partySideByPersonID
+        let initialSource: AuditActionSource = (targetIndex == nil) ? .createProject : .editProject
+        return performAuditedMutation(source: initialSource) {
+            let resolvedPartiesResult = resolveEditorParties(input.parties)
+            let references = resolvedPartiesResult.references
+            let partySideByPersonID: [UUID: PartySide?] = Dictionary(
+                uniqueKeysWithValues: references.map { ($0.personId, $0.side) }
             )
-        } else {
-            resolvedHandlers = input.handlers
-        }
-        let customHex = input.color == .custom ? input.customColorHex.trimmedNonEmpty : nil
-
-        func applyV4Fields(to project: inout Project, isEdit: Bool) {
-            func clearLegacyKey(_ key: String) {
-                guard var fields = project.customFields, fields.removeValue(forKey: key) != nil else { return }
-                project.customFields = fields.isEmpty ? nil : fields
-            }
-            if let ledgerFields = input.ledgerFields {
-                project.applyLedgerFieldValues(ledgerFields)
-            }
-            if let explicitArchiveNumber {
-                project.archiveNumber = explicitArchiveNumber.trimmedNonEmpty
-                clearLegacyKey(Project.ledgerKeyArchiveNumber)
-            }
-            if let resolvedCaseStatus {
-                project.caseStatus = resolvedCaseStatus
-            } else {
-                project.isArchived = input.isArchived
-            }
-            if let resolvedBusinessProject {
-                project.businessProject = resolvedBusinessProject.trimmedNonEmpty
-            }
-            if let resolvedCauseOfAction {
-                project.causeOfAction = resolvedCauseOfAction.trimmedNonEmpty
-                clearLegacyKey(Project.ledgerKeyCauseOfAction)
-            }
-            if let resolvedCaseSummary {
-                project.caseSummary = resolvedCaseSummary.trimmedNonEmpty
-                clearLegacyKey(Project.ledgerKeyCaseSummary)
-            }
-            if let resolvedRegistrationUnit {
-                let parsed = CaseModelParsing.parseRegistrationUnit(resolvedRegistrationUnit)
-                project.registrationUnit = parsed.unit
-                project.registrationUnitClosed = resolvedRegistrationUnitClosed ?? parsed.isClosed
-                clearLegacyKey(Project.ledgerKeyRegistrationUnit)
-            } else if let resolvedRegistrationUnitClosed {
-                project.registrationUnitClosed = resolvedRegistrationUnitClosed
-            }
-            if let resolvedRegistrationDate {
-                project.registrationDate = resolvedRegistrationDate.timeIntervalSinceReferenceDate.isFinite
-                    ? resolvedRegistrationDate
-                    : nil
-                clearLegacyKey(Project.ledgerKeyRegistrationDate)
-            } else if input.clearRegistrationDate {
-                project.registrationDate = nil
-                clearLegacyKey(Project.ledgerKeyRegistrationDate)
-            }
-            if let resolvedRiskHighlights {
-                project.riskHighlights = resolvedRiskHighlights.compactMap(\.trimmedNonEmpty)
-            }
-            if let resolvedExtraNote {
-                project.extraNote = resolvedExtraNote.trimmedNonEmpty
-                clearLegacyKey(Project.ledgerKeyExtraNote)
-            }
-            if let resolvedProceedings {
-                var seenProcIDs: Set<UUID> = []
-                let deduped = resolvedProceedings.filter { seenProcIDs.insert($0.id).inserted }
-                project.proceedings = deduped
-                clearLegacyKey(Project.ledgerKeyCaseStage)
-                if !deduped.isEmpty {
-                    clearLegacyKey(Project.ledgerKeyClosedDate)
-                }
-                let validIDs = Set(deduped.map(\.id))
-                if let candidateCurrent = resolvedCurrentProceedingID, validIDs.contains(candidateCurrent) {
-                    project.currentProceedingID = candidateCurrent
-                } else if let existingCurrent = project.currentProceedingID, validIDs.contains(existingCurrent) {
-                    project.currentProceedingID = existingCurrent
-                } else {
-                    project.currentProceedingID = deduped.last?.id
-                }
-                if !deduped.isEmpty {
-                    project.caseNumber = project.effectiveCaseNumber ?? input.caseNumber.trimmedNonEmpty
-                    project.court = project.effectiveCourt ?? input.court.trimmedNonEmpty
-                }
-            } else if let resolvedCurrentProceedingID,
-                      project.proceedings.contains(where: { $0.id == resolvedCurrentProceedingID }) {
-                project.currentProceedingID = resolvedCurrentProceedingID
-                project.caseNumber = project.effectiveCaseNumber ?? project.caseNumber
-                project.court = project.effectiveCourt ?? project.court
-            } else if isEdit,
-                      project.proceedings.count == 1,
-                      let singleIndex = project.proceedings.indices.first {
-                // 旧版单框编辑器修改 caseNumber/court 时，同步到唯一审级记录防止投影漂移。
-                project.proceedings[singleIndex].caseNumber = input.caseNumber.trimmedNonEmpty
-                project.proceedings[singleIndex].court = input.court.trimmedNonEmpty
-            }
-            if let resolvedFinancials {
-                project.financials = resolvedFinancials.sanitized()
-            }
-            let projectPartySideByID: [UUID: PartySide?] = Dictionary(
-                project.parties.map { ($0.personId, $0.side) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            if let resolvedHandlers {
-                struct HandlerKey: Hashable { let personId: UUID; let role: CaseHandlerRole }
-                let validPersonIDs = Set(data.persons.map(\.id))
-                let hasPersons = !validPersonIDs.isEmpty
-                var indexByKey: [HandlerKey: Int] = [:]
-                var cleanHandlers: [CaseHandlerReference] = []
-                cleanHandlers.reserveCapacity(resolvedHandlers.count)
-                for var handler in resolvedHandlers {
-                    if hasPersons && !validPersonIDs.contains(handler.personId) { continue }
-                    if let repID = handler.representedPartyPersonId {
-                        let isCompatible = projectPartySideByID[repID].map {
-                            CaseSideSync.canRepresent(role: handler.role, partySide: $0)
-                        } ?? false
-                        if !isCompatible {
-                            handler.representedPartyPersonId = nil
-                        }
-                    }
-                    let key = HandlerKey(personId: handler.personId, role: handler.role)
-                    if let existingIdx = indexByKey[key] {
-                        if cleanHandlers[existingIdx].representedPartyPersonId == nil,
-                           let repID = handler.representedPartyPersonId {
-                            cleanHandlers[existingIdx].representedPartyPersonId = repID
-                        }
-                    } else {
-                        indexByKey[key] = cleanHandlers.count
-                        cleanHandlers.append(handler)
-                    }
-                }
-                project.handlers = cleanHandlers
-            } else if !project.handlers.isEmpty {
-                for hIdx in project.handlers.indices {
-                    if let repID = project.handlers[hIdx].representedPartyPersonId {
-                        let isCompatible = projectPartySideByID[repID].map {
-                            CaseSideSync.canRepresent(role: project.handlers[hIdx].role, partySide: $0)
-                        } ?? false
-                        if !isCompatible {
-                            project.handlers[hIdx].representedPartyPersonId = nil
-                        }
-                    }
-                }
-            }
-        }
-
-        if let index = targetIndex {
-            let previousStatus = data.projects[index].caseStatus
-            var project = data.projects[index]
-            project.name = trimmedName
-            project.color = input.color
-            project.customColorHex = customHex
-            project.caseNumber = input.caseNumber.trimmedNonEmpty
-            project.parties = references
-            project.clientName = nil
-            project.partyRole = nil
-            project.partySide = nil
-            project.court = input.court.trimmedNonEmpty
-            project.folderPath = input.folderPath
-            project.folderBookmarkData = input.folderBookmarkData
-            applyV4Fields(to: &project, isEdit: true)
-            data.projects[index] = project
-            if resolvedProceedings != nil {
-                let validProcIDs = Set(project.proceedings.map(\.id))
-                for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
-                    if let pid = data.nodes[nodeIdx].proceedingID, !validProcIDs.contains(pid) {
-                        data.nodes[nodeIdx].proceedingID = nil
-                    }
-                }
-            }
-            if input.flipPaymentNodeDirections {
-                for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
-                    if let dir = data.nodes[nodeIdx].paymentDirection {
-                        data.nodes[nodeIdx].paymentDirection = CaseSideSync.flippedDirection(dir)
-                    }
-                }
-            }
-            if project.isArchived {
-                caseFilter.selectedProjectIDs.remove(project.id)
-                let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == project.id }.map(\.id))
-                activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
-            }
-            recordEditorCustomColor(customHex)
-            save()
-            if project.caseStatus != previousStatus {
-                let message: String
-                if project.caseStatus.isArchivedEquivalent {
-                    message = "已归档「\(project.name)」"
-                } else if previousStatus.isArchivedEquivalent {
-                    message = "已恢复「\(project.name)」"
-                } else {
-                    message = "「\(project.name)」已设为\(project.caseStatus.label)"
-                }
-                showFeedback(
-                    icon: "archivebox",
-                    tint: Color.blue,
-                    message: message,
-                    canUndo: true
+            let resolvedHandlers: [CaseHandlerReference]?
+            if let handlers {
+                resolvedHandlers = handlers
+            } else if let handlerInputs = input.handlerInputs {
+                resolvedHandlers = resolveEditorHandlers(
+                    handlerInputs,
+                    partyPersonIDByInputIndex: resolvedPartiesResult.personIDByInputIndex,
+                    partySideByPersonID: partySideByPersonID
                 )
+            } else {
+                resolvedHandlers = input.handlers
             }
+            let customHex = input.color == .custom ? input.customColorHex.trimmedNonEmpty : nil
+
+            @MainActor func applyV4Fields(to project: inout Project, isEdit: Bool) {
+                func clearLegacyKey(_ key: String) {
+                    guard var fields = project.customFields, fields.removeValue(forKey: key) != nil else { return }
+                    project.customFields = fields.isEmpty ? nil : fields
+                }
+                if let ledgerFields = input.ledgerFields {
+                    project.applyLedgerFieldValues(ledgerFields)
+                }
+                if let explicitArchiveNumber {
+                    project.archiveNumber = explicitArchiveNumber.trimmedNonEmpty
+                    clearLegacyKey(Project.ledgerKeyArchiveNumber)
+                }
+                if let resolvedCaseStatus {
+                    project.caseStatus = resolvedCaseStatus
+                } else {
+                    project.isArchived = input.isArchived
+                }
+                if let resolvedBusinessProject {
+                    project.businessProject = resolvedBusinessProject.trimmedNonEmpty
+                }
+                if let resolvedCauseOfAction {
+                    project.causeOfAction = resolvedCauseOfAction.trimmedNonEmpty
+                    clearLegacyKey(Project.ledgerKeyCauseOfAction)
+                }
+                if let resolvedCaseSummary {
+                    project.caseSummary = resolvedCaseSummary.trimmedNonEmpty
+                    clearLegacyKey(Project.ledgerKeyCaseSummary)
+                }
+                if let resolvedRegistrationUnit {
+                    let parsed = CaseModelParsing.parseRegistrationUnit(resolvedRegistrationUnit)
+                    project.registrationUnit = parsed.unit
+                    project.registrationUnitClosed = resolvedRegistrationUnitClosed ?? parsed.isClosed
+                    clearLegacyKey(Project.ledgerKeyRegistrationUnit)
+                } else if let resolvedRegistrationUnitClosed {
+                    project.registrationUnitClosed = resolvedRegistrationUnitClosed
+                }
+                if let resolvedRegistrationDate {
+                    project.registrationDate = resolvedRegistrationDate.timeIntervalSinceReferenceDate.isFinite
+                        ? resolvedRegistrationDate
+                        : nil
+                    clearLegacyKey(Project.ledgerKeyRegistrationDate)
+                } else if input.clearRegistrationDate {
+                    project.registrationDate = nil
+                    clearLegacyKey(Project.ledgerKeyRegistrationDate)
+                }
+                if let resolvedRiskHighlights {
+                    project.riskHighlights = resolvedRiskHighlights.compactMap(\.trimmedNonEmpty)
+                }
+                if let resolvedExtraNote {
+                    project.extraNote = resolvedExtraNote.trimmedNonEmpty
+                    clearLegacyKey(Project.ledgerKeyExtraNote)
+                }
+                if let resolvedProceedings {
+                    var seenProcIDs: Set<UUID> = []
+                    let deduped = resolvedProceedings.filter { seenProcIDs.insert($0.id).inserted }
+                    project.proceedings = deduped
+                    clearLegacyKey(Project.ledgerKeyCaseStage)
+                    if !deduped.isEmpty {
+                        clearLegacyKey(Project.ledgerKeyClosedDate)
+                    }
+                    let validIDs = Set(deduped.map(\.id))
+                    if let candidateCurrent = resolvedCurrentProceedingID, validIDs.contains(candidateCurrent) {
+                        project.currentProceedingID = candidateCurrent
+                    } else if let existingCurrent = project.currentProceedingID, validIDs.contains(existingCurrent) {
+                        project.currentProceedingID = existingCurrent
+                    } else {
+                        project.currentProceedingID = deduped.last?.id
+                    }
+                    if !deduped.isEmpty {
+                        project.caseNumber = project.effectiveCaseNumber ?? input.caseNumber.trimmedNonEmpty
+                        project.court = project.effectiveCourt ?? input.court.trimmedNonEmpty
+                    }
+                } else if let resolvedCurrentProceedingID,
+                          project.proceedings.contains(where: { $0.id == resolvedCurrentProceedingID }) {
+                    project.currentProceedingID = resolvedCurrentProceedingID
+                    project.caseNumber = project.effectiveCaseNumber ?? project.caseNumber
+                    project.court = project.effectiveCourt ?? project.court
+                } else if isEdit,
+                          project.proceedings.count == 1,
+                          let singleIndex = project.proceedings.indices.first {
+                    // 旧版单框编辑器修改 caseNumber/court 时，同步到唯一审级记录防止投影漂移。
+                    project.proceedings[singleIndex].caseNumber = input.caseNumber.trimmedNonEmpty
+                    project.proceedings[singleIndex].court = input.court.trimmedNonEmpty
+                }
+                if let resolvedFinancials {
+                    project.financials = resolvedFinancials.sanitized()
+                }
+                let projectPartySideByID: [UUID: PartySide?] = Dictionary(
+                    project.parties.map { ($0.personId, $0.side) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                if let resolvedHandlers {
+                    struct HandlerKey: Hashable { let personId: UUID; let role: CaseHandlerRole }
+                    let validPersonIDs = Set(data.persons.map(\.id))
+                    let hasPersons = !validPersonIDs.isEmpty
+                    var indexByKey: [HandlerKey: Int] = [:]
+                    var cleanHandlers: [CaseHandlerReference] = []
+                    cleanHandlers.reserveCapacity(resolvedHandlers.count)
+                    for var handler in resolvedHandlers {
+                        if hasPersons && !validPersonIDs.contains(handler.personId) { continue }
+                        if let repID = handler.representedPartyPersonId {
+                            let isCompatible = projectPartySideByID[repID].map {
+                                CaseSideSync.canRepresent(role: handler.role, partySide: $0)
+                            } ?? false
+                            if !isCompatible {
+                                handler.representedPartyPersonId = nil
+                            }
+                        }
+                        let key = HandlerKey(personId: handler.personId, role: handler.role)
+                        if let existingIdx = indexByKey[key] {
+                            if cleanHandlers[existingIdx].representedPartyPersonId == nil,
+                               let repID = handler.representedPartyPersonId {
+                                cleanHandlers[existingIdx].representedPartyPersonId = repID
+                            }
+                        } else {
+                            indexByKey[key] = cleanHandlers.count
+                            cleanHandlers.append(handler)
+                        }
+                    }
+                    project.handlers = cleanHandlers
+                } else if !project.handlers.isEmpty {
+                    for hIdx in project.handlers.indices {
+                        if let repID = project.handlers[hIdx].representedPartyPersonId {
+                            let isCompatible = projectPartySideByID[repID].map {
+                                CaseSideSync.canRepresent(role: project.handlers[hIdx].role, partySide: $0)
+                            } ?? false
+                            if !isCompatible {
+                                project.handlers[hIdx].representedPartyPersonId = nil
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let index = targetIndex {
+                let beforeProject = data.projects[index]
+                let previousStatus = beforeProject.caseStatus
+                var project = beforeProject
+                project.name = trimmedName
+                project.color = input.color
+                project.customColorHex = customHex
+                project.caseNumber = input.caseNumber.trimmedNonEmpty
+                project.parties = references
+                project.clientName = nil
+                project.partyRole = nil
+                project.partySide = nil
+                project.court = input.court.trimmedNonEmpty
+                project.folderPath = input.folderPath
+                project.folderBookmarkData = input.folderBookmarkData
+                applyV4Fields(to: &project, isEdit: true)
+                data.projects[index] = project
+                if resolvedProceedings != nil {
+                    let validProcIDs = Set(project.proceedings.map(\.id))
+                    for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
+                        if let pid = data.nodes[nodeIdx].proceedingID, !validProcIDs.contains(pid) {
+                            data.nodes[nodeIdx].proceedingID = nil
+                        }
+                    }
+                }
+                var flippedPaymentNodeCount = 0
+                if input.flipPaymentNodeDirections {
+                    for nodeIdx in data.nodes.indices where data.nodes[nodeIdx].projectID == project.id {
+                        if let dir = data.nodes[nodeIdx].paymentDirection {
+                            data.nodes[nodeIdx].paymentDirection = CaseSideSync.flippedDirection(dir)
+                            flippedPaymentNodeCount += 1
+                        }
+                    }
+                }
+                let oldSideByPerson = Dictionary(
+                    beforeProject.parties.compactMap { ref -> (UUID, PartySide)? in
+                        guard let side = ref.side, side == .ours || side == .opposing else { return nil }
+                        return (ref.personId, side)
+                    },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                let didFlipPartySide = references.contains { ref in
+                    guard let newSide = ref.side,
+                          let oldSide = oldSideByPerson[ref.personId] else { return false }
+                    return newSide == CaseSideSync.flippedSide(oldSide)
+                }
+                if flippedPaymentNodeCount > 0 || didFlipPartySide {
+                    outermostSource = .swapPartySides
+                    if flippedPaymentNodeCount > 0 {
+                        outermostDetailNote = "同步翻转 \(flippedPaymentNodeCount) 个款项节点收付方向"
+                    }
+                }
+                if project.isArchived {
+                    caseFilter.selectedProjectIDs.remove(project.id)
+                    let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == project.id }.map(\.id))
+                    activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
+                }
+                recordEditorCustomColor(customHex)
+                save()
+                if project.caseStatus != previousStatus {
+                    let message: String
+                    if project.caseStatus.isArchivedEquivalent {
+                        message = "已归档「\(project.name)」"
+                    } else if previousStatus.isArchivedEquivalent {
+                        message = "已恢复「\(project.name)」"
+                    } else {
+                        message = "「\(project.name)」已设为\(project.caseStatus.label)"
+                    }
+                    showFeedback(
+                        icon: "archivebox",
+                        tint: Color.blue,
+                        message: message,
+                        canUndo: true
+                    )
+                }
+                return project
+            }
+
+            var project = Project(
+                name: trimmedName,
+                color: input.color,
+                customColorHex: customHex,
+                caseNumber: input.caseNumber.trimmedNonEmpty,
+                parties: references,
+                court: input.court.trimmedNonEmpty,
+                isArchived: input.isArchived,
+                folderPath: input.folderPath,
+                folderBookmarkData: input.folderBookmarkData
+            )
+            applyV4Fields(to: &project, isEdit: false)
+            data.projects.append(project)
+
+            if let blueprintID = input.blueprintID,
+               let blueprint = vocabulary.workflowBlueprints.first(where: { $0.id == blueprintID }) {
+                let built = buildBlueprint(project: project, blueprint: blueprint)
+                data.nodes.append(contentsOf: built.nodes)
+                data.links.append(contentsOf: built.links)
+            }
+
+            recordEditorCustomColor(customHex)
+            selectedProjectID = project.id
+            save()
+            showFeedback(
+                icon: "folder.badge.plus",
+                tint: Color.accentColor,
+                message: "已新建「\(project.name)」",
+                canUndo: true
+            )
             return project
         }
-
-        var project = Project(
-            name: trimmedName,
-            color: input.color,
-            customColorHex: customHex,
-            caseNumber: input.caseNumber.trimmedNonEmpty,
-            parties: references,
-            court: input.court.trimmedNonEmpty,
-            isArchived: input.isArchived,
-            folderPath: input.folderPath,
-            folderBookmarkData: input.folderBookmarkData
-        )
-        applyV4Fields(to: &project, isEdit: false)
-        data.projects.append(project)
-
-        if let blueprintID = input.blueprintID,
-           let blueprint = vocabulary.workflowBlueprints.first(where: { $0.id == blueprintID }) {
-            let built = buildBlueprint(project: project, blueprint: blueprint)
-            data.nodes.append(contentsOf: built.nodes)
-            data.links.append(contentsOf: built.links)
-        }
-
-        recordEditorCustomColor(customHex)
-        selectedProjectID = project.id
-        save()
-        showFeedback(
-            icon: "folder.badge.plus",
-            tint: Color.accentColor,
-            message: "已新建「\(project.name)」",
-            canUndo: true
-        )
-        return project
     }
 
     private func resolveEditorParties(
@@ -2305,48 +3341,53 @@ final class AppStore {
             return
         }
         flushPendingSave()
-        recordUndoSnapshot()
-        unlockSafetyWriteProtection()
-        let template = data.workspaceTemplate
-        if template == .legal {
-            data = AppData.seed()
-        } else {
-            let project = Project(
-                name: "\(template.title)示范项目",
-                color: template == .engineering ? .teal : (template == .consulting ? .orange : .blue),
-                caseNumber: template == .engineering ? "R26.12" : "DEMO-2026-001",
-                clientName: template == .consulting ? "示范甲方单位" : "示范业务方",
-                court: template == .consulting ? "示范监理单位" : "示范协作团队",
-                isArchived: false
-            )
-            var nodes: [Node] = []
-            var links: [NodeLink] = []
-            if let blueprint = template.vocabulary.workflowBlueprints.first {
-                let built = buildBlueprint(project: project, blueprint: blueprint)
-                nodes = built.nodes
-                links = built.links
+        performAuditedMutation(source: .loadDemo) {
+            unlockSafetyWriteProtection()
+            let template = data.workspaceTemplate
+            if template == .legal {
+                data = AppData.seed()
+            } else {
+                let project = Project(
+                    name: "\(template.title)示范项目",
+                    color: template == .engineering ? .teal : (template == .consulting ? .orange : .blue),
+                    caseNumber: template == .engineering ? "R26.12" : "DEMO-2026-001",
+                    clientName: template == .consulting ? "示范甲方单位" : "示范业务方",
+                    court: template == .consulting ? "示范监理单位" : "示范协作团队",
+                    isArchived: false
+                )
+                var nodes: [Node] = []
+                var links: [NodeLink] = []
+                if let blueprint = template.vocabulary.workflowBlueprints.first {
+                    let built = buildBlueprint(project: project, blueprint: blueprint)
+                    nodes = built.nodes
+                    links = built.links
+                }
+                data = AppData(
+                    schemaVersion: AppData.currentSchemaVersion,
+                    projects: [project],
+                    nodes: nodes,
+                    links: links,
+                    triggeredAlerts: [],
+                    workspaceTemplate: template
+                )
             }
-            data = AppData(
-                schemaVersion: AppData.currentSchemaVersion,
-                projects: [project],
-                nodes: nodes,
-                links: links,
-                triggeredAlerts: [],
-                workspaceTemplate: template
-            )
+            selectedNodeID = nil
+            selectedProjectID = nil
+            selectedPersonID = nil
+            focusedProjectID = nil
+            dossierProjectID = nil
+            focusedCaseGroupID = nil
+            activityFilterProjectID = nil
+            activityFilterEntityID = nil
+            activityHighlightEntryID = nil
+            resetCaseFilter()
+            relationFocus = nil
+            editingProjectID = nil
+            pendingDeleteNodeID = nil
+            didFallbackToSeed = false
+            validateSelections()
+            save()
         }
-        selectedNodeID = nil
-        selectedProjectID = nil
-        selectedPersonID = nil
-        focusedProjectID = nil
-        focusedCaseGroupID = nil
-        resetCaseFilter()
-        relationFocus = nil
-        editingProjectID = nil
-        pendingDeleteNodeID = nil
-        didFallbackToSeed = false
-        validateSelections()
-        save()
     }
 
     func importBackup(_ imported: AppData) {
@@ -2359,21 +3400,26 @@ final class AppStore {
             return
         }
         flushPendingSave()
-        recordUndoSnapshot()
-        unlockSafetyWriteProtection()
-        data = imported.sanitized()
-        selectedNodeID = nil
-        selectedProjectID = nil
-        selectedPersonID = nil
-        focusedProjectID = nil
-        focusedCaseGroupID = nil
-        resetCaseFilter()
-        relationFocus = nil
-        editingProjectID = nil
-        pendingDeleteNodeID = nil
-        didFallbackToSeed = false
-        validateSelections()
-        save()
+        performAuditedMutation(source: .importBackup) {
+            unlockSafetyWriteProtection()
+            data = imported.sanitized()
+            selectedNodeID = nil
+            selectedProjectID = nil
+            selectedPersonID = nil
+            focusedProjectID = nil
+            dossierProjectID = nil
+            focusedCaseGroupID = nil
+            activityFilterProjectID = nil
+            activityFilterEntityID = nil
+            activityHighlightEntryID = nil
+            resetCaseFilter()
+            relationFocus = nil
+            editingProjectID = nil
+            pendingDeleteNodeID = nil
+            didFallbackToSeed = false
+            validateSelections()
+            save()
+        }
     }
 
     // MARK: - 案件台账 (.xlsx)
@@ -2448,6 +3494,10 @@ final class AppStore {
             createdNodes: 0,
             createdPersons: 0
         )
+        if isNewerSchemaProtected {
+            lastError = "当前数据为更新版本 (v\(data.schemaVersion)) 只读保护状态，请先更新 Netlas 后再导入。"
+            return zero
+        }
         guard !plan.rows.isEmpty else { return zero }
 
         flushPendingSave()
@@ -3035,19 +4085,21 @@ final class AppStore {
         guard didMutate else { return result }
 
         next = next.sanitized()
-        recordUndoSnapshot()
-        data = next
-        if wasEmpty || plan.options.replaceDemoData {
-            resetCaseFilter()
+        performAuditedMutation(source: .importLedger) {
+            data = next
+            if wasEmpty || plan.options.replaceDemoData {
+                resetCaseFilter()
+            }
+            if wasEmpty {
+                focusedProjectID = nil
+                dossierProjectID = nil
+                focusedCaseGroupID = nil
+                selectedNodeID = nil
+                selectedProjectID = nil
+            }
+            validateSelections()
+            save()
         }
-        if wasEmpty {
-            focusedProjectID = nil
-            focusedCaseGroupID = nil
-            selectedNodeID = nil
-            selectedProjectID = nil
-        }
-        validateSelections()
-        save()
         return result
     }
 
@@ -3146,77 +4198,82 @@ final class AppStore {
 
     func updateNode(_ node: Node, debounced: Bool = false) {
         guard let index = data.nodes.firstIndex(where: { $0.id == node.id }) else { return }
-        recordUndoSnapshot(coalescingKey: "node-\(node.id.uuidString)")
-        let oldNode = data.nodes[index]
-        var fixed = node
+        performAuditedMutation(
+            source: .editNode,
+            coalescingKey: "node-\(node.id.uuidString)",
+            coalesceAudit: debounced
+        ) {
+            let oldNode = data.nodes[index]
+            var fixed = node
 
-        let fallbackEpoch = Date(timeIntervalSinceReferenceDate: 0)
-        if !fixed.start.timeIntervalSinceReferenceDate.isFinite {
-            if oldNode.start.timeIntervalSinceReferenceDate.isFinite {
-                fixed.start = oldNode.start
-            } else if fixed.end.timeIntervalSinceReferenceDate.isFinite {
-                fixed.start = fixed.end
+            let fallbackEpoch = Date(timeIntervalSinceReferenceDate: 0)
+            if !fixed.start.timeIntervalSinceReferenceDate.isFinite {
+                if oldNode.start.timeIntervalSinceReferenceDate.isFinite {
+                    fixed.start = oldNode.start
+                } else if fixed.end.timeIntervalSinceReferenceDate.isFinite {
+                    fixed.start = fixed.end
+                } else {
+                    fixed.start = fallbackEpoch
+                }
+            }
+            if !fixed.end.timeIntervalSinceReferenceDate.isFinite {
+                fixed.end = oldNode.end.timeIntervalSinceReferenceDate.isFinite ? oldNode.end : fixed.start
+            }
+            if fixed.end < fixed.start { fixed.end = fixed.start }
+            if fixed.kind == .milestone { fixed.end = fixed.start }
+            if let progress = fixed.progress, !progress.isFinite { fixed.progress = nil }
+            if let amount = fixed.amount, (!amount.isFinite || amount < 0) { fixed.amount = nil }
+            if let proceedingID = fixed.proceedingID {
+                let belongsToProject = project(with: fixed.projectID)?.proceedings.contains { $0.id == proceedingID } ?? false
+                if !belongsToProject { fixed.proceedingID = nil }
+            }
+
+            if let candidateParentID = fixed.parentID {
+                let validParent: Bool
+                if candidateParentID == fixed.id {
+                    validParent = false
+                } else if let parentNode = self.node(with: candidateParentID),
+                          parentNode.projectID == fixed.projectID,
+                          !wouldCreateDependencyCycle(from: candidateParentID, to: fixed.id, ignoringLinkID: nil) {
+                    validParent = true
+                } else {
+                    validParent = false
+                }
+                if !validParent {
+                    fixed.parentID = nil
+                }
+            }
+
+            if reminderScheduler.autoStatutorySafetyNet,
+               oldNode.deadlineKind != .statutory,
+               fixed.deadlineKind == .statutory,
+               fixed.reminders.isEmpty {
+                fixed.reminders = ReminderRule.statutorySafetyLadder()
+            }
+            data.nodes[index] = fixed
+
+            if fixed.projectID != oldNode.projectID {
+                for childIndex in data.nodes.indices
+                where data.nodes[childIndex].parentID == fixed.id
+                    && data.nodes[childIndex].projectID != fixed.projectID {
+                    data.nodes[childIndex].parentID = nil
+                }
+            }
+
+            if fixed.status.isTerminal {
+                activeAlarms.removeAll { $0.nodeID == fixed.id }
+            }
+
+            // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
+            if oldNode.status != .done && fixed.status == .done {
+                triggerCompletionAlerts(for: fixed)
+            }
+
+            if debounced {
+                saveDebounced()
             } else {
-                fixed.start = fallbackEpoch
+                save()
             }
-        }
-        if !fixed.end.timeIntervalSinceReferenceDate.isFinite {
-            fixed.end = oldNode.end.timeIntervalSinceReferenceDate.isFinite ? oldNode.end : fixed.start
-        }
-        if fixed.end < fixed.start { fixed.end = fixed.start }
-        if fixed.kind == .milestone { fixed.end = fixed.start }
-        if let progress = fixed.progress, !progress.isFinite { fixed.progress = nil }
-        if let amount = fixed.amount, (!amount.isFinite || amount < 0) { fixed.amount = nil }
-        if let proceedingID = fixed.proceedingID {
-            let belongsToProject = project(with: fixed.projectID)?.proceedings.contains { $0.id == proceedingID } ?? false
-            if !belongsToProject { fixed.proceedingID = nil }
-        }
-
-        if let candidateParentID = fixed.parentID {
-            let validParent: Bool
-            if candidateParentID == fixed.id {
-                validParent = false
-            } else if let parentNode = self.node(with: candidateParentID),
-                      parentNode.projectID == fixed.projectID,
-                      !wouldCreateDependencyCycle(from: candidateParentID, to: fixed.id, ignoringLinkID: nil) {
-                validParent = true
-            } else {
-                validParent = false
-            }
-            if !validParent {
-                fixed.parentID = nil
-            }
-        }
-
-        if reminderScheduler.autoStatutorySafetyNet,
-           oldNode.deadlineKind != .statutory,
-           fixed.deadlineKind == .statutory,
-           fixed.reminders.isEmpty {
-            fixed.reminders = ReminderRule.statutorySafetyLadder()
-        }
-        data.nodes[index] = fixed
-
-        if fixed.projectID != oldNode.projectID {
-            for childIndex in data.nodes.indices
-            where data.nodes[childIndex].parentID == fixed.id
-                && data.nodes[childIndex].projectID != fixed.projectID {
-                data.nodes[childIndex].parentID = nil
-            }
-        }
-
-        if fixed.status.isTerminal {
-            activeAlarms.removeAll { $0.nodeID == fixed.id }
-        }
-
-        // 跨案/下游完成联动触发：状态从非 .done 切换为 .done 时，按 notifyOnSourceDone 生成 TriggeredAlert（幂等防重）。
-        if oldNode.status != .done && fixed.status == .done {
-            triggerCompletionAlerts(for: fixed)
-        }
-
-        if debounced {
-            saveDebounced()
-        } else {
-            save()
         }
     }
 
@@ -3224,7 +4281,9 @@ final class AppStore {
         guard var node = node(with: nodeID), node.status != status else { return }
         let title = node.title
         node.status = status
-        updateNode(node)
+        performAuditedMutation(source: .setNodeStatus) {
+            updateNode(node)
+        }
         if status == .done {
             showFeedback(
                 icon: "checkmark.circle.fill",
@@ -3258,10 +4317,11 @@ final class AppStore {
         guard existing.start != start || existing.end != normalizedEnd else { return }
         let oldStart = existing.start
         let title = existing.title
-        recordUndoSnapshot()
-        data.nodes[index].start = start
-        data.nodes[index].end = normalizedEnd
-        save()
+        performAuditedMutation(source: .rescheduleNode) {
+            data.nodes[index].start = start
+            data.nodes[index].end = normalizedEnd
+            save()
+        }
         let calendar = Calendar.current
         let dayDelta = calendar.dateComponents(
             [.day],
@@ -3283,16 +4343,17 @@ final class AppStore {
             ids.contains(data.nodes[$0].id) && data.nodes[$0].status != status
         }
         guard !indices.isEmpty else { return }
-        recordUndoSnapshot()
-        for index in indices {
-            data.nodes[index].status = status
-        }
-        if status == .done {
+        performAuditedMutation(source: .batchSetStatus) {
             for index in indices {
-                triggerCompletionAlerts(for: data.nodes[index])
+                data.nodes[index].status = status
             }
+            if status == .done {
+                for index in indices {
+                    triggerCompletionAlerts(for: data.nodes[index])
+                }
+            }
+            save()
         }
-        save()
         showFeedback(
             icon: "checkmark.circle.fill",
             tint: status == .done ? Color.green : Color.accentColor,
@@ -3306,18 +4367,19 @@ final class AppStore {
         guard deltaDays != 0 else { return }
         let indices = data.nodes.indices.filter { ids.contains(data.nodes[$0].id) }
         guard !indices.isEmpty else { return }
-        recordUndoSnapshot()
-        for index in indices {
-            let shifted = NodeScheduleMath.shiftedDates(
-                for: data.nodes[index],
-                mode: .move,
-                deltaDays: deltaDays,
-                calendar: calendar
-            )
-            data.nodes[index].start = shifted.start
-            data.nodes[index].end = shifted.end
+        performAuditedMutation(source: .batchShiftDates) {
+            for index in indices {
+                let shifted = NodeScheduleMath.shiftedDates(
+                    for: data.nodes[index],
+                    mode: .move,
+                    deltaDays: deltaDays,
+                    calendar: calendar
+                )
+                data.nodes[index].start = shifted.start
+                data.nodes[index].end = shifted.end
+            }
+            save()
         }
-        save()
         showFeedback(
             icon: "calendar.badge.clock",
             tint: .accentColor,
@@ -3331,33 +4393,35 @@ final class AppStore {
         let existingIDs = Set(data.nodes.map(\.id))
         let targetIDs = ids.intersection(existingIDs)
         guard !targetIDs.isEmpty else { return }
-        recordUndoSnapshot()
-        data.nodes.removeAll { targetIDs.contains($0.id) }
-        for index in data.nodes.indices {
-            if let parentID = data.nodes[index].parentID, targetIDs.contains(parentID) {
-                data.nodes[index].parentID = nil
+        performAuditedMutation(source: .batchDeleteNodes) {
+            data.nodes.removeAll { targetIDs.contains($0.id) }
+            for index in data.nodes.indices {
+                if let parentID = data.nodes[index].parentID, targetIDs.contains(parentID) {
+                    data.nodes[index].parentID = nil
+                }
             }
+            data.links.removeAll {
+                targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
+            }
+            let remainingLinkIDs = Set(data.links.map(\.id))
+            data.triggeredAlerts.removeAll {
+                targetIDs.contains($0.sourceNodeID)
+                    || targetIDs.contains($0.targetNodeID)
+                    || !remainingLinkIDs.contains($0.linkID)
+            }
+            if let selectedNodeID, targetIDs.contains(selectedNodeID) {
+                self.selectedNodeID = nil
+            }
+            if let pendingDeleteNodeID, targetIDs.contains(pendingDeleteNodeID) {
+                self.pendingDeleteNodeID = nil
+            }
+            activeAlarms.removeAll { targetIDs.contains($0.nodeID) }
+            if case .node(let focusedNodeID) = relationFocus, targetIDs.contains(focusedNodeID) {
+                relationFocus = nil
+            }
+            pruneInvalidRelationHistory()
+            save()
         }
-        data.links.removeAll {
-            targetIDs.contains($0.sourceNodeID) || targetIDs.contains($0.targetNodeID)
-        }
-        let remainingLinkIDs = Set(data.links.map(\.id))
-        data.triggeredAlerts.removeAll {
-            targetIDs.contains($0.sourceNodeID)
-                || targetIDs.contains($0.targetNodeID)
-                || !remainingLinkIDs.contains($0.linkID)
-        }
-        if let selectedNodeID, targetIDs.contains(selectedNodeID) {
-            self.selectedNodeID = nil
-        }
-        if let pendingDeleteNodeID, targetIDs.contains(pendingDeleteNodeID) {
-            self.pendingDeleteNodeID = nil
-        }
-        activeAlarms.removeAll { targetIDs.contains($0.nodeID) }
-        if case .node(let focusedNodeID) = relationFocus, targetIDs.contains(focusedNodeID) {
-            relationFocus = nil
-        }
-        save()
         showFeedback(
             icon: "trash",
             tint: Color.red,
@@ -3418,7 +4482,7 @@ final class AppStore {
             start = cal.date(byAdding: .day, value: 1, to: parentDay) ?? parent.end
             end = cal.date(byAdding: .day, value: 3, to: start) ?? start
         } else {
-            let today = cal.startOfDay(for: Date())
+            let today = cal.startOfDay(for: nowProvider())
             start = today
             end = today
         }
@@ -3441,14 +4505,15 @@ final class AppStore {
             deadlineKind: .planned,
             start: start,
             end: end,
-            includesTime: parent == nil,
+            includesTime: false,
             parentID: parent?.id,
             parentTitle: parent?.title,
             predecessorNodeID: predecessor?.id,
             predecessorTitle: predecessor?.title,
             linkToPredecessor: predecessor != nil,
             proceedingID: proceedingID,
-            notes: ""
+            notes: "",
+            reminderPreset: nil
         )
         return true
     }
@@ -3466,45 +4531,57 @@ final class AppStore {
         let validParentID = draft.parentID.flatMap { id in
             node(with: id) != nil ? id : nil
         }
-
-        recordUndoSnapshot()
-        let node = Node(
-            title: trimmedTitle,
-            projectID: draft.projectID,
-            kind: draft.kind,
-            status: .notStarted,
-            start: draft.start,
-            end: normalizedEnd,
-            includesTime: draft.includesTime,
-            deadlineKind: draft.deadlineKind,
-            parentID: validParentID,
-            notes: draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.notes,
-            proceedingID: validProceedingID
-        )
-        data.nodes.append(node)
-        if draft.linkToPredecessor,
-           let predID = draft.predecessorNodeID,
-           self.node(with: predID) != nil {
-            data.links.append(
-                NodeLink(
-                    sourceNodeID: predID,
-                    targetNodeID: node.id,
-                    kind: .dependency,
-                    note: "",
-                    notifyOnSourceDone: false
-                )
-            )
+        let initialReminders: [ReminderRule]
+        if let preset = draft.reminderPreset {
+            initialReminders = preset.makeRules()
+        } else if draft.deadlineKind == .statutory && reminderScheduler.autoStatutorySafetyNet {
+            initialReminders = ReminderRule.statutorySafetyLadder()
+        } else {
+            initialReminders = []
         }
-        pendingNewNodeDraft = nil
-        selectedNodeID = node.id
-        save()
+
+        let mutationSource: AuditActionSource = (draft.parentID != nil) ? .createChildNode : .createNode
+        let createdNode = performAuditedMutation(source: mutationSource) {
+            let node = Node(
+                title: trimmedTitle,
+                projectID: draft.projectID,
+                kind: draft.kind,
+                status: .notStarted,
+                start: draft.start,
+                end: normalizedEnd,
+                includesTime: draft.includesTime,
+                deadlineKind: draft.deadlineKind,
+                parentID: validParentID,
+                reminders: initialReminders,
+                notes: draft.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : draft.notes,
+                proceedingID: validProceedingID
+            )
+            data.nodes.append(node)
+            if draft.linkToPredecessor,
+               let predID = draft.predecessorNodeID,
+               self.node(with: predID) != nil {
+                data.links.append(
+                    NodeLink(
+                        sourceNodeID: predID,
+                        targetNodeID: node.id,
+                        kind: .dependency,
+                        note: "",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+            pendingNewNodeDraft = nil
+            selectedNodeID = node.id
+            save()
+            return node
+        }
         showFeedback(
             icon: "plus.circle.fill",
             tint: .accentColor,
-            message: "已创建节点「\(node.title)」",
+            message: "已创建节点「\(createdNode.title)」",
             canUndo: true
         )
-        return node
+        return createdNode
     }
 
     func cancelNewNodeDraft() {
@@ -3529,31 +4606,55 @@ final class AppStore {
         }
         guard let pid = resolvedProjectID else { return nil }
 
-        recordUndoSnapshot()
-        let today = Calendar.current.startOfDay(for: Date())
-        let node = Node(
-            title: title,
-            projectID: pid,
-            kind: .task,
-            status: .notStarted,
-            start: today,
-            end: today
-        )
-        data.nodes.append(node)
-        if let selected = selectedNodeID, self.node(with: selected) != nil {
-            data.links.append(
-                NodeLink(
-                    sourceNodeID: selected,
-                    targetNodeID: node.id,
-                    kind: .dependency,
-                    note: "",
-                    notifyOnSourceDone: false
-                )
+        return performAuditedMutation(source: .createNode) {
+            let today = Calendar.current.startOfDay(for: Date())
+            let node = Node(
+                title: title,
+                projectID: pid,
+                kind: .task,
+                status: .notStarted,
+                start: today,
+                end: today
             )
+            data.nodes.append(node)
+            if let selected = selectedNodeID, self.node(with: selected) != nil {
+                data.links.append(
+                    NodeLink(
+                        sourceNodeID: selected,
+                        targetNodeID: node.id,
+                        kind: .dependency,
+                        note: "",
+                        notifyOnSourceDone: false
+                    )
+                )
+            }
+            selectedNodeID = node.id
+            save()
+            return node
         }
-        selectedNodeID = node.id
-        save()
-        return node
+    }
+
+    /// 为父节点快速追加子任务或条件分支（单帧撤销、单次落盘、单条 `.createChildNode` 审计记录）。
+    func addChildNode(parent: Node, kind: NodeKind) {
+        guard project(with: parent.projectID) != nil else { return }
+        let cal = Calendar.current
+        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
+        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
+        performAuditedMutation(source: .createChildNode) {
+            selectedNodeID = nil
+            guard var created = addNode(
+                title: kind == .branch ? "新条件分支" : "新子任务",
+                projectID: parent.projectID
+            ) else {
+                return
+            }
+            created.kind = kind
+            created.parentID = parent.id
+            created.start = start
+            created.end = end
+            created.includesTime = false
+            updateNode(created)
+        }
     }
 
     /// 批量生成调解/和解分期履行里程碑节点（单帧撤销、一次落盘）。
@@ -3590,33 +4691,36 @@ final class AppStore {
             calendar: calendar
         )
         guard !generated.isEmpty else { return [] }
-        recordUndoSnapshot()
-        data.nodes.append(contentsOf: generated)
-        save()
+        performAuditedMutation(source: .generateInstallments) {
+            data.nodes.append(contentsOf: generated)
+            save()
+        }
         return generated
     }
 
     func deleteNode(_ nodeID: UUID) {
         let title = node(with: nodeID)?.title
-        recordUndoSnapshot()
-        data.nodes.removeAll { $0.id == nodeID }
-        for i in data.nodes.indices where data.nodes[i].parentID == nodeID {
-            data.nodes[i].parentID = nil
+        performAuditedMutation(source: .deleteNode) {
+            data.nodes.removeAll { $0.id == nodeID }
+            for i in data.nodes.indices where data.nodes[i].parentID == nodeID {
+                data.nodes[i].parentID = nil
+            }
+            data.links.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
+            let remainingLinkIDs = Set(data.links.map(\.id))
+            data.triggeredAlerts.removeAll {
+                $0.sourceNodeID == nodeID
+                    || $0.targetNodeID == nodeID
+                    || !remainingLinkIDs.contains($0.linkID)
+            }
+            if selectedNodeID == nodeID { selectedNodeID = nil }
+            if pendingDeleteNodeID == nodeID { pendingDeleteNodeID = nil }
+            activeAlarms.removeAll { $0.nodeID == nodeID }
+            if case .node(let focusedNodeID) = relationFocus, focusedNodeID == nodeID {
+                relationFocus = nil
+            }
+            pruneInvalidRelationHistory()
+            save()
         }
-        data.links.removeAll { $0.sourceNodeID == nodeID || $0.targetNodeID == nodeID }
-        let remainingLinkIDs = Set(data.links.map(\.id))
-        data.triggeredAlerts.removeAll {
-            $0.sourceNodeID == nodeID
-                || $0.targetNodeID == nodeID
-                || !remainingLinkIDs.contains($0.linkID)
-        }
-        if selectedNodeID == nodeID { selectedNodeID = nil }
-        if pendingDeleteNodeID == nodeID { pendingDeleteNodeID = nil }
-        activeAlarms.removeAll { $0.nodeID == nodeID }
-        if case .node(let focusedNodeID) = relationFocus, focusedNodeID == nodeID {
-            relationFocus = nil
-        }
-        save()
         let message = title.map { "已删除节点「\($0)」" } ?? "已删除节点"
         showFeedback(
             icon: "trash",
@@ -3639,7 +4743,8 @@ final class AppStore {
         guard !urls.isEmpty else { return }
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         let project = project(with: data.nodes[nodeIndex].projectID)
-        let boundFolder = moveIntoCaseFolder
+        let effectiveMoveIntoFolder = moveIntoCaseFolder && !isWriteProtectedForSafety
+        let boundFolder = effectiveMoveIntoFolder
             ? DocumentStoreService.resolveFolder(
                 path: project?.folderPath,
                 bookmarkData: project?.folderBookmarkData
@@ -3647,8 +4752,7 @@ final class AppStore {
             : nil
 
         var seenPaths = Set(data.nodes[nodeIndex].attachments.map { canonicalDocumentPath(for: $0) })
-        var didChange = false
-        var didRecordUndo = false
+        var pendingAttachments: [DocumentAttachment] = []
 
         for sourceURL in urls {
             var finalURL = sourceURL
@@ -3666,32 +4770,37 @@ final class AppStore {
             let attachment = DocumentStoreService.makeAttachment(from: finalURL, category: category)
             let path = canonicalDocumentPath(for: attachment)
             guard seenPaths.insert(path).inserted else { continue }
-            if !didRecordUndo {
-                recordUndoSnapshot()
-                didRecordUndo = true
-            }
-            data.nodes[nodeIndex].attachments.append(attachment)
-            didChange = true
+            pendingAttachments.append(attachment)
         }
 
-        if didChange { save() }
+        guard !pendingAttachments.isEmpty else { return }
+        performAuditedMutation(source: .attachmentChange) {
+            guard let liveIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+            data.nodes[liveIndex].attachments.append(contentsOf: pendingAttachments)
+            save()
+        }
     }
 
     func updateAttachment(nodeID: UUID, attachment: DocumentAttachment) {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
               let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachment.id })
         else { return }
-        recordUndoSnapshot(coalescingKey: "attachment-\(attachment.id.uuidString)")
-        data.nodes[nodeIndex].attachments[attachmentIndex] = attachment
-        save()
+        performAuditedMutation(
+            source: .attachmentChange,
+            coalescingKey: "attachment-\(attachment.id.uuidString)"
+        ) {
+            data.nodes[nodeIndex].attachments[attachmentIndex] = attachment
+            save()
+        }
     }
 
     func deleteAttachment(nodeID: UUID, attachmentID: UUID) {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         guard data.nodes[nodeIndex].attachments.contains(where: { $0.id == attachmentID }) else { return }
-        recordUndoSnapshot()
-        data.nodes[nodeIndex].attachments.removeAll { $0.id == attachmentID }
-        save()
+        performAuditedMutation(source: .attachmentChange) {
+            data.nodes[nodeIndex].attachments.removeAll { $0.id == attachmentID }
+            save()
+        }
     }
 
     // MARK: 文档外链（WPS 金山文档等云文档，链接式接入）
@@ -3703,15 +4812,16 @@ final class AppStore {
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, DocumentLink.isValid(trimmedURL) else { return false }
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return false }
-        recordUndoSnapshot()
-        data.nodes[nodeIndex].documentLinks.append(
-            DocumentLink(
-                name: trimmedName,
-                note: note.trimmedNonEmpty,
-                urlString: trimmedURL
+        performAuditedMutation(source: .documentLinkChange) {
+            data.nodes[nodeIndex].documentLinks.append(
+                DocumentLink(
+                    name: trimmedName,
+                    note: note.trimmedNonEmpty,
+                    urlString: trimmedURL
+                )
             )
-        )
-        save()
+            save()
+        }
         return true
     }
 
@@ -3723,40 +4833,46 @@ final class AppStore {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
               let linkIndex = data.nodes[nodeIndex].documentLinks.firstIndex(where: { $0.id == link.id })
         else { return false }
-        recordUndoSnapshot(coalescingKey: "doclink-\(link.id.uuidString)")
-        var updated = link
-        updated.name = trimmedName
-        updated.note = updated.note.trimmedNonEmpty
-        updated.urlString = trimmedURL
-        data.nodes[nodeIndex].documentLinks[linkIndex] = updated
-        save()
+        performAuditedMutation(
+            source: .documentLinkChange,
+            coalescingKey: "doclink-\(link.id.uuidString)"
+        ) {
+            var updated = link
+            updated.name = trimmedName
+            updated.note = updated.note.trimmedNonEmpty
+            updated.urlString = trimmedURL
+            data.nodes[nodeIndex].documentLinks[linkIndex] = updated
+            save()
+        }
         return true
     }
 
     func deleteDocumentLink(nodeID: UUID, linkID: UUID) {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         guard data.nodes[nodeIndex].documentLinks.contains(where: { $0.id == linkID }) else { return }
-        recordUndoSnapshot()
-        data.nodes[nodeIndex].documentLinks.removeAll { $0.id == linkID }
-        save()
+        performAuditedMutation(source: .documentLinkChange) {
+            data.nodes[nodeIndex].documentLinks.removeAll { $0.id == linkID }
+            save()
+        }
     }
 
     func relocateAttachment(nodeID: UUID, attachmentID: UUID, newURL: URL) {
         guard let nodeIndex = data.nodes.firstIndex(where: { $0.id == nodeID }),
               let attachmentIndex = data.nodes[nodeIndex].attachments.firstIndex(where: { $0.id == attachmentID })
         else { return }
-        recordUndoSnapshot()
-        let old = data.nodes[nodeIndex].attachments[attachmentIndex]
-        var replacement = DocumentStoreService.makeAttachment(
-            from: newURL,
-            category: old.category,
-            note: old.note
-        )
-        replacement.id = old.id
-        replacement.displayName = old.displayName
-        replacement.addedAt = old.addedAt
-        data.nodes[nodeIndex].attachments[attachmentIndex] = replacement
-        save()
+        performAuditedMutation(source: .attachmentChange) {
+            let old = data.nodes[nodeIndex].attachments[attachmentIndex]
+            var replacement = DocumentStoreService.makeAttachment(
+                from: newURL,
+                category: old.category,
+                note: old.note
+            )
+            replacement.id = old.id
+            replacement.displayName = old.displayName
+            replacement.addedAt = old.addedAt
+            data.nodes[nodeIndex].attachments[attachmentIndex] = replacement
+            save()
+        }
     }
 
     // MARK: - 人员库（Person / 当事人引用 / 人员关系）
@@ -3930,38 +5046,48 @@ final class AppStore {
         lawFirm: String? = nil,
         aliases: [String] = []
     ) -> Person {
-        recordUndoSnapshot()
-        let person = Person(
-            name: name,
-            kind: kind,
-            phone: phone,
-            note: note,
-            lawFirm: lawFirm,
-            aliases: aliases
-        )
-        data.persons.append(person)
-        save()
-        return person
+        performAuditedMutation(source: .createPerson) {
+            let person = Person(
+                name: name,
+                kind: kind,
+                phone: phone,
+                note: note,
+                lawFirm: lawFirm,
+                aliases: aliases
+            )
+            data.persons.append(person)
+            save()
+            return person
+        }
     }
 
-    func updatePerson(_ person: Person) {
+    func updatePerson(_ person: Person, debounced: Bool = false) {
         guard let index = data.persons.firstIndex(where: { $0.id == person.id }) else { return }
-        recordUndoSnapshot(coalescingKey: "person-\(person.id.uuidString)")
-        var sanitized = person
-        sanitized.name = sanitized.name.trimmedNonEmpty ?? data.persons[index].name
-        sanitized.phone = sanitized.phone.trimmedNonEmpty
-        sanitized.note = sanitized.note.trimmedNonEmpty
-        sanitized.lawFirm = sanitized.lawFirm.trimmedNonEmpty
-        let primaryKey = sanitized.name.lowercased()
-        var seen: Set<String> = []
-        sanitized.aliases = sanitized.aliases.compactMap { raw in
-            guard let trimmed = raw.trimmedNonEmpty else { return nil }
-            let key = trimmed.lowercased()
-            guard key != primaryKey, seen.insert(key).inserted else { return nil }
-            return trimmed
+        performAuditedMutation(
+            source: .editPerson,
+            coalescingKey: "person-\(person.id.uuidString)",
+            coalesceAudit: debounced
+        ) {
+            var sanitized = person
+            sanitized.name = sanitized.name.trimmedNonEmpty ?? data.persons[index].name
+            sanitized.phone = sanitized.phone.trimmedNonEmpty
+            sanitized.note = sanitized.note.trimmedNonEmpty
+            sanitized.lawFirm = sanitized.lawFirm.trimmedNonEmpty
+            let primaryKey = sanitized.name.lowercased()
+            var seen: Set<String> = []
+            sanitized.aliases = sanitized.aliases.compactMap { raw in
+                guard let trimmed = raw.trimmedNonEmpty else { return nil }
+                let key = trimmed.lowercased()
+                guard key != primaryKey, seen.insert(key).inserted else { return nil }
+                return trimmed
+            }
+            data.persons[index] = sanitized
+            if debounced {
+                saveDebounced()
+            } else {
+                save()
+            }
         }
-        data.persons[index] = sanitized
-        save()
     }
 
     func updatePerson(
@@ -3971,7 +5097,8 @@ final class AppStore {
         phone: String? = nil,
         note: String? = nil,
         lawFirm: String? = nil,
-        aliases: [String] = []
+        aliases: [String] = [],
+        debounced: Bool = false
     ) {
         guard var existing = person(id: id) else { return }
         if let trimmedName = name.trimmedNonEmpty {
@@ -3982,30 +5109,226 @@ final class AppStore {
         existing.note = note.trimmedNonEmpty
         existing.lawFirm = lawFirm.trimmedNonEmpty
         existing.aliases = aliases
-        updatePerson(existing)
+        updatePerson(existing, debounced: debounced)
+    }
+
+    /// 无损合并重复人员：将 `sourceID` 的姓名/别名、联系方式、律所、备注合并到 `targetID`，
+    /// 并将全部案件当事人、经办人员、代理绑定与人物关系无损迁移到 `targetID`（自动去重并校验阵营兼容），
+    /// 最后移除 `sourceID` 并同步 UI 焦点。单次原子审计帧，支持 `⌘Z` 一键撤销。
+    @discardableResult
+    func mergePerson(sourceID: UUID, into targetID: UUID) -> Bool {
+        guard !isNewerSchemaProtected,
+              sourceID != targetID,
+              let source = person(id: sourceID),
+              let targetIndex = data.persons.firstIndex(where: { $0.id == targetID })
+        else { return false }
+
+        let targetName = data.persons[targetIndex].name
+
+        performAuditedMutation(
+            source: .mergePerson,
+            summaryHint: "将人员「\(source.name)」无损合并至「\(targetName)」"
+        ) {
+            // 1. Metadata merge onto target
+            var target = data.persons[targetIndex]
+            let primaryKey = target.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var seenAliasKeys: Set<String> = []
+            var mergedAliases: [String] = []
+            for candidate in target.aliases + [source.name] + source.aliases {
+                guard let trimmed = candidate.trimmedNonEmpty else { continue }
+                let key = trimmed.lowercased()
+                guard key != primaryKey, seenAliasKeys.insert(key).inserted else { continue }
+                mergedAliases.append(trimmed)
+            }
+            target.aliases = mergedAliases
+            if target.phone.trimmedNonEmpty == nil {
+                target.phone = source.phone.trimmedNonEmpty
+            }
+            if target.lawFirm.trimmedNonEmpty == nil {
+                target.lawFirm = source.lawFirm.trimmedNonEmpty
+            }
+            if let srcNote = source.note.trimmedNonEmpty {
+                if let existingNote = target.note.trimmedNonEmpty {
+                    if !existingNote.contains(srcNote) {
+                        target.note = "\(existingNote)\n\(srcNote)"
+                    }
+                } else {
+                    target.note = srcNote
+                }
+            }
+            data.persons[targetIndex] = target
+
+            // 2. Migrate data.projects references without data loss
+            for pIdx in data.projects.indices {
+                var rewrittenParties: [PartyReference] = []
+                var targetPartyIdx: Int? = nil
+                for var party in data.projects[pIdx].parties {
+                    if party.personId == sourceID {
+                        party.personId = targetID
+                    }
+                    if party.personId == targetID {
+                        if let existingIdx = targetPartyIdx {
+                            if rewrittenParties[existingIdx].role == nil {
+                                rewrittenParties[existingIdx].role = party.role
+                            }
+                            if rewrittenParties[existingIdx].side == nil {
+                                rewrittenParties[existingIdx].side = party.side
+                            }
+                        } else {
+                            targetPartyIdx = rewrittenParties.count
+                            rewrittenParties.append(party)
+                        }
+                    } else {
+                        rewrittenParties.append(party)
+                    }
+                }
+                data.projects[pIdx].parties = rewrittenParties
+
+                let partySideByPersonID: [UUID: PartySide?] = Dictionary(
+                    rewrittenParties.map { ($0.personId, $0.side) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                struct HandlerKey: Hashable {
+                    let personId: UUID
+                    let role: CaseHandlerRole
+                }
+                var rewrittenHandlers: [CaseHandlerReference] = []
+                var handlerIdxByKey: [HandlerKey: Int] = [:]
+                for var handler in data.projects[pIdx].handlers {
+                    if handler.personId == sourceID {
+                        handler.personId = targetID
+                    }
+                    if handler.representedPartyPersonId == sourceID {
+                        handler.representedPartyPersonId = targetID
+                    }
+                    if let repID = handler.representedPartyPersonId {
+                        if let partySide = partySideByPersonID[repID],
+                           CaseSideSync.canRepresent(role: handler.role, partySide: partySide) {
+                            // keep compatible binding
+                        } else {
+                            handler.representedPartyPersonId = nil
+                        }
+                    }
+                    let key = HandlerKey(personId: handler.personId, role: handler.role)
+                    if let existingIdx = handlerIdxByKey[key] {
+                        if rewrittenHandlers[existingIdx].representedPartyPersonId == nil,
+                           let repID = handler.representedPartyPersonId {
+                            rewrittenHandlers[existingIdx].representedPartyPersonId = repID
+                        }
+                        if let incomingNote = handler.note.trimmedNonEmpty {
+                            if let currentNote = rewrittenHandlers[existingIdx].note.trimmedNonEmpty {
+                                if !currentNote.contains(incomingNote) {
+                                    rewrittenHandlers[existingIdx].note = "\(currentNote)；\(incomingNote)"
+                                }
+                            } else {
+                                rewrittenHandlers[existingIdx].note = incomingNote
+                            }
+                        }
+                    } else {
+                        handlerIdxByKey[key] = rewrittenHandlers.count
+                        rewrittenHandlers.append(handler)
+                    }
+                }
+                data.projects[pIdx].handlers = rewrittenHandlers
+            }
+
+            // 3. Migrate data.personRelations
+            struct RelationKey: Hashable {
+                let fromId: UUID
+                let toId: UUID
+                let type: PersonRelationType
+            }
+            var migratedRelations: [PersonRelation] = []
+            var relationIdxByKey: [RelationKey: Int] = [:]
+            for var rel in data.personRelations {
+                if rel.fromId == sourceID { rel.fromId = targetID }
+                if rel.toId == sourceID { rel.toId = targetID }
+                guard rel.fromId != rel.toId else { continue }
+                let key = RelationKey(fromId: rel.fromId, toId: rel.toId, type: rel.type)
+                if let existingIdx = relationIdxByKey[key] {
+                    if let incomingNote = rel.note.trimmedNonEmpty {
+                        if let existingNote = migratedRelations[existingIdx].note.trimmedNonEmpty {
+                            if !existingNote.contains(incomingNote) {
+                                migratedRelations[existingIdx].note = "\(existingNote)；\(incomingNote)"
+                            }
+                        } else {
+                            migratedRelations[existingIdx].note = incomingNote
+                        }
+                    }
+                } else {
+                    relationIdxByKey[key] = migratedRelations.count
+                    migratedRelations.append(rel)
+                }
+            }
+            data.personRelations = migratedRelations
+
+            // 4. Delete source and clean UI selections
+            data.persons.removeAll { $0.id == sourceID }
+            if selectedPersonID == sourceID {
+                selectedPersonID = targetID
+            }
+            if caseFilter.personIDs.remove(sourceID) != nil {
+                caseFilter.personIDs.insert(targetID)
+            }
+            if case .some(.person(let focusedID)) = relationFocus, focusedID == sourceID {
+                relationFocus = .person(targetID)
+            }
+            let rewriteFocus: (RelationFocus) -> RelationFocus = { entry in
+                if case .person(let id) = entry, id == sourceID {
+                    return .person(targetID)
+                }
+                return entry
+            }
+            relationBackStack = Self.deduplicatingAdjacentHistory(
+                relationBackStack.map(rewriteFocus).filter { isValidRelationFocus($0) }
+            )
+            relationForwardStack = Self.deduplicatingAdjacentHistory(
+                relationForwardStack.map(rewriteFocus).filter { isValidRelationFocus($0) }
+            )
+            if let relationFocus {
+                while relationBackStack.last == relationFocus {
+                    relationBackStack.removeLast()
+                }
+                while relationForwardStack.last == relationFocus {
+                    relationForwardStack.removeLast()
+                }
+            }
+            save()
+        }
+
+        showFeedback(
+            icon: "arrow.triangle.merge",
+            tint: .accentColor,
+            message: "已将「\(source.name)」合并至「\(targetName)」",
+            canUndo: true,
+            duration: 4.0
+        )
+        return true
     }
 
     /// 删除人员：连同其在各项目的当事人引用、经办人员引用、以及涉及他的人员关系一并移除。
     /// 调用方（UI）须先向用户列出受影响案件并取得确认。
     func deletePerson(id: UUID) {
         let name = person(id: id)?.name
-        recordUndoSnapshot()
-        data.persons.removeAll { $0.id == id }
-        for index in data.projects.indices {
-            data.projects[index].parties.removeAll { $0.personId == id }
-            data.projects[index].handlers.removeAll { $0.personId == id }
-            for hIdx in data.projects[index].handlers.indices
-            where data.projects[index].handlers[hIdx].representedPartyPersonId == id {
-                data.projects[index].handlers[hIdx].representedPartyPersonId = nil
+        performAuditedMutation(source: .deletePerson) {
+            data.persons.removeAll { $0.id == id }
+            for index in data.projects.indices {
+                data.projects[index].parties.removeAll { $0.personId == id }
+                data.projects[index].handlers.removeAll { $0.personId == id }
+                for hIdx in data.projects[index].handlers.indices
+                where data.projects[index].handlers[hIdx].representedPartyPersonId == id {
+                    data.projects[index].handlers[hIdx].representedPartyPersonId = nil
+                }
             }
+            data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
+            if selectedPersonID == id { selectedPersonID = nil }
+            caseFilter.personIDs.remove(id)
+            if case .some(.person(let focusedID)) = relationFocus, focusedID == id {
+                relationFocus = nil
+            }
+            pruneInvalidRelationHistory()
+            save()
         }
-        data.personRelations.removeAll { $0.fromId == id || $0.toId == id }
-        if selectedPersonID == id { selectedPersonID = nil }
-        caseFilter.personIDs.remove(id)
-        if case .some(.person(let focusedID)) = relationFocus, focusedID == id {
-            relationFocus = nil
-        }
-        save()
         let message = name.map { "已删除人员「\($0)」" } ?? "已删除人员"
         showFeedback(
             icon: "trash",
@@ -4026,31 +5349,38 @@ final class AppStore {
         guard !data.personRelations.contains(where: {
             $0.fromId == fromId && $0.toId == toId && $0.type == type
         }) else { return nil }
-        recordUndoSnapshot()
-        let relation = PersonRelation(fromId: fromId, toId: toId, type: type, note: note)
-        data.personRelations.append(relation)
-        save()
-        return relation
+        return performAuditedMutation(source: .createRelation) {
+            let relation = PersonRelation(fromId: fromId, toId: toId, type: type, note: note)
+            data.personRelations.append(relation)
+            save()
+            return relation
+        }
     }
 
     func deleteRelation(id: UUID) {
-        recordUndoSnapshot()
-        data.personRelations.removeAll { $0.id == id }
-        save()
+        performAuditedMutation(source: .deleteRelation) {
+            data.personRelations.removeAll { $0.id == id }
+            save()
+        }
     }
 
     func toggleArchiveProject(_ projectID: UUID) {
         guard let index = data.projects.firstIndex(where: { $0.id == projectID }) else { return }
         let name = data.projects[index].name
-        recordUndoSnapshot()
-        data.projects[index].caseStatus = data.projects[index].caseStatus == .closed ? .active : .closed
-        if data.projects[index].isArchived {
-            caseFilter.selectedProjectIDs.remove(projectID)
-            let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
-            activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
+        let targetSource: AuditActionSource = (data.projects[index].caseStatus == .closed)
+            ? .unarchiveProject
+            : .archiveProject
+        let isArchived = performAuditedMutation(source: targetSource) {
+            data.projects[index].caseStatus = data.projects[index].caseStatus == .closed ? .active : .closed
+            if data.projects[index].isArchived {
+                caseFilter.selectedProjectIDs.remove(projectID)
+                let archivedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
+                activeAlarms.removeAll { archivedNodeIDs.contains($0.nodeID) }
+            }
+            let archivedNow = data.projects[index].isArchived
+            save()
+            return archivedNow
         }
-        let isArchived = data.projects[index].isArchived
-        save()
         showFeedback(
             icon: "archivebox",
             tint: Color.blue,
@@ -4061,47 +5391,58 @@ final class AppStore {
 
     func deleteProject(_ projectID: UUID) {
         let name = project(with: projectID)?.name
-        recordUndoSnapshot()
-        let removedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
-        data.nodes.removeAll { $0.projectID == projectID }
-        for i in data.nodes.indices {
-            if let parentID = data.nodes[i].parentID, removedNodeIDs.contains(parentID) {
-                data.nodes[i].parentID = nil
+        performAuditedMutation(source: .deleteProject) {
+            let removedNodeIDs = Set(data.nodes.filter { $0.projectID == projectID }.map(\.id))
+            data.nodes.removeAll { $0.projectID == projectID }
+            for i in data.nodes.indices {
+                if let parentID = data.nodes[i].parentID, removedNodeIDs.contains(parentID) {
+                    data.nodes[i].parentID = nil
+                }
             }
+            data.links.removeAll {
+                removedNodeIDs.contains($0.sourceNodeID) || removedNodeIDs.contains($0.targetNodeID)
+            }
+            let remainingLinkIDs = Set(data.links.map(\.id))
+            data.triggeredAlerts.removeAll {
+                removedNodeIDs.contains($0.sourceNodeID)
+                    || removedNodeIDs.contains($0.targetNodeID)
+                    || !remainingLinkIDs.contains($0.linkID)
+            }
+            for i in data.savedCaseGroups.indices {
+                data.savedCaseGroups[i].projectIDs.removeAll { $0 == projectID }
+            }
+            data.projects.removeAll { $0.id == projectID }
+            caseFilter.selectedProjectIDs.remove(projectID)
+            if selectedProjectID == projectID { selectedProjectID = nil }
+            if focusedProjectID == projectID { focusedProjectID = nil }
+            if dossierProjectID == projectID { dossierProjectID = nil }
+            if recentProjectIDs.contains(projectID) {
+                recentProjectIDs.removeAll { $0 == projectID }
+                persistRecentProjectIDs()
+            }
+            if pinnedProjectIDs.contains(projectID) {
+                pinnedProjectIDs.removeAll { $0 == projectID }
+                persistPinnedProjectIDs()
+            }
+            if let selectedNodeID, removedNodeIDs.contains(selectedNodeID) {
+                self.selectedNodeID = nil
+            }
+            if let pendingDeleteNodeID, removedNodeIDs.contains(pendingDeleteNodeID) {
+                self.pendingDeleteNodeID = nil
+            }
+            activeAlarms.removeAll { removedNodeIDs.contains($0.nodeID) }
+            switch relationFocus {
+            case .some(.node(let nodeID)) where removedNodeIDs.contains(nodeID):
+                relationFocus = nil
+            case .some(.project(let focusedProjectID)) where focusedProjectID == projectID:
+                relationFocus = nil
+            default:
+                break
+            }
+            pruneInvalidRelationHistory()
+            if editingProjectID == projectID { editingProjectID = nil }
+            save()
         }
-        data.links.removeAll {
-            removedNodeIDs.contains($0.sourceNodeID) || removedNodeIDs.contains($0.targetNodeID)
-        }
-        let remainingLinkIDs = Set(data.links.map(\.id))
-        data.triggeredAlerts.removeAll {
-            removedNodeIDs.contains($0.sourceNodeID)
-                || removedNodeIDs.contains($0.targetNodeID)
-                || !remainingLinkIDs.contains($0.linkID)
-        }
-        for i in data.savedCaseGroups.indices {
-            data.savedCaseGroups[i].projectIDs.removeAll { $0 == projectID }
-        }
-        data.projects.removeAll { $0.id == projectID }
-        caseFilter.selectedProjectIDs.remove(projectID)
-        if selectedProjectID == projectID { selectedProjectID = nil }
-        if focusedProjectID == projectID { focusedProjectID = nil }
-        if let selectedNodeID, removedNodeIDs.contains(selectedNodeID) {
-            self.selectedNodeID = nil
-        }
-        if let pendingDeleteNodeID, removedNodeIDs.contains(pendingDeleteNodeID) {
-            self.pendingDeleteNodeID = nil
-        }
-        activeAlarms.removeAll { removedNodeIDs.contains($0.nodeID) }
-        switch relationFocus {
-        case .some(.node(let nodeID)) where removedNodeIDs.contains(nodeID):
-            relationFocus = nil
-        case .some(.project(let focusedProjectID)) where focusedProjectID == projectID:
-            relationFocus = nil
-        default:
-            break
-        }
-        if editingProjectID == projectID { editingProjectID = nil }
-        save()
         let message = name.map { "已删除「\($0)」" } ?? "已删除\(vocabulary.projectNoun)"
         showFeedback(
             icon: "trash",
@@ -4122,16 +5463,18 @@ final class AppStore {
         notifyOnSourceDone: Bool = false
     ) -> NodeLink? {
         guard canLink(from: sourceID, to: targetID, kind: kind) else { return nil }
-        recordUndoSnapshot()
-        let link = NodeLink(
-            sourceNodeID: sourceID,
-            targetNodeID: targetID,
-            kind: kind,
-            note: note,
-            notifyOnSourceDone: notifyOnSourceDone
-        )
-        data.links.append(link)
-        save()
+        let link = performAuditedMutation(source: .createNodeLink) {
+            let link = NodeLink(
+                sourceNodeID: sourceID,
+                targetNodeID: targetID,
+                kind: kind,
+                note: note,
+                notifyOnSourceDone: notifyOnSourceDone
+            )
+            data.links.append(link)
+            save()
+            return link
+        }
         showFeedback(
             icon: "link.badge.plus",
             tint: Color.accentColor,
@@ -4156,16 +5499,21 @@ final class AppStore {
            wouldCreateDependencyCycle(from: link.sourceNodeID, to: link.targetNodeID, ignoringLinkID: link.id) {
             return
         }
-        recordUndoSnapshot(coalescingKey: "link-\(link.id.uuidString)")
-        data.links[index] = link
-        save()
+        performAuditedMutation(
+            source: .editNodeLink,
+            coalescingKey: "link-\(link.id.uuidString)"
+        ) {
+            data.links[index] = link
+            save()
+        }
     }
 
     func deleteLink(_ linkID: UUID) {
-        recordUndoSnapshot()
-        data.links.removeAll { $0.id == linkID }
-        data.triggeredAlerts.removeAll { $0.linkID == linkID }
-        save()
+        performAuditedMutation(source: .deleteNodeLink) {
+            data.links.removeAll { $0.id == linkID }
+            data.triggeredAlerts.removeAll { $0.linkID == linkID }
+            save()
+        }
         showFeedback(
             icon: "link.badge.minus",
             tint: Color.secondary,
@@ -4176,9 +5524,36 @@ final class AppStore {
 
     func resolveAlert(_ alertID: UUID) {
         guard let index = data.triggeredAlerts.firstIndex(where: { $0.id == alertID }) else { return }
-        recordUndoSnapshot()
-        data.triggeredAlerts[index].isResolved = true
-        save()
+        performAuditedMutation(source: .resolveAlert) {
+            data.triggeredAlerts[index].isResolved = true
+            save()
+        }
+    }
+
+    func resolveAllAlerts(ids: Set<UUID>? = nil) {
+        let matchingIndices = data.triggeredAlerts.indices.filter { index in
+            let alert = data.triggeredAlerts[index]
+            guard !alert.isResolved else { return false }
+            if let ids { return ids.contains(alert.id) }
+            return true
+        }
+        guard !matchingIndices.isEmpty else { return }
+        performAuditedMutation(
+            source: .resolveAlert,
+            summaryHint: "批量将 \(matchingIndices.count) 条跨案联动提醒标为已读"
+        ) {
+            for index in matchingIndices {
+                data.triggeredAlerts[index].isResolved = true
+            }
+            save()
+        }
+        showFeedback(
+            icon: "checkmark.circle.fill",
+            tint: Color.green,
+            message: "已将 \(matchingIndices.count) 条联动提醒标为已读",
+            canUndo: true,
+            duration: 3.5
+        )
     }
 
     // MARK: - 清单与提醒操作
@@ -4187,20 +5562,26 @@ final class AppStore {
         guard var node = node(with: nodeID),
               let itemIndex = node.checklist.firstIndex(where: { $0.id == itemID }) else { return }
         node.checklist[itemIndex].isDone.toggle()
-        updateNode(node)
+        performAuditedMutation(source: .checklistChange) {
+            updateNode(node)
+        }
     }
 
     func addChecklistItem(nodeID: UUID, title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, var node = node(with: nodeID) else { return }
         node.checklist.append(ChecklistItem(title: trimmed, isDone: false))
-        updateNode(node)
+        performAuditedMutation(source: .checklistChange) {
+            updateNode(node)
+        }
     }
 
     func deleteChecklistItem(nodeID: UUID, itemID: UUID) {
         guard var node = node(with: nodeID) else { return }
         node.checklist.removeAll { $0.id == itemID }
-        updateNode(node)
+        performAuditedMutation(source: .checklistChange) {
+            updateNode(node)
+        }
     }
 
     func applyReminderTemplate(nodeID: UUID, preset: TemplateReminderPreset) {
@@ -4213,26 +5594,34 @@ final class AppStore {
                 node.reminders.append(rule)
             }
         }
-        updateNode(node)
+        performAuditedMutation(source: .reminderChange) {
+            updateNode(node)
+        }
     }
 
     func addReminder(nodeID: UUID, rule: ReminderRule) {
         guard var node = node(with: nodeID) else { return }
         node.reminders.append(rule)
-        updateNode(node)
+        performAuditedMutation(source: .reminderChange) {
+            updateNode(node)
+        }
     }
 
     func dismissReminder(nodeID: UUID, ruleID: UUID) {
         guard var node = node(with: nodeID),
               let ruleIndex = node.reminders.firstIndex(where: { $0.id == ruleID }) else { return }
         node.reminders[ruleIndex].isDismissed = true
-        updateNode(node)
+        performAuditedMutation(source: .reminderChange) {
+            updateNode(node)
+        }
     }
 
     func deleteReminder(nodeID: UUID, ruleID: UUID) {
         guard var node = node(with: nodeID) else { return }
         node.reminders.removeAll { $0.id == ruleID }
-        updateNode(node)
+        performAuditedMutation(source: .reminderChange) {
+            updateNode(node)
+        }
     }
 
     // MARK: - 通知、推迟与闹钟引擎
@@ -4252,7 +5641,9 @@ final class AppStore {
               let ruleIndex = node.reminders.firstIndex(where: { $0.id == ruleID }) else { return }
         node.reminders[ruleIndex].snoozedUntil = date
         node.reminders[ruleIndex].isDismissed = false
-        updateNode(node)
+        performAuditedMutation(source: .reminderChange) {
+            updateNode(node)
+        }
         activeAlarms.removeAll { $0.nodeID == nodeID && $0.ruleID == ruleID }
     }
 

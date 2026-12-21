@@ -149,6 +149,22 @@ enum ExportService {
         }
     }
 
+    @MainActor
+    static func exportAuditLogJSON(_ jsonData: Data) -> URL? {
+        guard let url = presentSavePanel(
+            title: "导出 Netlas 操作记录报告 (.json)",
+            defaultFileName: "Netlas-操作记录-\(dateOnlyFormatter.string(from: Date())).json",
+            allowedTypes: [.json]
+        ) else { return nil }
+
+        do {
+            try jsonData.write(to: url, options: [.atomic])
+            return url
+        } catch {
+            return nil
+        }
+    }
+
     enum BackupImportError: Error, LocalizedError, Equatable {
         case newerSchemaVersion(Int)
 

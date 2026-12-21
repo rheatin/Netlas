@@ -8,6 +8,7 @@ enum AppView: String, CaseIterable, Identifiable {
     case list
     case relation
     case persons
+    case activity
 
     var id: String { rawValue }
 
@@ -24,6 +25,7 @@ enum AppView: String, CaseIterable, Identifiable {
         case .list: return "列表"
         case .relation: return "关系图谱"
         case .persons: return "人员库"
+        case .activity: return "操作记录"
         }
     }
 
@@ -35,6 +37,7 @@ enum AppView: String, CaseIterable, Identifiable {
         case .list: return "list.bullet"
         case .relation: return "network"
         case .persons: return "person.2.fill"
+        case .activity: return "clock.arrow.circlepath"
         }
     }
 }

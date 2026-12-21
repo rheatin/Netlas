@@ -75,10 +75,30 @@ struct DomainVocabulary {
 }
 
 /// 行业定制的提醒预设。每次应用时生成全新规则 id，避免跨节点复用。
-struct TemplateReminderPreset: Identifiable {
+struct TemplateReminderPreset: Identifiable, Equatable, Hashable {
     let id: String
     let label: String
     private let rules: [(schedule: ReminderSchedule, urgency: ReminderUrgency, message: String)]
+
+    static func == (lhs: TemplateReminderPreset, rhs: TemplateReminderPreset) -> Bool {
+        lhs.id == rhs.id
+            && lhs.label == rhs.label
+            && lhs.rules.count == rhs.rules.count
+            && zip(lhs.rules, rhs.rules).allSatisfy {
+                $0.schedule == $1.schedule && $0.urgency == $1.urgency && $0.message == $1.message
+            }
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(label)
+        hasher.combine(rules.count)
+        for rule in rules {
+            hasher.combine(rule.schedule)
+            hasher.combine(rule.urgency)
+            hasher.combine(rule.message)
+        }
+    }
 
     init(
         id: String,
@@ -92,6 +112,9 @@ struct TemplateReminderPreset: Identifiable {
 
     /// 模板概览小字（如「共 4 条 · 提前 10/5/2/0 天」）；含分钟级等混合节奏时退化为条数说明。
     var summary: String {
+        if rules.isEmpty {
+            return "不自动附加提醒规则"
+        }
         let dayValues = rules.compactMap { rule -> Int? in
             if case .daysBefore(let days, _, _) = rule.schedule { return days }
             return nil

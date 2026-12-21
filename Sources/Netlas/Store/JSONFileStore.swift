@@ -30,14 +30,17 @@ struct JSONFileStore {
 
     let fileURL: URL
     let backupsDirectoryURL: URL
+    let isCustomLocation: Bool
     private let dailyBackupCache = DailyBackupCache()
 
     init(fileURL: URL? = nil) {
         if let fileURL {
             self.fileURL = fileURL
+            self.isCustomLocation = true
         } else {
             let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             self.fileURL = base.appendingPathComponent("Netlas/data.json", conformingTo: .json)
+            self.isCustomLocation = false
         }
         self.backupsDirectoryURL = self.fileURL
             .deletingLastPathComponent()

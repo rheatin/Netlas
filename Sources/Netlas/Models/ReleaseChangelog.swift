@@ -18,6 +18,43 @@ struct ReleaseChangelogEntry: Identifiable, Equatable {
 enum ReleaseChangelog {
     static let entries: [ReleaseChangelogEntry] = [
         ReleaseChangelogEntry(
+            version: "0.7.0",
+            date: "2026-12-21",
+            headline: "操作留痕与多身份署名、案件卷宗概览、全站可搜索选择器与明暗对比度重构",
+            highlights: [
+                ReleaseHighlight(
+                    id: "0.7.0-audit",
+                    category: "操作审计",
+                    title: "操作记录、当前操作人与安全定向还原",
+                    detail: "独立追加写入 activity-log.jsonl（SHA-256 防篡改哈希链），侧栏左下角悬浮毛玻璃坞随时切换/命名本机操作人；支持按案/按人筛选、补充变更事由、三路字段合并选择性还原与涉密案卷合规脱敏。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.0-dossier",
+                    category: "案件卷宗",
+                    title: "右侧案件卷宗概览与侧栏置顶排序",
+                    detail: "聚焦单案按 ⌘⌥I 即可对照画布查阅重点风险、标的履行进度、各审级案号一键复制、我方/对方团队电话与本地卷宗目录；侧栏新增置顶、逾期临期排序及案件集重命名/成员管理/拖拽入组。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.0-scale",
+                    category: "效率跃升",
+                    title: "全站可搜索选择器、人员无损合并与 ⌘K 升级",
+                    detail: "全面升级当事人/律师/案件/节点关联下拉为可搜索键盘选择器；人员库支持重复主体无损合并、排序、键盘巡检与防抖自动保存；⌘K 改为回车就地聚焦定位、⌘↩ 跳关系图谱并置顶最近在办与硬死线。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.0-canvas",
+                    category: "画布与交互",
+                    title: "甘特折叠汇总条、画布拖拽连线与图谱历史栈",
+                    detail: "甘特/列表支持案件折叠（⌥ 一键全折叠）及折叠态法定死线汇总条；网络图支持端口拖拽直连；关系图新增 ⌘[/⌘] 后退前进历史栈；三大画布补齐 ⌘=/⌘-/⌘0/⇧⌘0/⌘J 快捷键与提醒总览键盘过堂。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.0-contrast",
+                    category: "视觉打磨",
+                    title: "消除画布右侧死区、Liquid Glass Toast 与明暗 6 态校准",
+                    detail: "修复 macOS 26 双轴滚动偏移死区并加入 240pt 超前预绘；Toast 升级紧凑 Liquid Glass 胶囊；重构明暗模式表面海拔层级与 6 种节点状态 WCAG AA 对比度，同步修复新建节点落地即逾期与法定死线自动四级提醒。"
+                ),
+            ]
+        ),
+        ReleaseChangelogEntry(
             version: "0.6.0",
             date: "2026-12-18",
             headline: "原生工艺重构、高密度侧栏、悬浮玻璃顶栏与确认建节点",

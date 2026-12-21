@@ -1137,6 +1137,7 @@ final class TimelineScrollModel {
     var visibleRect: CGRect = .zero
     var verticalBucket: Int = 0
     var viewportHeightBucket: Int = 0
+    var isPastInlineHeaderThreshold = false
     @ObservationIgnored var rawOffset: CGPoint = .zero
 
     func update(to point: CGPoint) {
@@ -1146,20 +1147,32 @@ final class TimelineScrollModel {
         if abs(clamped.y - offsetY) > 0.05 { offsetY = clamped.y }
         let nextBucket = Int(floor(clamped.y / 240))
         if nextBucket != verticalBucket { verticalBucket = nextBucket }
+        let nextPastThreshold = clamped.x > 160
+        if nextPastThreshold != isPastInlineHeaderThreshold {
+            isPastInlineHeaderThreshold = nextPastThreshold
+        }
     }
 
     func update(to rect: CGRect) {
-        rawOffset = CGPoint(x: max(0, rect.minX), y: max(0, rect.minY))
+        let cx = max(0, rect.minX)
+        let cy = max(0, rect.minY)
+        rawOffset = CGPoint(x: cx, y: cy)
+        if abs(cx - offsetX) > 0.05 { offsetX = cx }
+        if abs(cy - offsetY) > 0.05 { offsetY = cy }
         if abs(rect.minX - visibleRect.minX) > 0.5
             || abs(rect.minY - visibleRect.minY) > 0.5
             || abs(rect.width - visibleRect.width) > 0.5
             || abs(rect.height - visibleRect.height) > 0.5 {
             visibleRect = rect
         }
-        let nextBucket = Int(floor(max(0, rect.minY) / 240))
+        let nextBucket = Int(floor(cy / 240))
         let nextHeightBucket = Int(ceil(max(0, rect.height) / 240))
         if nextBucket != verticalBucket { verticalBucket = nextBucket }
         if nextHeightBucket != viewportHeightBucket { viewportHeightBucket = nextHeightBucket }
+        let nextPastThreshold = cx > 160
+        if nextPastThreshold != isPastInlineHeaderThreshold {
+            isPastInlineHeaderThreshold = nextPastThreshold
+        }
     }
 
     func verticalRange(virtualize: Bool, viewportHeight: CGFloat? = nil) -> (minY: CGFloat, maxY: CGFloat) {
@@ -1268,25 +1281,6 @@ enum TimelineCanvasControl {
     }
 }
 
-extension AppStore {
-    /// 为父节点快速追加子任务或条件分支（清空当前选中，避免误建无关先决依赖）。
-    func addChildNode(parent: Node, kind: NodeKind) {
-        let cal = Calendar.current
-        let start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: parent.end)) ?? parent.end
-        let end = cal.date(byAdding: .day, value: 3, to: start) ?? start
-        selectedNodeID = nil
-        guard var created = addNode(title: kind == .branch ? "新条件分支" : "新子任务", projectID: parent.projectID) else {
-            return
-        }
-        created.kind = kind
-        created.parentID = parent.id
-        created.start = start
-        created.end = end
-        created.includesTime = false
-        updateNode(created)
-    }
-}
-
 /// 甘特、网络图与列表共用的节点右键快捷菜单。
 struct NodeContextMenu: View {
     let store: AppStore
@@ -1294,6 +1288,35 @@ struct NodeContextMenu: View {
     var includeChildActions: Bool = true
 
     var body: some View {
+        if let selectedID = store.selectedNodeID,
+           selectedID != node.id,
+           let selectedNode = store.node(with: selectedID) {
+            Menu {
+                Section("作为「\(selectedNode.title)」的下游") {
+                    ForEach(LinkKind.allCases) { kind in
+                        Button {
+                            _ = store.addLink(sourceID: selectedID, targetID: node.id, kind: kind)
+                        } label: {
+                            Label(kind.label, systemImage: kind.systemImage)
+                        }
+                        .disabled(!store.canLink(from: selectedID, to: node.id, kind: kind))
+                    }
+                }
+                Section("作为「\(selectedNode.title)」的上游") {
+                    ForEach(LinkKind.allCases) { kind in
+                        Button {
+                            _ = store.addLink(sourceID: node.id, targetID: selectedID, kind: kind)
+                        } label: {
+                            Label(kind.label, systemImage: kind.systemImage)
+                        }
+                        .disabled(!store.canLink(from: node.id, to: selectedID, kind: kind))
+                    }
+                }
+            } label: {
+                Label("与「\(selectedNode.title)」建立关联", systemImage: "link.badge.plus")
+            }
+            Divider()
+        }
         Menu(includeChildActions ? "更改状态" : "设置状态") {
             ForEach(NodeStatus.allCases) { status in
                 Button { store.setStatus(node.id, status) } label: {

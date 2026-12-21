@@ -2,11 +2,19 @@ import SwiftUI
 import AppKit
 import QuartzCore
 
-/// Inspector 内容唯一的观察对象：关闭抽屉时不改 nodeID，避免 SwiftUI 在滑出过程中重建内容。
+/// Inspector 内容唯一的观察对象：关闭抽屉时不改 nodeID / dossierProjectID / mode，避免 SwiftUI 在滑出过程中重建内容。
 @MainActor
 final class InspectorPanelModel: ObservableObject {
+    enum DrawerMode {
+        case draft
+        case node
+        case dossier
+    }
+
+    @Published var mode: DrawerMode = .node
     @Published var nodeID: UUID?
     @Published var pendingDraft: NewNodeDraft?
+    @Published var dossierProjectID: UUID?
 }
 
 /// 把 Inspector 放进独立的 NSHostingView，并用 CALayer 位移动画滑入/滑出。
@@ -15,6 +23,7 @@ struct InspectorSlideHost: NSViewRepresentable {
     let store: AppStore
     let selectedNodeID: UUID?
     let pendingNewNodeDraft: NewNodeDraft?
+    let dossierProjectID: UUID?
     let width: CGFloat
     let onWidthCommit: (Double) -> Void
 
@@ -30,6 +39,7 @@ struct InspectorSlideHost: NSViewRepresentable {
         context.coordinator.update(
             selectedNodeID: selectedNodeID,
             pendingNewNodeDraft: pendingNewNodeDraft,
+            dossierProjectID: dossierProjectID,
             width: width,
             onWidthCommit: onWidthCommit
         )
@@ -117,6 +127,7 @@ struct InspectorSlideHost: NSViewRepresentable {
         func update(
             selectedNodeID: UUID?,
             pendingNewNodeDraft: NewNodeDraft?,
+            dossierProjectID: UUID?,
             width: CGFloat,
             onWidthCommit: @escaping (Double) -> Void
         ) {
@@ -131,11 +142,14 @@ struct InspectorSlideHost: NSViewRepresentable {
 
             let isInitialUpdate = !didApplyInitialSelection
             didApplyInitialSelection = true
-            let shouldOpen = (pendingNewNodeDraft != nil || selectedNodeID != nil)
+            let shouldOpen = (pendingNewNodeDraft != nil || selectedNodeID != nil || dossierProjectID != nil)
 
             if let pendingNewNodeDraft {
                 if panelModel.pendingDraft != pendingNewNodeDraft {
                     panelModel.pendingDraft = pendingNewNodeDraft
+                }
+                if panelModel.mode != .draft {
+                    panelModel.mode = .draft
                 }
                 if !isOpen {
                     setOpen(true, animated: !isInitialUpdate)
@@ -146,6 +160,22 @@ struct InspectorSlideHost: NSViewRepresentable {
                 }
                 if panelModel.nodeID != selectedNodeID {
                     panelModel.nodeID = selectedNodeID
+                }
+                if panelModel.mode != .node {
+                    panelModel.mode = .node
+                }
+                if shouldOpen && !isOpen {
+                    setOpen(true, animated: !isInitialUpdate)
+                }
+            } else if let dossierProjectID {
+                if panelModel.pendingDraft != nil {
+                    panelModel.pendingDraft = nil
+                }
+                if panelModel.dossierProjectID != dossierProjectID {
+                    panelModel.dossierProjectID = dossierProjectID
+                }
+                if panelModel.mode != .dossier {
+                    panelModel.mode = .dossier
                 }
                 if shouldOpen && !isOpen {
                     setOpen(true, animated: !isInitialUpdate)
@@ -258,11 +288,16 @@ private struct InspectorDrawerContent: View {
 
     var body: some View {
         Group {
-            if let draft = panelModel.pendingDraft {
-                NewNodeInspectorView(store: store, initialDraft: draft)
-                    .id(draft.id)
-            } else {
+            switch panelModel.mode {
+            case .draft:
+                if let draft = panelModel.pendingDraft {
+                    NewNodeInspectorView(store: store, initialDraft: draft)
+                        .id(draft.id)
+                }
+            case .node:
                 InspectorView(store: store, nodeID: panelModel.nodeID)
+            case .dossier:
+                CaseDossierInspectorView(store: store, projectID: panelModel.dossierProjectID)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

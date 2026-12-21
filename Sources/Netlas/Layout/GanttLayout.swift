@@ -44,6 +44,13 @@ enum GanttLayout {
         let childCenters: [CGFloat]
     }
 
+    struct StatutoryMarker {
+        let nodeID: UUID
+        let title: String
+        let x: CGFloat
+        let isOverdue: Bool
+    }
+
     struct GroupRows {
         let project: Project
         var rows: [RowEntry]
@@ -51,6 +58,12 @@ enum GanttLayout {
         let headerY: CGFloat
         /// 分组整体高度
         let height: CGFloat
+        let isCollapsed: Bool
+        let totalNodeCount: Int
+        let doneNodeCount: Int
+        let overdueNodeCount: Int
+        let rollUpRect: CGRect?
+        let statutoryMarkers: [StatutoryMarker]
     }
 
     struct Result {
@@ -67,8 +80,10 @@ enum GanttLayout {
         let totalRowCount: Int
         /// 内容总尺寸（含左侧行头列）
         let size: CGSize
-        /// 时间轴区域宽度（不含行头列）
+        /// 时间轴区域宽度（不含行头列，已按视口宽度补齐）
         let timelineWidth: CGFloat
+        /// 未按视口宽度补齐前的真实时间轴宽度（供「适应窗口」与初始缩放判断使用）
+        let rawTimelineWidth: CGFloat
         /// 每周一的 x（相对时间轴区域原点）与预格式化标签
         let weekMarks: [WeekMark]
         /// 周末区间（相对时间轴区域原点），用于淡底色
@@ -89,7 +104,9 @@ enum GanttLayout {
         pxPerDay: CGFloat,
         relatedNodeIDs: Set<UUID>? = nil,
         today: Date = Date(),
-        headerWidth: CGFloat = GanttLayout.headerWidth
+        headerWidth: CGFloat = GanttLayout.headerWidth,
+        minTimelineWidth: CGFloat = 0,
+        collapsedProjectIDs: Set<UUID> = []
     ) -> Result {
         let calendar = Calendar.current
         let nodeCount = nodes.count
@@ -131,9 +148,12 @@ enum GanttLayout {
             spanMin: min(origin, min(minStart, today)),
             spanMax: max(endSunday, max(maxEnd, today))
         )
-        let endDayOffset = dayIndex.dayOffset(for: endSunday)
-        let totalDays = max(7, endDayOffset) + 1
-        let timelineWidth = CGFloat(totalDays) * pxPerDay
+        let rawEndDayOffset = max(7, dayIndex.dayOffset(for: endSunday))
+        let rawTimelineWidth = CGFloat(rawEndDayOffset + 1) * pxPerDay
+        let timelineWidth = max(minTimelineWidth, rawTimelineWidth + 40)
+        let endDayOffset = pxPerDay > 0
+            ? max(rawEndDayOffset, max(0, Int(ceil(timelineWidth / pxPerDay)) - 1))
+            : rawEndDayOffset
 
         @inline(__always)
         func x(for date: Date) -> CGFloat {
@@ -186,6 +206,10 @@ enum GanttLayout {
         var barMaxX = [CGFloat](repeating: 0, count: nodeCount)
         var barCenterY = [CGFloat](repeating: 0, count: nodeCount)
         var isLaidOut = [Bool](repeating: false, count: nodeCount)
+        var linkMinX = [CGFloat](repeating: 0, count: nodeCount)
+        var linkMaxX = [CGFloat](repeating: 0, count: nodeCount)
+        var linkCenterY = [CGFloat](repeating: 0, count: nodeCount)
+        var hasLinkAnchor = [Bool](repeating: false, count: nodeCount)
         var rowGroupIdx = [Int](repeating: -1, count: nodeCount)
         var rowEntryIdx = [Int](repeating: -1, count: nodeCount)
         var visited = [Bool](repeating: false, count: nodeCount)
@@ -193,8 +217,80 @@ enum GanttLayout {
         for project in projects {
             guard let projectIndices = nodesByProjectID[project.id], !projectIndices.isEmpty else { continue }
             let headerY = y
-            y += groupHeaderHeight
             let groupIndex = groups.count
+            let isCollapsed = collapsedProjectIDs.contains(project.id)
+
+            var totalNodeCount = 0
+            var doneNodeCount = 0
+            var overdueNodeCount = 0
+            var minStartX = CGFloat.infinity
+            var maxEndX = -CGFloat.infinity
+            var statutoryMarkers: [StatutoryMarker] = []
+
+            for idx in projectIndices {
+                let node = nodes[idx]
+                totalNodeCount += 1
+                if node.status == .done { doneNodeCount += 1 }
+                let overdue = node.isOverdue(relativeTo: today)
+                if overdue { overdueNodeCount += 1 }
+                if isCollapsed {
+                    let startX = x(for: node.start)
+                    let endX = max(startX + 10, x(for: node.end) + pxPerDay)
+                    if startX < minStartX { minStartX = startX }
+                    if endX > maxEndX { maxEndX = endX }
+                    if node.deadlineKind == .statutory && !node.status.isTerminal {
+                        statutoryMarkers.append(StatutoryMarker(
+                            nodeID: node.id,
+                            title: node.title,
+                            x: x(for: node.end) + pxPerDay / 2,
+                            isOverdue: overdue
+                        ))
+                    }
+                }
+            }
+
+            if isCollapsed {
+                y += groupHeaderHeight
+                let rollUpRect: CGRect? = totalNodeCount > 0 && minStartX <= maxEndX
+                    ? CGRect(
+                        x: minStartX,
+                        y: headerY + (groupHeaderHeight - 16) / 2,
+                        width: max(10, maxEndX - minStartX),
+                        height: 16
+                    )
+                    : nil
+                if statutoryMarkers.count > 1 {
+                    statutoryMarkers.sort { lhs, rhs in
+                        if lhs.x != rhs.x { return lhs.x < rhs.x }
+                        return lhs.title < rhs.title
+                    }
+                }
+                if let rect = rollUpRect {
+                    let anchorY = headerY + groupHeaderHeight / 2
+                    for idx in projectIndices {
+                        let canonicalIdx = nodeIndexByID[nodes[idx].id] ?? idx
+                        linkMinX[canonicalIdx] = rect.minX
+                        linkMaxX[canonicalIdx] = rect.maxX
+                        linkCenterY[canonicalIdx] = anchorY
+                        hasLinkAnchor[canonicalIdx] = true
+                    }
+                }
+                groups.append(GroupRows(
+                    project: project,
+                    rows: [],
+                    headerY: headerY,
+                    height: groupHeaderHeight,
+                    isCollapsed: true,
+                    totalNodeCount: totalNodeCount,
+                    doneNodeCount: doneNodeCount,
+                    overdueNodeCount: overdueNodeCount,
+                    rollUpRect: rollUpRect,
+                    statutoryMarkers: statutoryMarkers
+                ))
+                continue
+            }
+
+            y += groupHeaderHeight
             var rows: [RowEntry] = []
             rows.reserveCapacity(projectIndices.count)
 
@@ -226,13 +322,28 @@ enum GanttLayout {
                 barMaxX[canonicalIdx] = barRect.maxX
                 barCenterY[canonicalIdx] = rowCenterY
                 isLaidOut[canonicalIdx] = true
+                linkMinX[canonicalIdx] = barRect.minX
+                linkMaxX[canonicalIdx] = barRect.maxX
+                linkCenterY[canonicalIdx] = rowCenterY
+                hasLinkAnchor[canonicalIdx] = true
                 rowGroupIdx[canonicalIdx] = groupIndex
                 rowEntryIdx[canonicalIdx] = entryIndex
                 y += rowHeight + rowGap
             }
             let height = y - headerY
             totalRowCount += rows.count
-            groups.append(GroupRows(project: project, rows: rows, headerY: headerY, height: height))
+            groups.append(GroupRows(
+                project: project,
+                rows: rows,
+                headerY: headerY,
+                height: height,
+                isCollapsed: false,
+                totalNodeCount: totalNodeCount,
+                doneNodeCount: doneNodeCount,
+                overdueNodeCount: overdueNodeCount,
+                rollUpRect: nil,
+                statutoryMarkers: []
+            ))
         }
 
         // 父子结构（扁平几何数组已完整）：单遍后序记忆化汇总跨度 O(N) + 树形连接线
@@ -343,7 +454,7 @@ enum GanttLayout {
         }
 
         let size = CGSize(
-            width: headerWidth + timelineWidth + 40,
+            width: headerWidth + timelineWidth,
             height: max(y + 16, 300)
         )
 
@@ -353,11 +464,14 @@ enum GanttLayout {
         for link in links {
             guard let srcIdx = nodeIndexByID[link.sourceNodeID],
                   let dstIdx = nodeIndexByID[link.targetNodeID],
-                  isLaidOut[srcIdx],
-                  isLaidOut[dstIdx] else { continue }
-            let from = CGPoint(x: barMaxX[srcIdx], y: barCenterY[srcIdx])
-            let to = CGPoint(x: barMinX[dstIdx], y: barCenterY[dstIdx])
+                  hasLinkAnchor[srcIdx],
+                  hasLinkAnchor[dstIdx] else { continue }
             let isCross = nodes[srcIdx].projectID != nodes[dstIdx].projectID
+            if !isCross && collapsedProjectIDs.contains(nodes[srcIdx].projectID) {
+                continue
+            }
+            let from = CGPoint(x: linkMaxX[srcIdx], y: linkCenterY[srcIdx])
+            let to = CGPoint(x: linkMinX[dstIdx], y: linkCenterY[dstIdx])
             let geometry = NetworkLayout.edgeGeometry(from: from, to: to, crossProject: isCross, detourHeight: rowHeight * 0.5)
             let touches = relatedNodeIDs.map { $0.contains(link.targetNodeID) && $0.contains(link.sourceNodeID) } ?? true
             edges.append(NetworkLayout.Edge(
@@ -382,6 +496,7 @@ enum GanttLayout {
 
         return Result(
             groups: groups, totalRowCount: totalRowCount, size: size, timelineWidth: timelineWidth,
+            rawTimelineWidth: rawTimelineWidth,
             weekMarks: weekMarks, weekendRanges: weekendRanges, todayX: todayX,
             edges: edges, parentLinks: parentLinks, origin: origin)
     }

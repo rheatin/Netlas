@@ -73,6 +73,8 @@ enum NetworkLayout {
         let placed: [PlacedNode]
         let edges: [Edge]
         let size: CGSize
+        /// 未按视口宽度补齐前的真实内容宽度（供「适应窗口」缩放计算使用）
+        let rawContentWidth: CGFloat
         /// 每个泳道的背景 rect（含标签行）
         let laneRects: [CGRect]
         /// 与 laneRects 平行：该泳道对应的 projects 下标（空项目会被跳过）
@@ -95,14 +97,17 @@ enum NetworkLayout {
         links: [NodeLink] = [],
         pxPerDay: CGFloat,
         relatedNodeIDs: Set<UUID>? = nil,
-        today: Date = Date()
+        today: Date = Date(),
+        minWidth: CGFloat = 0
     ) -> Result {
         let calendar = Calendar.current
         guard let firstNode = nodes.first else {
+            let emptyWidth = max(400, minWidth)
             return Result(
                 placed: [],
                 edges: [],
-                size: CGSize(width: 400, height: 200),
+                size: CGSize(width: emptyWidth, height: 200),
+                rawContentWidth: 400,
                 laneRects: [],
                 laneProjectIndices: [],
                 todayX: nil,
@@ -138,8 +143,14 @@ enum NetworkLayout {
             spanMax: max(end, max(maxEnd, today))
         )
         let rawDaySpan = dayIndex.dayOffset(for: end)
-        let totalDays = max(1, rawDaySpan)
-        let timeContentWidth = contentPadding + CGFloat(totalDays) * pxPerDay + contentPadding
+        let minDaysForViewport = minWidth > contentPadding * 2 && pxPerDay > 0
+            ? Int(ceil((minWidth - contentPadding * 2) / pxPerDay))
+            : 0
+        let effectiveDaySpan = max(rawDaySpan, minDaysForViewport)
+        let rawTotalDays = max(1, rawDaySpan)
+        let totalDays = max(1, effectiveDaySpan)
+        let rawTimeContentWidth = contentPadding + CGFloat(rawTotalDays) * pxPerDay + contentPadding
+        let timeContentWidth = max(minWidth, contentPadding + CGFloat(totalDays) * pxPerDay + contentPadding)
 
         @inline(__always)
         func x(for date: Date) -> CGFloat {
@@ -147,43 +158,6 @@ enum NetworkLayout {
         }
 
         let layerByIndex = computeLayersDense(nodes: nodes, links: links, indexByID: indexByID)
-
-        // 每日刻度：纯算术生成，避免逐日调用 Calendar
-        let dayTicks: [CGFloat]
-        if rawDaySpan >= 0 {
-            var ticks: [CGFloat] = []
-            ticks.reserveCapacity(rawDaySpan + 1)
-            for i in 0...rawDaySpan {
-                ticks.append(contentPadding + CGFloat(i) * pxPerDay)
-            }
-            dayTicks = ticks
-        } else {
-            dayTicks = []
-        }
-
-        var axisMarks: [AxisMark] = []
-        if rawDaySpan >= 0 {
-            axisMarks.reserveCapacity(rawDaySpan / 7 + 2)
-        }
-        var tick = calendar.startOfWeek(for: origin)
-        var tickDay = dayIndex.dayOffset(for: tick)
-        if contentPadding + CGFloat(tickDay) * pxPerDay < contentPadding {
-            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
-            tickDay += 7
-        }
-        while tickDay <= rawDaySpan {
-            let civil = dayIndex.civilDate(dayOffset: tickDay)
-            let shortLabel = "\(civil.month)月\(civil.day)日"
-            axisMarks.append(AxisMark(
-                x: contentPadding + CGFloat(tickDay) * pxPerDay,
-                label: shortLabel,
-                yearLabel: "\(civil.year)年\(shortLabel)",
-                isYearStart: civil.month == 1,
-                date: tick
-            ))
-            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
-            tickDay += 7
-        }
 
         // 泳道内同项目父子邻接表（扁平下标数组，零 Node 复制）
         let (childrenByNodeIdx, _) = NodeHierarchyOrdering.buildSameProjectChildren(
@@ -287,7 +261,48 @@ enum NetworkLayout {
         for item in placed where item.rect.maxX > maxCardX {
             maxCardX = item.rect.maxX
         }
+        let rawContentWidth = max(rawTimeContentWidth, maxCardX + contentPadding + 24)
         let contentWidth = max(timeContentWidth, maxCardX + contentPadding + 24)
+        // 每日刻度与顶部周轴刻度按最终 contentWidth 生成，确保拓扑推宽时最右侧仍可达
+        let finalDaySpan = max(
+            effectiveDaySpan,
+            pxPerDay > 0 ? Int(ceil((contentWidth - contentPadding * 2) / pxPerDay)) : 0
+        )
+        let dayTicks: [CGFloat]
+        if finalDaySpan >= 0 {
+            var ticks: [CGFloat] = []
+            ticks.reserveCapacity(finalDaySpan + 1)
+            for i in 0...finalDaySpan {
+                ticks.append(contentPadding + CGFloat(i) * pxPerDay)
+            }
+            dayTicks = ticks
+        } else {
+            dayTicks = []
+        }
+
+        var axisMarks: [AxisMark] = []
+        if finalDaySpan >= 0 {
+            axisMarks.reserveCapacity(finalDaySpan / 7 + 2)
+        }
+        var tick = calendar.startOfWeek(for: origin)
+        var tickDay = dayIndex.dayOffset(for: tick)
+        if contentPadding + CGFloat(tickDay) * pxPerDay < contentPadding {
+            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
+            tickDay += 7
+        }
+        while tickDay <= finalDaySpan {
+            let civil = dayIndex.civilDate(dayOffset: tickDay)
+            let shortLabel = "\(civil.month)月\(civil.day)日"
+            axisMarks.append(AxisMark(
+                x: contentPadding + CGFloat(tickDay) * pxPerDay,
+                label: shortLabel,
+                yearLabel: "\(civil.year)年\(shortLabel)",
+                isYearStart: civil.month == 1,
+                date: tick
+            ))
+            tick = dayIndex.advanceStartOfDay(tick, byDays: 7)
+            tickDay += 7
+        }
         // 泳道背景补齐到最终宽度
         for i in laneRects.indices {
             laneRects[i].size.width = contentWidth
@@ -382,6 +397,7 @@ enum NetworkLayout {
             placed: placed,
             edges: edges,
             size: size,
+            rawContentWidth: rawContentWidth,
             laneRects: laneRects,
             laneProjectIndices: laneProjectIndices,
             todayX: todayX,

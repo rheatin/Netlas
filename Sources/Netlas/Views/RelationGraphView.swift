@@ -210,11 +210,11 @@ struct RelationGraphView: View {
                            let nodeID = representativeNodeID(in: projectID) {
                             store.focusInRelationGraph(.node(nodeID))
                         } else if let focus = defaultFocus {
-                            store.relationFocus = focus
+                            store.focusInRelationGraph(focus)
                         }
                     case .none:
                         if let focus = defaultFocus {
-                            store.relationFocus = focus
+                            store.focusInRelationGraph(focus)
                         }
                     }
                 case .project:
@@ -229,11 +229,11 @@ struct RelationGraphView: View {
                         if let projectID = store.participations(forPerson: personID).first?.project.id {
                             store.focusInRelationGraph(.project(projectID))
                         } else if let projectID = defaultProjectID {
-                            store.relationFocus = .project(projectID)
+                            store.focusInRelationGraph(.project(projectID))
                         }
                     case .none:
                         if let projectID = defaultProjectID {
-                            store.relationFocus = .project(projectID)
+                            store.focusInRelationGraph(.project(projectID))
                         }
                     }
                 case .person:
@@ -411,6 +411,11 @@ struct RelationGraphView: View {
 
     @ViewBuilder
     private var relationBarControls: some View {
+        if let activeFocus = store.relationFocus,
+           let badge = focusBadgeInfo(for: activeFocus) {
+            relationFocusBadge(info: badge)
+            controlDivider
+        }
         perspectivePicker
         if isCaseMode {
             controlDivider
@@ -431,6 +436,8 @@ struct RelationGraphView: View {
     @ViewBuilder
     private func unifiedControlBarContent(scrollable: Bool) -> some View {
         HStack(spacing: 8) {
+            relationHistoryButtons
+            controlDivider
             if scrollable {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -442,6 +449,109 @@ struct RelationGraphView: View {
             }
             controlDivider
             itemCountSummary
+        }
+    }
+
+    private var relationHistoryButtons: some View {
+        HStack(spacing: 2) {
+            Button {
+                store.navigateRelationBack()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(
+                        NetlasTheme.Text.primary.opacity(store.canNavigateRelationBack ? 0.85 : 0.28)
+                    )
+                    .frame(width: 22, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
+            .disabled(!store.canNavigateRelationBack)
+            .help("返回上一个图谱中心（⌘[）")
+
+            Button {
+                store.navigateRelationForward()
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(
+                        NetlasTheme.Text.primary.opacity(store.canNavigateRelationForward ? 0.85 : 0.28)
+                    )
+                    .frame(width: 22, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
+            .disabled(!store.canNavigateRelationForward)
+            .help("前进到下一个图谱中心（⌘]）")
+        }
+        .fixedSize()
+    }
+
+    private struct FocusBadgeInfo {
+        let title: String
+        let systemImage: String
+        let tint: Color
+    }
+
+    private func focusBadgeInfo(for focus: RelationFocus) -> FocusBadgeInfo? {
+        switch focus {
+        case .node(let id):
+            guard let node = store.node(with: id) else { return nil }
+            let tint = store.project(with: node.projectID)?.displayColor ?? .accentColor
+            return FocusBadgeInfo(title: node.title, systemImage: node.kind.systemImage, tint: tint)
+        case .project(let id):
+            guard let project = store.project(with: id) else { return nil }
+            return FocusBadgeInfo(title: project.name, systemImage: "briefcase.fill", tint: project.displayColor)
+        case .person(let id):
+            guard let person = store.person(id: id) else { return nil }
+            return FocusBadgeInfo(title: person.name, systemImage: person.kind.systemImage, tint: .teal)
+        }
+    }
+
+    private func relationFocusBadge(info: FocusBadgeInfo) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: info.systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(info.tint)
+            Text(info.title)
+                .font(NetlasTheme.TypeScale.caption)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 140, alignment: .leading)
+            Button {
+                store.relationFocus = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 0,
+                verticalPadding: 0
+            ))
+            .help("清除当前图谱焦点")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 3)
+        .frame(height: 24)
+        .background(info.tint.opacity(0.12), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(info.tint.opacity(0.28), lineWidth: 0.75)
         }
     }
 
@@ -747,6 +857,59 @@ struct RelationGraphView: View {
                         )
                     }
                 }
+                .onChange(of: store.canvasCommandToken) { _, _ in
+                    guard let command = store.lastCanvasCommand else { return }
+                    switch command {
+                    case .zoomIn:
+                        guard let currentLayout else { return }
+                        applyZoom(
+                            zoom * 1.25,
+                            anchor: viewportCenterContentPoint(
+                                viewport: proxy.size,
+                                layout: currentLayout
+                            ),
+                            viewportAnchor: .center,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    case .zoomOut:
+                        guard let currentLayout else { return }
+                        applyZoom(
+                            zoom / 1.25,
+                            anchor: viewportCenterContentPoint(
+                                viewport: proxy.size,
+                                layout: currentLayout
+                            ),
+                            viewportAnchor: .center,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    case .resetZoom:
+                        guard let currentLayout else { return }
+                        applyZoom(
+                            1.0,
+                            anchor: viewportCenterContentPoint(
+                                viewport: proxy.size,
+                                layout: currentLayout
+                            ),
+                            viewportAnchor: .center,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    case .fitToWindow:
+                        fitAndCenter(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    case .centerFocus:
+                        centerFocus(
+                            viewport: proxy.size,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    }
+                }
             }
         }
     }
@@ -799,7 +962,26 @@ struct RelationGraphView: View {
                         onRecenter: { recenter(placed.item) },
                         onShowNode: { showNode(placed.item) },
                         onSwitchCase: { switchToCase(placed.item) },
-                        onOpenPerson: { store.openPerson(placed.item.id) }
+                        onOpenPerson: { store.openPerson(placed.item.id) },
+                        onOpenInGantt: {
+                            store.focusSingleCase(placed.item.id)
+                            store.requestedView = .gantt
+                        },
+                        onOpenInNetwork: {
+                            store.focusSingleCase(placed.item.id)
+                            store.requestedView = .network
+                        },
+                        onOpenDossier: {
+                            store.focusSingleCase(placed.item.id)
+                            store.openCaseDossier(placed.item.id)
+                        },
+                        onEditProject: {
+                            store.editingProjectID = placed.item.id
+                        },
+                        onReturnToWorkspace: {
+                            store.focusSingleCase(placed.item.id)
+                            store.requestReturnToWorkspace = true
+                        }
                     )
                     .equatable()
                     .position(x: placed.rect.midX, y: placed.rect.midY)
@@ -1255,6 +1437,9 @@ struct RelationGraphView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(background, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                    }
                 Rectangle()
                     .fill(NetlasTheme.Stroke.subtle)
                     .frame(height: 1)
@@ -1487,12 +1672,18 @@ private struct RelationCardView: View {
     let onShowNode: () -> Void
     let onSwitchCase: () -> Void
     let onOpenPerson: () -> Void
+    let onOpenInGantt: () -> Void
+    let onOpenInNetwork: () -> Void
+    let onOpenDossier: () -> Void
+    let onEditProject: () -> Void
+    let onReturnToWorkspace: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     private var item: RelationItem { placed.item }
     private var isCenter: Bool { item.hop == 0 }
+    private var isProjectCard: Bool { isCaseMode || (isPersonMode && !item.isPerson) }
     private var accent: Color { item.displayColor }
 
     private var archivedTint: Color {
@@ -1518,6 +1709,8 @@ private struct RelationCardView: View {
         .onTapGesture(count: 2) {
             if isPersonMode && item.isPerson {
                 onOpenPerson()
+            } else if isCaseMode && isCenter {
+                onReturnToWorkspace()
             } else {
                 onRecenter()
             }
@@ -1529,10 +1722,12 @@ private struct RelationCardView: View {
             isHovered = hovering
         }
         .contextMenu {
-            Button {
-                onRecenter()
-            } label: {
-                Label("设为图谱中心", systemImage: "scope")
+            if !isCenter {
+                Button {
+                    onRecenter()
+                } label: {
+                    Label("设为图谱中心", systemImage: "scope")
+                }
             }
 
             if !isCaseMode && !isPersonMode {
@@ -1551,10 +1746,36 @@ private struct RelationCardView: View {
                 }
             }
 
-            Button {
-                onSwitchCase()
-            } label: {
-                Label("切到\(projectNoun)级图谱", systemImage: "briefcase")
+            if !isCaseMode {
+                Button {
+                    onSwitchCase()
+                } label: {
+                    Label("切到\(projectNoun)级图谱", systemImage: "briefcase")
+                }
+            }
+
+            if isProjectCard {
+                Divider()
+                Button {
+                    onOpenInGantt()
+                } label: {
+                    Label("在时间轴中查看", systemImage: "chart.bar.xaxis")
+                }
+                Button {
+                    onOpenInNetwork()
+                } label: {
+                    Label("在网络图中查看", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                Button {
+                    onOpenDossier()
+                } label: {
+                    Label("查看\(projectNoun)卷宗概览", systemImage: "folder")
+                }
+                Button {
+                    onEditProject()
+                } label: {
+                    Label("编辑\(projectNoun)信息…", systemImage: "pencil")
+                }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -1579,6 +1800,14 @@ private struct RelationCardView: View {
         }
     }
 
+    private var focusPill: some View {
+        NetlasPill(
+            text: "焦点",
+            style: .tone(NetlasTheme.Semantic.tone(for: accent, colorScheme: colorScheme)),
+            size: .compact
+        )
+    }
+
     private var compactBody: some View {
         HStack(spacing: 8) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -1588,12 +1817,13 @@ private struct RelationCardView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     if isCenter {
-                        Text("焦点")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(accent, in: Capsule())
+                        focusPill
+                    }
+
+                    if let status = item.status {
+                        Circle()
+                            .fill(status.netlasTone.foreground)
+                            .frame(width: 7, height: 7)
                     }
 
                     Spacer(minLength: 0)
@@ -1602,7 +1832,7 @@ private struct RelationCardView: View {
                         indicator(systemImage: "archivebox.fill", color: archivedTint)
                     }
                     if item.isOverdue {
-                        indicator(systemImage: "exclamationmark.circle.fill", color: .red)
+                        indicator(systemImage: "exclamationmark.circle.fill", color: NetlasTheme.Semantic.overdue.foreground)
                     }
                 }
 
@@ -1633,12 +1863,7 @@ private struct RelationCardView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 if isCenter {
-                    Text("焦点")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(accent, in: Capsule())
+                    focusPill
                 }
 
                 Spacer(minLength: 0)
@@ -1649,14 +1874,14 @@ private struct RelationCardView: View {
                         color: accent
                     )
                     if item.conflictCount > 0 {
-                        indicator(systemImage: "exclamationmark.triangle.fill", color: .red)
+                        indicator(systemImage: "exclamationmark.triangle.fill", color: NetlasTheme.Semantic.overdue.foreground)
                     }
                 }
                 if item.isArchived {
                     indicator(systemImage: "archivebox.fill", color: archivedTint)
                 }
                 if item.isOverdue {
-                    indicator(systemImage: "exclamationmark.circle.fill", color: .red)
+                    indicator(systemImage: "exclamationmark.circle.fill", color: NetlasTheme.Semantic.overdue.foreground)
                 }
             }
 
@@ -1684,12 +1909,7 @@ private struct RelationCardView: View {
                     .truncationMode(.tail)
 
                 if isCenter {
-                    Text("焦点")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(accent, in: Capsule())
+                    focusPill
                 }
 
                 Spacer(minLength: 0)
@@ -1784,11 +2004,15 @@ private struct RelationCardView: View {
     }
 
     private var archivedBadge: some View {
-        capsuleBadge(text: "已归档 · \(item.yearLabel)", tint: archivedTint, fontSize: 8.5, bgOpacity: 0.14, borderOpacity: 0.28)
+        capsuleBadge(text: "已归档 · \(item.yearLabel)", tint: archivedTint, fontSize: 9, bgOpacity: 0.14, borderOpacity: 0.28)
     }
 
     private var overdueBadge: some View {
-        capsuleBadge(text: "逾期", tint: .red)
+        NetlasPill(
+            text: "逾期",
+            style: .tone(NetlasTheme.Semantic.overdue),
+            size: .compact
+        )
     }
 
     private var documentBadge: some View {
@@ -1819,16 +2043,21 @@ private struct RelationCardView: View {
     }
 
     private func statusBadge(_ status: NodeStatus) -> some View {
-        capsuleBadge(icon: status.systemImage, text: status.label, tint: status.color)
+        NetlasPill(
+            text: status.label,
+            style: status == .skipped ? .subtle : .tone(status.netlasTone),
+            size: .compact,
+            systemImage: status.systemImage
+        )
     }
 
     private func capsuleBadge(
         icon: String? = nil,
-        iconSize: CGFloat = 8.5,
+        iconSize: CGFloat = 9,
         iconWeight: Font.Weight = .regular,
         text: String,
         tint: Color,
-        fontSize: CGFloat = 9.5,
+        fontSize: CGFloat = 10,
         weight: Font.Weight = .semibold,
         bgOpacity: Double = 0.12,
         borderOpacity: Double? = nil
@@ -1863,10 +2092,27 @@ private struct RelationCardView: View {
                 .overlay {
                     shape.fill(accent.opacity(colorScheme == .dark ? 0.20 : 0.10))
                 }
+                .overlay {
+                    if item.isOverdue {
+                        shape.fill(NetlasTheme.Semantic.overdue.background)
+                    }
+                }
         case .compact:
-            shape.fill(NetlasTheme.Surface.surface)
+            shape
+                .fill(NetlasTheme.Surface.surface)
+                .overlay {
+                    if item.isOverdue {
+                        shape.fill(NetlasTheme.Semantic.overdue.background)
+                    }
+                }
         case .detail:
-            shape.fill(NetlasTheme.Surface.surfaceRaised)
+            shape
+                .fill(NetlasTheme.Surface.surfaceRaised)
+                .overlay {
+                    if item.isOverdue {
+                        shape.fill(NetlasTheme.Semantic.overdue.background)
+                    }
+                }
         }
     }
 
@@ -1886,6 +2132,18 @@ private struct RelationCardView: View {
                 )
             } else if isHighlighted {
                 shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
+            } else if item.isOverdue {
+                shape.strokeBorder(
+                    NetlasTheme.Semantic.overdue.foreground.opacity(colorScheme == .dark ? 0.65 : 0.55),
+                    lineWidth: 1.5
+                )
+            } else if item.status == .skipped {
+                shape.strokeBorder(
+                    NetlasTheme.Stroke.standard,
+                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
+                )
+            } else {
+                shape.strokeBorder(isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle, lineWidth: 1)
             }
         case .detail:
             if isCenter {
@@ -1897,6 +2155,18 @@ private struct RelationCardView: View {
                 )
             } else if isHighlighted {
                 shape.strokeBorder(accent.opacity(0.65), lineWidth: 1.5)
+            } else if item.isOverdue {
+                shape.strokeBorder(
+                    NetlasTheme.Semantic.overdue.foreground.opacity(colorScheme == .dark ? 0.65 : 0.55),
+                    lineWidth: 1.5
+                )
+            } else if item.status == .skipped {
+                shape.strokeBorder(
+                    NetlasTheme.Stroke.standard,
+                    style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])
+                )
+            } else {
+                shape.strokeBorder(isHovered ? NetlasTheme.Stroke.standard : NetlasTheme.Stroke.subtle, lineWidth: 1)
             }
         }
     }
@@ -1959,6 +2229,9 @@ private struct RelationEdgeLabelView: View {
         .padding(.vertical, expanded ? NetlasTheme.Space.s6 : 3)
         .frame(maxWidth: expanded ? 260 : maxWidth, alignment: .leading)
         .background(NetlasTheme.Surface.surfaceRaised, in: shape)
+        .overlay {
+            shape.strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
         .shadow(color: .black.opacity(expanded ? 0.18 : 0.10), radius: expanded ? 10 : 4, y: expanded ? 4 : 1.5)
         .contentShape(shape)
         .onHover { isHovered = $0 }

@@ -10,6 +10,20 @@ import SwiftUI
 /// - 滚动偏移存无观察字段（rawOffset），滚动不触发 body 求值；
 /// - 节点卡用 `.regularMaterial` 而非逐卡 `.glassEffect`，滚动零采样。
 struct NetworkGraphView: View {
+    struct ActiveLinkDrag {
+        let sourceNodeID: UUID
+        let startPoint: CGPoint
+        var currentPoint: CGPoint
+        var hoveredTargetID: UUID?
+    }
+
+    struct PendingCanvasLinkCommit: Identifiable {
+        let id = UUID()
+        let sourceNodeID: UUID
+        let targetNodeID: UUID
+        let anchorPoint: CGPoint
+    }
+
     let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
@@ -27,6 +41,8 @@ struct NetworkGraphView: View {
     /// 首次打开自动适应窗口只执行一次（切换视图回来时不重置用户缩放）。
     @State private var didInitialFit = false
     @State private var hoverDateModel = TimelineHoverDateModel()
+    @State private var activeLinkDrag: ActiveLinkDrag?
+    @State private var pendingLinkCommit: PendingCanvasLinkCommit?
     @AppStorage(InspectorLayoutMetrics.widthStorageKey)
     private var inspectorWidth: Double = InspectorLayoutMetrics.defaultWidth
 
@@ -75,12 +91,14 @@ struct NetworkGraphView: View {
                 let linkCounts = computeLinkCounts(for: visibleLinks)
                 let related = store.relatedNodeIDs(for: store.selectedNodeID)
                 let childCounts = computeChildCounts(for: scopedNodes)
+                let viewportMinWidth = ceil(max(0, proxy.size.width))
                 let layout = layoutMemo.resolve(
                     key: layoutKey(
                         dataRevision: store.dataRevision,
                         todayDayOrdinal: CalendarDayIndex.dayOrdinal(for: now),
                         scopeHash: store.layoutScopeHash,
-                        scale: pxPerDay
+                        scale: pxPerDay,
+                        minWidth: viewportMinWidth
                     )
                 ) {
                     NetworkLayout.compute(
@@ -89,9 +107,12 @@ struct NetworkGraphView: View {
                         links: visibleLinks,
                         pxPerDay: pxPerDay,
                         relatedNodeIDs: nil,
-                        today: now
+                        today: now,
+                        minWidth: viewportMinWidth
                     )
                 }
+                let canvasWidth = max(layout.size.width, proxy.size.width)
+                let canvasHeight = max(layout.size.height, proxy.size.height)
                 let cueMarkers = layout.placed.map { placed in
                     TimelineViewportMarker(
                         nodeID: placed.node.id,
@@ -107,12 +128,12 @@ struct NetworkGraphView: View {
                     ScrollView([.horizontal, .vertical]) {
                         ZStack(alignment: .topLeading) {
                             Color.clear
-                                .frame(width: layout.size.width, height: layout.size.height)
+                                .frame(width: canvasWidth, height: canvasHeight)
                                 .contentShape(Rectangle())
                                 .onTapGesture { store.selectedNodeID = nil }
                                 .onContinuousHover { phase in
                                     let timelineMaxX = (layout.dayTicks.last
-                                        ?? (layout.size.width - NetworkLayout.contentPadding)) + pxPerDay
+                                        ?? (canvasWidth - NetworkLayout.contentPadding)) + pxPerDay
                                     hoverDateModel.handleHover(
                                         phase,
                                         minX: NetworkLayout.contentPadding,
@@ -166,7 +187,7 @@ struct NetworkGraphView: View {
                                 onEdit: { store.editingProjectID = $0 }
                             )
 
-                            // 节点卡：>20 条时按 240pt 纵向桶虚拟化，选中节点始终保留。
+                            // 节点卡：>60 条时按 240pt 纵向桶虚拟化，选中节点与链接目标始终保留。
                             NetworkVisibleCardsLayer(
                                 store: store,
                                 layout: layout,
@@ -177,8 +198,49 @@ struct NetworkGraphView: View {
                                 related: related,
                                 selectedNodeID: store.selectedNodeID,
                                 compact: compact,
-                                now: now
+                                now: now,
+                                activeLinkDrag: activeLinkDrag,
+                                pendingLinkCommit: $pendingLinkCommit,
+                                onLinkDragChanged: { sourceID, startPoint, location in
+                                    let hoveredTargetID = layout.placed.first { candidate in
+                                        candidate.node.id != sourceID
+                                            && candidate.rect.insetBy(dx: -6, dy: -6).contains(location)
+                                    }?.node.id
+                                    activeLinkDrag = ActiveLinkDrag(
+                                        sourceNodeID: sourceID,
+                                        startPoint: startPoint,
+                                        currentPoint: location,
+                                        hoveredTargetID: hoveredTargetID
+                                    )
+                                },
+                                onLinkDragEnded: { sourceID, location in
+                                    let targetPlaced = layout.placed.first { candidate in
+                                        candidate.node.id != sourceID
+                                            && candidate.rect.insetBy(dx: -6, dy: -6).contains(location)
+                                    }
+                                    activeLinkDrag = nil
+                                    if let targetPlaced {
+                                        pendingLinkCommit = PendingCanvasLinkCommit(
+                                            sourceNodeID: sourceID,
+                                            targetNodeID: targetPlaced.node.id,
+                                            anchorPoint: CGPoint(x: targetPlaced.rect.midX, y: targetPlaced.rect.midY)
+                                        )
+                                    }
+                                },
+                                onLinkDragCancelled: { sourceID in
+                                    if activeLinkDrag?.sourceNodeID == sourceID {
+                                        activeLinkDrag = nil
+                                    }
+                                }
                             )
+
+                            if let drag = activeLinkDrag {
+                                NetworkLinkDragPreviewLayer(
+                                    drag: drag,
+                                    placedNodes: layout.placed
+                                )
+                                .zIndex(6)
+                            }
 
                             // 选中节点时的关联交点浮窗胶囊（跨案/特殊关联或有备注时显现）
                             if store.selectedNodeID != nil {
@@ -205,12 +267,13 @@ struct NetworkGraphView: View {
                             minHeight: max(layout.size.height, proxy.size.height),
                             alignment: .topLeading
                         )
+                        .coordinateSpace(name: "netlas-network-canvas")
                         .id("netlas-network-canvas")
-                    }
-                    .onScrollGeometryChange(for: CGRect.self) { geometry in
-                        geometry.visibleRect
-                    } action: { _, newValue in
-                        scrollModel.update(to: newValue)
+                        .background {
+                            ScrollOffsetObserver(onRectChange: { rect in
+                                scrollModel.update(to: rect)
+                            })
+                        }
                     }
                     .simultaneousGesture(TimelineCanvasControl.magnifyGesture(
                         viewport: proxy.size,
@@ -248,7 +311,7 @@ struct NetworkGraphView: View {
                         onFit: {
                             fitToWindow(
                                 viewport: proxy.size,
-                                layoutWidth: layout.size.width
+                                layoutWidth: layout.rawContentWidth
                             )
                         },
                         onResetZoom: {
@@ -386,6 +449,29 @@ struct NetworkGraphView: View {
                         proxy: scrollProxy
                     )
                 }
+                .onChange(of: store.canvasCommandToken) { _, _ in
+                    guard let command = store.lastCanvasCommand else { return }
+                    switch command {
+                    case .zoomIn:
+                        zoomBy(1.25, viewport: proxy.size)
+                    case .zoomOut:
+                        zoomBy(1 / 1.25, viewport: proxy.size)
+                    case .resetZoom:
+                        zoomBy(basePxPerDay / max(pxPerDay, 0.1), viewport: proxy.size)
+                    case .fitToWindow:
+                        fitToWindow(viewport: proxy.size, layoutWidth: layout.rawContentWidth)
+                    case .centerFocus:
+                        centerOnFocus(
+                            nodes: scopedNodes,
+                            links: visibleLinks,
+                            now: now,
+                            viewport: proxy.size,
+                            layout: layout,
+                            scrollProxy: scrollProxy,
+                            animated: true
+                        )
+                    }
+                }
             }
         }
     }
@@ -477,7 +563,15 @@ struct NetworkGraphView: View {
     private func fitToWindow(viewport: CGSize, layoutWidth: CGFloat) {
         pendingAnchor = nil
         guard layoutWidth > 1 else { return }
-        let target = pxPerDay * (viewport.width - 8) / layoutWidth
+        let avail = max(120, viewport.width - effectiveInspectorInset - 8)
+        let fixed = NetworkLayout.contentPadding * 2 + NetworkLayout.cardWidth + 24
+        let scalable = layoutWidth - fixed
+        let target: CGFloat
+        if scalable > 1, avail > fixed {
+            target = pxPerDay * (avail - fixed) / scalable
+        } else {
+            target = pxPerDay * avail / layoutWidth
+        }
         pxPerDay = TimelineCanvasControl.clamp(target, in: scaleRange)
     }
 
@@ -503,10 +597,11 @@ struct NetworkGraphView: View {
             return
         }
 
-        let fitsHorizontally = layout.size.width <= viewport.width * 1.15
+        let avail = max(120, viewport.width - effectiveInspectorInset - 8)
+        let fitsHorizontally = layout.rawContentWidth <= avail * 1.15
         let fitsVertically = layout.size.height <= viewport.height * 1.15
         if fitsHorizontally && fitsVertically {
-            fitToWindow(viewport: viewport, layoutWidth: layout.size.width)
+            fitToWindow(viewport: viewport, layoutWidth: layout.rawContentWidth)
             return
         }
 
@@ -595,10 +690,19 @@ private struct NetworkViewportCanvasLayer: View {
     let parentColor: (UUID) -> Color
 
     var body: some View {
-        let canvasW = max(1, min(layout.size.width, viewport.width))
-        let canvasH = max(1, min(layout.size.height, viewport.height))
-        let originX = max(0, min(scrollModel.visibleRect.minX, max(0, layout.size.width - canvasW)))
-        let originY = max(0, min(scrollModel.visibleRect.minY, max(0, layout.size.height - canvasH)))
+        let overscan: CGFloat = 240
+        let effectiveWidth = max(layout.size.width, viewport.width)
+        let effectiveHeight = max(layout.size.height, viewport.height)
+        let visW = max(viewport.width, scrollModel.visibleRect.width)
+        let visH = max(viewport.height, scrollModel.visibleRect.height)
+        let rawMinX = scrollModel.offsetX
+        let rawMinY = scrollModel.offsetY
+        let originX = max(0, min(rawMinX - overscan, max(0, effectiveWidth - 1)))
+        let originY = max(0, min(rawMinY - overscan, max(0, effectiveHeight - 1)))
+        let maxX = min(effectiveWidth, rawMinX + visW + overscan)
+        let maxY = min(effectiveHeight, rawMinY + visH + overscan)
+        let canvasW = max(1, maxX - originX)
+        let canvasH = max(1, maxY - originY)
 
         Canvas { context, _ in
             context.translateBy(x: -originX, y: -originY)
@@ -635,12 +739,13 @@ private struct NetworkViewportCanvasLayer: View {
         let maxX = originX + canvasW + 80
         let minY = originY - 80
         let maxY = originY + canvasH + 80
-        let height = layout.size.height
+        let effectiveWidth = max(layout.size.width, viewport.width)
+        let effectiveHeight = max(layout.size.height, viewport.height)
         let drawMinY = max(0, originY - 20)
-        let drawMaxY = min(height, originY + canvasH + 20)
+        let drawMaxY = min(effectiveHeight, originY + canvasH + 20)
 
         let bandX0 = max(0, minX)
-        let bandX1 = min(layout.size.width, maxX)
+        let bandX1 = min(effectiveWidth, maxX)
         if bandX1 > bandX0, drawMinY < NetworkLayout.axisHeight {
             context.fill(
                 Path(CGRect(
@@ -657,7 +762,7 @@ private struct NetworkViewportCanvasLayer: View {
         for (index, rect) in layout.laneRects.enumerated() {
             guard rect.minY <= maxY, rect.maxY >= minY else { continue }
             let x0 = max(rect.minX, minX)
-            let x1 = min(rect.maxX, maxX)
+            let x1 = min(effectiveWidth, maxX)
             guard x1 > x0 else { continue }
             if index % 2 == 0 {
                 context.fill(
@@ -810,7 +915,7 @@ private struct NetworkVisibleLanesLayer: View {
     var body: some View {
         let virtualize = layout.placed.count > 60
         let (minY, maxY) = scrollModel.verticalRange(virtualize: virtualize)
-        let hideInlineForFloating = max(0, scrollModel.visibleRect.minX) > NetworkFloatingLaneHeaders.inlineHeaderHideThreshold
+        let hideInlineForFloating = scrollModel.isPastInlineHeaderThreshold
 
         ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
             if !virtualize || (rect.maxY >= minY && rect.minY <= maxY),
@@ -911,7 +1016,7 @@ private struct NetworkFloatingLaneHeaders: View {
     }
 }
 
-/// 纵向桶虚拟化节点卡层：只在本层读取 verticalBucket，选中节点始终保留。
+/// 纵向桶虚拟化节点卡层：只在本层读取 verticalBucket，选中节点与链接提交目标始终保留。
 private struct NetworkVisibleCardsLayer: View {
     let store: AppStore
     let layout: NetworkLayout.Result
@@ -923,6 +1028,11 @@ private struct NetworkVisibleCardsLayer: View {
     let selectedNodeID: UUID?
     let compact: Bool
     let now: Date
+    let activeLinkDrag: NetworkGraphView.ActiveLinkDrag?
+    @Binding var pendingLinkCommit: NetworkGraphView.PendingCanvasLinkCommit?
+    let onLinkDragChanged: (UUID, CGPoint, CGPoint) -> Void
+    let onLinkDragEnded: (UUID, CGPoint) -> Void
+    let onLinkDragCancelled: (UUID) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -933,35 +1043,360 @@ private struct NetworkVisibleCardsLayer: View {
         ForEach(layout.placed, id: \.node.id) { placed in
             if !virtualize
                 || (placed.rect.maxY >= minY && placed.rect.minY <= maxY)
-                || placed.node.id == selectedNodeID {
-                nodeCard(placed)
+                || placed.node.id == selectedNodeID
+                || placed.node.id == activeLinkDrag?.sourceNodeID
+                || placed.node.id == pendingLinkCommit?.targetNodeID {
+                let cardNode = placed.node
+                let cardSelected = selectedNodeID == cardNode.id
+                let cardDimmed = related.map { !$0.contains(cardNode.id) } ?? false
+                let isDragSource = activeLinkDrag?.sourceNodeID == cardNode.id
+                let isDropTarget = activeLinkDrag?.hoveredTargetID == cardNode.id
+                let isAnyDragging = activeLinkDrag != nil
+
+                NetworkCardHostView(
+                    store: store,
+                    colorScheme: colorScheme,
+                    placed: placed,
+                    childCount: childCounts[cardNode.id] ?? 0,
+                    parentTitle: cardNode.parentID.flatMap { nodeByID[$0]?.title },
+                    linkCount: linkCounts[cardNode.id] ?? 0,
+                    isSelected: cardSelected,
+                    isDimmed: cardDimmed,
+                    compact: compact,
+                    now: now,
+                    isDragSource: isDragSource,
+                    isDropTarget: isDropTarget,
+                    isAnyDragging: isAnyDragging,
+                    pendingLinkCommit: $pendingLinkCommit,
+                    onLinkDragChanged: onLinkDragChanged,
+                    onLinkDragEnded: onLinkDragEnded,
+                    onLinkDragCancelled: { onLinkDragCancelled(cardNode.id) }
+                )
+                .id(placed.node.id)
+                .padding(.leading, placed.rect.minX)
+                .padding(.top, placed.rect.minY)
             }
         }
     }
+}
 
-    private func nodeCard(_ placed: NetworkLayout.PlacedNode) -> some View {
+private struct NetworkCardHostView: View {
+    let store: AppStore
+    let colorScheme: ColorScheme
+    let placed: NetworkLayout.PlacedNode
+    let childCount: Int
+    let parentTitle: String?
+    let linkCount: Int
+    let isSelected: Bool
+    let isDimmed: Bool
+    let compact: Bool
+    let now: Date
+    let isDragSource: Bool
+    let isDropTarget: Bool
+    let isAnyDragging: Bool
+    @Binding var pendingLinkCommit: NetworkGraphView.PendingCanvasLinkCommit?
+    let onLinkDragChanged: (UUID, CGPoint, CGPoint) -> Void
+    let onLinkDragEnded: (UUID, CGPoint) -> Void
+    let onLinkDragCancelled: () -> Void
+
+    @State private var isCardHovered = false
+    @State private var isPortHovered = false
+    @GestureState private var isDraggingLink = false
+
+    var body: some View {
         let cardNode = placed.node
-        let cardSelected = selectedNodeID == cardNode.id
-        let cardDimmed = related.map { !$0.contains(cardNode.id) } ?? false
-        return NodeCardView(
+        let showPort = (isCardHovered || isPortHovered || isSelected || isDragSource)
+            && (!isAnyDragging || isDragSource)
+
+        NodeCardView(
             colorScheme: colorScheme,
             node: cardNode,
-            childCount: childCounts[cardNode.id] ?? 0,
-            parentTitle: cardNode.parentID.flatMap { nodeByID[$0]?.title },
-            linkCount: linkCounts[cardNode.id] ?? 0,
-            isSelected: cardSelected,
-            isDimmed: cardDimmed,
+            childCount: childCount,
+            parentTitle: parentTitle,
+            linkCount: linkCount,
+            isSelected: isSelected,
+            isDimmed: isDimmed,
             compact: compact,
             now: now,
             vocabulary: store.vocabulary
         )
         .equatable()
-        .onTapGesture { store.selectedNodeID = placed.node.id }
-        .onTapGesture(count: 2) { store.selectedNodeID = placed.node.id }
-        .contextMenu { NodeContextMenu(store: store, node: placed.node) }
-        .id(placed.node.id)
-        .padding(.leading, placed.rect.minX)
-        .padding(.top, placed.rect.minY)
+        .onHover { isCardHovered = $0 }
+        .onTapGesture { store.selectedNodeID = cardNode.id }
+        .onTapGesture(count: 2) { store.selectedNodeID = cardNode.id }
+        .contextMenu { NodeContextMenu(store: store, node: cardNode) }
+        .overlay {
+            if isDropTarget {
+                let shape = RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                shape
+                    .fill(Color.accentColor.opacity(0.08))
+                    .overlay {
+                        shape.strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if showPort {
+                ZStack {
+                    Circle()
+                        .fill(NetlasTheme.Surface.surfaceRaised)
+                    Circle()
+                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    Image(systemName: "plus")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .frame(width: 14, height: 14)
+                .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+                .onHover { isPortHovered = $0 }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 3, coordinateSpace: .named("netlas-network-canvas"))
+                        .updating($isDraggingLink) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            let startPoint = CGPoint(x: placed.rect.maxX, y: placed.rect.midY)
+                            onLinkDragChanged(cardNode.id, startPoint, value.location)
+                        }
+                        .onEnded { value in
+                            onLinkDragEnded(cardNode.id, value.location)
+                        }
+                )
+                .help("拖拽至其他节点以建立关联")
+                .offset(x: 11)
+            }
+        }
+        .onChange(of: isDraggingLink) { _, active in
+            if !active {
+                onLinkDragCancelled()
+            }
+        }
+        .popover(
+            isPresented: Binding(
+                get: { pendingLinkCommit?.targetNodeID == cardNode.id },
+                set: { presented in
+                    if !presented && pendingLinkCommit?.targetNodeID == cardNode.id {
+                        pendingLinkCommit = nil
+                    }
+                }
+            ),
+            arrowEdge: .leading
+        ) {
+            if let pending = pendingLinkCommit, pending.targetNodeID == cardNode.id {
+                CanvasLinkCommitPopover(
+                    store: store,
+                    sourceNodeID: pending.sourceNodeID,
+                    targetNodeID: pending.targetNodeID,
+                    onCancel: { pendingLinkCommit = nil },
+                    onCommit: { kind, notify in
+                        _ = store.addLink(
+                            sourceID: pending.sourceNodeID,
+                            targetID: pending.targetNodeID,
+                            kind: kind,
+                            notifyOnSourceDone: notify
+                        )
+                        pendingLinkCommit = nil
+                    }
+                )
+            }
+        }
+    }
+}
+
+private struct NetworkLinkDragPreviewLayer: View {
+    let drag: NetworkGraphView.ActiveLinkDrag
+    let placedNodes: [NetworkLayout.PlacedNode]
+
+    var body: some View {
+        let targetPoint: CGPoint = {
+            if let targetID = drag.hoveredTargetID,
+               let target = placedNodes.first(where: { $0.node.id == targetID }) {
+                return CGPoint(x: target.rect.minX, y: target.rect.midY)
+            }
+            return drag.currentPoint
+        }()
+        let from = drag.startPoint
+        let to = targetPoint
+        let dx = max(48, abs(to.x - from.x) * 0.45)
+        let c1 = CGPoint(x: from.x + dx, y: from.y)
+        let c2 = CGPoint(x: to.x - dx, y: to.y)
+
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                path.move(to: from)
+                path.addCurve(to: to, control1: c1, control2: c2)
+            }
+            .stroke(
+                Color.accentColor,
+                style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [6, 4])
+            )
+
+            orientedArrowHead(at: to, from: c2, size: 9)
+                .fill(Color.accentColor)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func orientedArrowHead(at tip: CGPoint, from control: CGPoint, size: CGFloat) -> Path {
+        let vx = tip.x - control.x
+        let vy = tip.y - control.y
+        let angle = (vx * vx + vy * vy) > 0.5 ? atan2(vy, vx) : 0
+        let cosA = cos(angle)
+        let sinA = sin(angle)
+        let baseX = tip.x - size * cosA
+        let baseY = tip.y - size * sinA
+        let perpX = -sinA * (size * 0.5)
+        let perpY = cosA * (size * 0.5)
+        var path = Path()
+        path.move(to: tip)
+        path.addLine(to: CGPoint(x: baseX + perpX, y: baseY + perpY))
+        path.addLine(to: CGPoint(x: baseX - perpX, y: baseY - perpY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct CanvasLinkCommitPopover: View {
+    let store: AppStore
+    let sourceNodeID: UUID
+    let targetNodeID: UUID
+    let onCancel: () -> Void
+    let onCommit: (LinkKind, Bool) -> Void
+
+    @State private var selectedKind: LinkKind = .dependency
+    @State private var notifyOnSourceDone = false
+
+    private var sourceTitle: String {
+        store.node(with: sourceNodeID)?.title ?? "上游节点"
+    }
+
+    private var targetTitle: String {
+        store.node(with: targetNodeID)?.title ?? "下游节点"
+    }
+
+    private var canLinkSelectedKind: Bool {
+        store.canLink(from: sourceNodeID, to: targetNodeID, kind: selectedKind)
+    }
+
+    private var validationErrorText: String? {
+        guard !canLinkSelectedKind else { return nil }
+        let duplicate = store.data.links.contains {
+            $0.sourceNodeID == sourceNodeID
+                && $0.targetNodeID == targetNodeID
+                && $0.kind == selectedKind
+        }
+        if duplicate {
+            return "已存在相同的「\(selectedKind.label)」关联"
+        }
+        return "该先决依赖会形成循环，无法建立"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
+            HStack(spacing: NetlasTheme.Space.s6) {
+                Image(systemName: "link.badge.plus")
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(Color.accentColor)
+                Text("建立节点关联")
+                    .font(NetlasTheme.TypeScale.bodySemibold)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+            }
+
+            HStack(spacing: NetlasTheme.Space.s6) {
+                Text(sourceTitle)
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                Text(targetTitle)
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                NetlasTheme.Surface.surfaceSubtle,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
+            )
+
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+                ForEach(LinkKind.allCases) { kind in
+                    let isSelected = selectedKind == kind
+                    let isValid = store.canLink(from: sourceNodeID, to: targetNodeID, kind: kind)
+                    let kindTint = kind == .reference ? NetlasTheme.Semantic.reference : kind.color
+                    Button {
+                        selectedKind = kind
+                    } label: {
+                        HStack(spacing: NetlasTheme.Space.s8) {
+                            Image(systemName: kind.systemImage)
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(kindTint)
+                                .frame(width: 14)
+                            Text(kind.label)
+                                .font(isSelected ? NetlasTheme.TypeScale.bodySmallSemibold : NetlasTheme.TypeScale.bodySmall)
+                                .foregroundStyle(NetlasTheme.Text.primary)
+                            Spacer(minLength: 8)
+                            if !isValid {
+                                Text(kind == .dependency ? "成环/重复" : "重复")
+                                    .font(NetlasTheme.TypeScale.captionCompact)
+                                    .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
+                            } else if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .padding(.horizontal, NetlasTheme.Space.s8)
+                        .padding(.vertical, NetlasTheme.Space.s6)
+                        .background(
+                            RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let error = validationErrorText {
+                HStack(spacing: NetlasTheme.Space.s6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
+                    Text(error)
+                        .font(NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
+                }
+            }
+
+            Toggle("上游完成后联动提醒", isOn: $notifyOnSourceDone)
+                .font(NetlasTheme.TypeScale.bodySmall)
+                .toggleStyle(.checkbox)
+
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Spacer(minLength: 0)
+                Button("取消", action: onCancel)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("建立关联") {
+                    onCommit(selectedKind, notifyOnSourceDone)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!canLinkSelectedKind)
+            }
+        }
+        .padding(NetlasTheme.Space.s12)
+        .frame(width: 276)
     }
 }
 

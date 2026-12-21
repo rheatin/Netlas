@@ -108,48 +108,52 @@ struct ContentView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 let updateInfo = activeUpdateInfo
-                if updateInfo != nil || store.transientFeedback != nil {
-                    VStack(alignment: .trailing, spacing: NetlasTheme.Space.s8) {
-                        if let updateInfo {
-                            UpdateToast(
-                                info: updateInfo,
-                                onUpdate: {
-                                    store.workspaceSettingsTab = 3
-                                    store.showWorkspaceSettings = true
-                                    showUpdateToast = false
-                                },
-                                onLater: {
-                                    dismissedUpdateVersion = updateInfo.version
-                                    showUpdateToast = false
+                Group {
+                    if updateInfo != nil || store.transientFeedback != nil {
+                        GlassEffectContainer(spacing: 0) {
+                            VStack(alignment: .trailing, spacing: NetlasTheme.Space.s8) {
+                                if let updateInfo {
+                                    UpdateToast(
+                                        info: updateInfo,
+                                        onUpdate: {
+                                            store.workspaceSettingsTab = 3
+                                            store.showWorkspaceSettings = true
+                                            showUpdateToast = false
+                                        },
+                                        onLater: {
+                                            dismissedUpdateVersion = updateInfo.version
+                                            showUpdateToast = false
+                                        }
+                                    )
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
                                 }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                                if let feedback = store.transientFeedback {
+                                    ActionToastView(
+                                        feedback: feedback,
+                                        onUndo: { store.undo() },
+                                        onAction: {
+                                            if feedback.action == .openChangelog {
+                                                store.workspaceSettingsTab = 3
+                                                store.showWorkspaceSettings = true
+                                                store.dismissFeedback()
+                                            }
+                                        },
+                                        onDismiss: { store.dismissFeedback() }
+                                    )
+                                    .onHover { store.setFeedbackHovered($0) }
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                                }
+                            }
                         }
-                        if let feedback = store.transientFeedback {
-                            ActionToastView(
-                                feedback: feedback,
-                                onUndo: { store.undo() },
-                                onAction: {
-                                    if feedback.action == .openChangelog {
-                                        store.workspaceSettingsTab = 3
-                                        store.showWorkspaceSettings = true
-                                        store.dismissFeedback()
-                                    }
-                                },
-                                onDismiss: { store.dismissFeedback() }
-                            )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
+                        .padding(.bottom, isCanvasView ? 58 : 16)
+                        .padding(.trailing, 16)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
+                        .zIndex(40)
                     }
-                    .padding(.bottom, isCanvasView ? 58 : 16)
-                    .padding(.trailing, 16)
-                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
-                    .zIndex(40)
-                    .onHover { store.setFeedbackHovered($0) }
-                    .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
-                    .animation(NetlasTheme.Motion.panel, value: showUpdateToast)
-                    .animation(NetlasTheme.Motion.panel, value: updateInfo?.id)
                 }
+                .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
+                .animation(NetlasTheme.Motion.panel, value: showUpdateToast)
+                .animation(NetlasTheme.Motion.panel, value: updateInfo?.id)
             }
             .animation(NetlasTheme.Motion.panel, value: store.transientFeedback)
             .frame(minWidth: 560, minHeight: 500)
@@ -162,7 +166,7 @@ struct ContentView: View {
             if store.pendingNewNodeDraft != nil {
                 store.cancelNewNodeDraft()
             } else {
-                store.selectedNodeID = nil
+                store.closeInspector()
             }
         }
         .toolbar {
@@ -196,25 +200,9 @@ struct ContentView: View {
                     Button {
                         _ = store.requestNewNode()
                     } label: {
-                        if let focusedID = store.focusedProjectID,
-                           let focused = store.project(with: focusedID) {
-                            Label("在当前聚焦\(store.vocabulary.projectNoun)「\(focused.name)」新建节点", systemImage: "plus.circle")
-                        } else {
-                            Label("在当前聚焦\(store.vocabulary.projectNoun)新建节点", systemImage: "plus.circle")
-                        }
+                        Label("新建节点…", systemImage: "plus.circle")
                     }
-                    .disabled(store.activeProjects.isEmpty)
-
-                    if !store.activeProjects.isEmpty {
-                        Divider()
-                        Menu("新建节点到指定\(store.vocabulary.projectNoun)") {
-                            ForEach(store.activeProjects) { project in
-                                Button(project.name) {
-                                    _ = store.requestNewNode(projectID: project.id)
-                                }
-                            }
-                        }
-                    }
+                    .disabled(store.data.projects.isEmpty)
                 } label: {
                     Label("新建", systemImage: "plus")
                 }
@@ -359,6 +347,8 @@ struct ContentView: View {
             RelationGraphView(store: store)
         case .persons:
             PersonLibraryView(store: store)
+        case .activity:
+            ActivityLogView(store: store)
         }
     }
 
@@ -450,16 +440,27 @@ struct ContentView: View {
 
     /// 工具栏按钮与菜单 ⌘⌥I 共用的 Inspector 显隐逻辑。
     private func toggleInspector() {
-        if store.pendingNewNodeDraft != nil {
-            store.cancelNewNodeDraft()
+        Self.performInspectorToggle(store: store, lastInspectorNodeID: &lastInspectorNodeID)
+    }
+
+    fileprivate static func performInspectorToggle(
+        store: AppStore,
+        lastInspectorNodeID: inout UUID?
+    ) {
+        if store.isInspectorOpen {
+            lastInspectorNodeID = store.selectedNodeID
+            store.closeInspector()
             return
         }
-        if let selected = store.selectedNodeID {
-            lastInspectorNodeID = selected
-            store.selectedNodeID = nil
-        } else if let lastInspectorNodeID,
-                  store.node(with: lastInspectorNodeID) != nil {
-            store.selectedNodeID = lastInspectorNodeID
+        if let id = lastInspectorNodeID,
+           let node = store.node(with: id),
+           store.focusedProjectID == nil || node.projectID == store.focusedProjectID {
+            store.selectedNodeID = id
+        } else if let focusedID = store.focusedProjectID,
+                  store.project(with: focusedID) != nil {
+            store.openCaseDossier(focusedID)
+        } else if let fallbackCase = store.scopedProjects.first ?? store.activeProjects.first {
+            store.openCaseDossier(fallbackCase.id)
         }
     }
 
@@ -582,8 +583,7 @@ private struct DetailTopBanners: View {
 
             if store.didFallbackToSeed {
                 Button("开始新数据") {
-                    store.unlockSafetyWriteProtection()
-                    store.save()
+                    store.adoptCurrentStateAfterSafetyUnlock()
                 }
                 .controlSize(.small)
             }
@@ -668,6 +668,7 @@ private struct InspectorSlideBridge: View {
             store: store,
             selectedNodeID: store.selectedNodeID,
             pendingNewNodeDraft: store.pendingNewNodeDraft,
+            dossierProjectID: store.dossierProjectID,
             width: InspectorLayoutMetrics.clampedWidth(inspectorWidth),
             onWidthCommit: { finalWidth in
                 inspectorWidth = Double(InspectorLayoutMetrics.clampedWidth(finalWidth))
@@ -680,26 +681,17 @@ private struct InspectorSlideBridge: View {
     }
 }
 
-/// 工具栏「节点详情」叶子按钮：只在点击动作内读取选中态，不把观察依赖带进 ContentView.body。
+/// 工具栏「详情与卷宗概览」叶子按钮：只在点击动作内读取选中态，不把观察依赖带进 ContentView.body。
 private struct InspectorToggleButton: View {
     let store: AppStore
     @Binding var lastInspectorNodeID: UUID?
 
     var body: some View {
-        let isOpen = store.isInspectorOpen
         Button {
-            if store.pendingNewNodeDraft != nil {
-                store.cancelNewNodeDraft()
-            } else if let selected = store.selectedNodeID {
-                lastInspectorNodeID = selected
-                store.selectedNodeID = nil
-            } else if let lastInspectorNodeID,
-                      store.node(with: lastInspectorNodeID) != nil {
-                store.selectedNodeID = lastInspectorNodeID
-            }
+            ContentView.performInspectorToggle(store: store, lastInspectorNodeID: &lastInspectorNodeID)
         } label: {
-            Label("节点详情", systemImage: "sidebar.trailing")
+            Label("详情与卷宗概览（⌘⌥I）", systemImage: "sidebar.trailing")
         }
-        .help(isOpen ? "收起右侧节点详情" : "显示或收起节点详情")
+        .help("详情与卷宗概览（⌘⌥I）")
     }
 }

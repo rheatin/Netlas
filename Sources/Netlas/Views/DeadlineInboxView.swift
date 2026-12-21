@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 律师晨间风险与期限总览（Flagship Morning Risk Dashboard）。
@@ -29,6 +30,7 @@ struct DeadlineInboxView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeFilter: SectionFilter = .all
+    @FocusState private var isInboxFocused: Bool
     /// 风险快照缓存：按数据版本 + 聚焦案件 + 归档开关 + 当前分钟失效。
     /// 点击任意节点只改变选中态，不再重跑逾期/提醒/冲突全表扫描。
     @State private var snapshotMemo = LayoutMemo<InboxSnapshot>()
@@ -89,137 +91,200 @@ struct DeadlineInboxView: View {
 
         let activeCaseCount = snapshot.activeCaseCount
 
-        return ZStack {
-            WarmCanvasBackground()
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { store.selectedNodeID = nil }
+        let showAlerts = !alerts.isEmpty && (activeFilter == .all || activeFilter == .alerts)
+        let showConflicts = !conflicts.isEmpty
+            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
+        let showInterestConflicts = !interestConflicts.isEmpty
+            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
+        let showLawyerSoftHints = !lawyerSoftHints.isEmpty
+            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
+        let showOverdue = !overdue.isEmpty && (activeFilter == .all || activeFilter == .overdue)
+        let showReminders = !reminders7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
+        let showUpcoming7 = !upcoming7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
+        let showUpcoming30 = !upcoming30.isEmpty && activeFilter == .all
+        let showWaiting = !waiting.isEmpty && (activeFilter == .all || activeFilter == .waiting)
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        headerSection(now: now, activeCaseCount: activeCaseCount, urgentCount: urgentCount)
+        let orderedIDs = navigableNodeIDs(
+            alerts: showAlerts ? alerts : [],
+            overdue: showOverdue ? overdue : [],
+            reminders7: showReminders ? reminders7 : [],
+            upcoming7: showUpcoming7 ? upcoming7 : [],
+            upcoming30: showUpcoming30 ? upcoming30 : [],
+            waiting: showWaiting ? waiting : []
+        )
 
-                        ScopeStatusCapsule(
-                            store: store,
-                            scopedProjectCount: activeCaseCount,
-                            style: .banner
-                        )
+        var claimedNodeIDs: Set<UUID> = []
+        let alertsAnchorIDs: Set<UUID> = showAlerts
+            ? Set(alerts.map(\.targetNodeID).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+        let overdueAnchorIDs: Set<UUID> = showOverdue
+            ? Set(overdue.map(\.id).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+        let remindersAnchorIDs: Set<UUID> = showReminders
+            ? Set(reminders7.map(\.node.id).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+        let upcoming7AnchorIDs: Set<UUID> = showUpcoming7
+            ? Set(upcoming7.map(\.id).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+        let upcoming30AnchorIDs: Set<UUID> = showUpcoming30
+            ? Set(upcoming30.map(\.id).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+        let waitingAnchorIDs: Set<UUID> = showWaiting
+            ? Set(waiting.map(\.id).filter { claimedNodeIDs.insert($0).inserted })
+            : []
+
+        return ScrollViewReader { proxy in
+            ZStack {
+                WarmCanvasBackground()
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        isInboxFocused = true
+                        store.selectedNodeID = nil
                     }
 
-                    kpiStrip(
-                        overdueCount: overdue.count,
-                        alertsCount: alerts.count,
-                        upcoming7Count: upcoming7.count,
-                        waitingCount: waiting.count,
-                        conflictsCount: conflicts.count,
-                        interestConflictsCount: interestConflicts.count,
-                        lawyerSoftHintsCount: lawyerSoftHints.count
-                    )
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            headerSection(now: now, activeCaseCount: activeCaseCount, urgentCount: urgentCount)
 
-                    if activeFilter != .all {
-                        activeFilterBanner
-                    }
-
-                    if allEmpty {
-                        ContentUnavailableView {
-                            Label("当前无紧急期限风险", systemImage: "checkmark.shield.fill")
-                        } description: {
-                            Text(
-                                focusedProject.map { "「\($0.name)」当前在可控范围内。" }
-                                    ?? (focusedGroup != nil
-                                        ? "案件集「\(focusedGroup?.name ?? "")」当前没有紧急事项。"
-                                        : (store.caseFilter.isActive
-                                            ? "当前侧栏筛选下没有紧急事项。"
-                                            : "\(store.vocabulary.allProjectsTitle)均在可控范围内。"))
+                            ScopeStatusCapsule(
+                                store: store,
+                                scopedProjectCount: activeCaseCount,
+                                style: .banner
                             )
-                        } actions: {
-                            if focusedGroup != nil {
-                                Button("退出案件集") {
-                                    store.clearCaseFocus()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            } else if store.caseFilter.isActive && focusedProject == nil {
-                                Button("清除侧栏筛选") {
-                                    store.resetCaseFilter()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 56)
-                    } else {
-                        let showAlerts = !alerts.isEmpty && (activeFilter == .all || activeFilter == .alerts)
-                        let showConflicts = !conflicts.isEmpty
-                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
-                        let showInterestConflicts = !interestConflicts.isEmpty
-                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
-                        let showLawyerSoftHints = !lawyerSoftHints.isEmpty
-                            && (activeFilter == .all || activeFilter == .alerts || activeFilter == .conflicts)
-                        let showOverdue = !overdue.isEmpty && (activeFilter == .all || activeFilter == .overdue)
-                        let showReminders = !reminders7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
-                        let showUpcoming7 = !upcoming7.isEmpty && (activeFilter == .all || activeFilter == .upcoming7)
-                        let showUpcoming30 = !upcoming30.isEmpty && activeFilter == .all
-                        let showWaiting = !waiting.isEmpty && (activeFilter == .all || activeFilter == .waiting)
 
-                        if !showAlerts && !showConflicts && !showInterestConflicts && !showLawyerSoftHints
-                            && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
-                            filteredEmptyCard
+                        kpiStrip(
+                            overdueCount: overdue.count,
+                            alertsCount: alerts.count,
+                            upcoming7Count: upcoming7.count,
+                            waitingCount: waiting.count,
+                            conflictsCount: conflicts.count,
+                            interestConflictsCount: interestConflicts.count,
+                            lawyerSoftHintsCount: lawyerSoftHints.count
+                        )
+
+                        if activeFilter != .all {
+                            activeFilterBanner
+                        }
+
+                        if allEmpty {
+                            ContentUnavailableView {
+                                Label("当前无紧急期限风险", systemImage: "checkmark.shield.fill")
+                            } description: {
+                                Text(
+                                    focusedProject.map { "「\($0.name)」当前在可控范围内。" }
+                                        ?? (focusedGroup != nil
+                                            ? "案件集「\(focusedGroup?.name ?? "")」当前没有紧急事项。"
+                                            : (store.caseFilter.isActive
+                                                ? "当前侧栏筛选下没有紧急事项。"
+                                                : "\(store.vocabulary.allProjectsTitle)均在可控范围内。"))
+                                )
+                            } actions: {
+                                if focusedGroup != nil {
+                                    Button("退出案件集") {
+                                        store.clearCaseFocus()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                } else if store.caseFilter.isActive && focusedProject == nil {
+                                    Button("清除侧栏筛选") {
+                                        store.resetCaseFilter()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 56)
                         } else {
-                            if showAlerts {
-                                alertsSection(alerts)
-                            }
-                            if showConflicts {
-                                conflictsSection(conflicts)
-                            }
-                            if showInterestConflicts {
-                                interestConflictsSection(interestConflicts)
-                            }
-                            if showLawyerSoftHints {
-                                lawyerSoftHintsSection(lawyerSoftHints)
-                            }
-                            if showOverdue {
-                                overdueSection(overdue, now: now)
-                            }
-                            if showReminders {
-                                remindersSection(reminders7, now: now)
-                            }
-                            if showUpcoming7 {
-                                deadlineGroupSection(
-                                    title: "近 7 日截止节点",
-                                    systemImage: "exclamationmark.shield.fill",
-                                    tint: .orange,
-                                    nodes: upcoming7,
-                                    now: now
-                                )
-                            }
-                            if showUpcoming30 {
-                                deadlineGroupSection(
-                                    title: "未来 8–30 日期限",
-                                    systemImage: "calendar",
-                                    tint: .secondary,
-                                    nodes: upcoming30,
-                                    now: now
-                                )
-                            }
-                            if showWaiting {
-                                waitingSection(waiting, now: now)
+                            if !showAlerts && !showConflicts && !showInterestConflicts && !showLawyerSoftHints
+                                && !showOverdue && !showReminders && !showUpcoming7 && !showUpcoming30 && !showWaiting {
+                                filteredEmptyCard
+                            } else {
+                                if showAlerts {
+                                    alertsSection(alerts, anchorNodeIDs: alertsAnchorIDs)
+                                }
+                                if showConflicts {
+                                    conflictsSection(conflicts)
+                                }
+                                if showInterestConflicts {
+                                    interestConflictsSection(interestConflicts)
+                                }
+                                if showLawyerSoftHints {
+                                    lawyerSoftHintsSection(lawyerSoftHints)
+                                }
+                                if showOverdue {
+                                    overdueSection(overdue, anchorNodeIDs: overdueAnchorIDs, now: now)
+                                }
+                                if showReminders {
+                                    remindersSection(reminders7, anchorNodeIDs: remindersAnchorIDs, now: now)
+                                }
+                                if showUpcoming7 {
+                                    deadlineGroupSection(
+                                        sectionKey: "upcoming7",
+                                        title: "近 7 日截止节点",
+                                        systemImage: "exclamationmark.shield.fill",
+                                        tint: .orange,
+                                        nodes: upcoming7,
+                                        anchorNodeIDs: upcoming7AnchorIDs,
+                                        now: now
+                                    )
+                                }
+                                if showUpcoming30 {
+                                    deadlineGroupSection(
+                                        sectionKey: "upcoming30",
+                                        title: "未来 8–30 日期限",
+                                        systemImage: "calendar",
+                                        tint: .secondary,
+                                        nodes: upcoming30,
+                                        anchorNodeIDs: upcoming30AnchorIDs,
+                                        now: now
+                                    )
+                                }
+                                if showWaiting {
+                                    waitingSection(waiting, anchorNodeIDs: waitingAnchorIDs, now: now)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: 920, alignment: .leading)
+                    .padding(.horizontal, 28)
+                    .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
+                    .padding(.bottom, NetlasTheme.Space.s24)
+                    .frame(maxWidth: .infinity)
+                    .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
-                .frame(maxWidth: 920, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + NetlasTheme.Space.s8)
-                .padding(.bottom, NetlasTheme.Space.s24)
-                .frame(maxWidth: .infinity)
-                .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
             }
+            .focusable()
+            .focused($isInboxFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.downArrow) {
+                guard !(NSApp.keyWindow?.firstResponder is NSText),
+                      store.pendingNewNodeDraft == nil,
+                      !orderedIDs.isEmpty else { return .ignored }
+                moveInboxSelection(by: 1, orderedIDs: orderedIDs, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.upArrow) {
+                guard !(NSApp.keyWindow?.firstResponder is NSText),
+                      store.pendingNewNodeDraft == nil,
+                      !orderedIDs.isEmpty else { return .ignored }
+                moveInboxSelection(by: -1, orderedIDs: orderedIDs, proxy: proxy)
+                return .handled
+            }
+            .onKeyPress(.space) {
+                guard !(NSApp.keyWindow?.firstResponder is NSText),
+                      store.pendingNewNodeDraft == nil,
+                      let id = store.selectedNodeID,
+                      store.node(with: id) != nil else { return .ignored }
+                store.toggleNodeDone(id)
+                return .handled
+            }
+            .netlasTopToolbarFeather()
+            .navigationTitle("")
         }
-        .netlasTopToolbarFeather()
-        .navigationTitle("")
     }
 
     private func inboxSnapshotKey(focusedID: UUID?, now: Date) -> Int {
@@ -441,6 +506,10 @@ struct DeadlineInboxView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(subtleBorderColor, lineWidth: 1)
+        }
     }
 
     private var filteredEmptyCard: some View {
@@ -462,13 +531,40 @@ struct DeadlineInboxView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(subtleBorderColor, lineWidth: 1)
+        }
     }
 
     // MARK: - Section 1: 跨案联动提醒
 
-    private func alertsSection(_ alerts: [TriggeredAlert]) -> some View {
-        inboxSection("跨案联动提醒", count: alerts.count, systemImage: "arrow.triangle.2.circlepath", tint: .indigo) {
-            ForEach(alerts) { alertCard($0) }
+    private func alertsSection(_ alerts: [TriggeredAlert], anchorNodeIDs: Set<UUID>) -> some View {
+        let firstAlertIDByTarget: [UUID: UUID] = alerts.reduce(into: [:]) { dict, alert in
+            if dict[alert.targetNodeID] == nil {
+                dict[alert.targetNodeID] = alert.id
+            }
+        }
+        return inboxSectionWithTrailing(
+            "跨案联动提醒",
+            count: alerts.count,
+            systemImage: "arrow.triangle.2.circlepath",
+            tint: .indigo
+        ) {
+            if alerts.count >= 2 {
+                Button("全部标为已读") {
+                    store.resolveAllAlerts(ids: Set(alerts.map(\.id)))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        } content: {
+            ForEach(alerts) { alert in
+                let isTargetAnchor = anchorNodeIDs.contains(alert.targetNodeID)
+                    && firstAlertIDByTarget[alert.targetNodeID] == alert.id
+                alertCard(alert)
+                    .id(isTargetAnchor ? AnyHashable(alert.targetNodeID) : AnyHashable(alert.id))
+            }
         }
     }
 
@@ -479,7 +575,14 @@ struct DeadlineInboxView: View {
         let targetProject = targetNode.flatMap { store.project(with: $0.projectID) }
         let isSelected = store.selectedNodeID == alert.targetNodeID
 
-        return stripedCard(stripe: .indigo, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: .accentColor, borderWidth: isSelected ? 2 : 0) {
+        return stripedCard(
+            stripe: .indigo,
+            leadingPadding: 18,
+            trailingPadding: 16,
+            verticalPadding: 14,
+            borderColor: isSelected ? .accentColor : NetlasTheme.Stroke.subtle,
+            borderWidth: isSelected ? 2 : 1
+        ) {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -516,7 +619,10 @@ struct DeadlineInboxView: View {
                 Spacer(minLength: 12)
 
                 HStack(spacing: 8) {
-                    Button("前往处理") { store.selectedNodeID = alert.targetNodeID }
+                    Button("前往处理") {
+                        isInboxFocused = true
+                        store.selectedNodeID = alert.targetNodeID
+                    }
                         .buttonStyle(.borderedProminent)
                         .tint(.indigo)
                         .controlSize(.small)
@@ -529,6 +635,10 @@ struct DeadlineInboxView: View {
         }
         .contextMenu {
             Button("在关系图谱中查看") { store.focusInRelationGraph(.node(alert.targetNodeID)) }
+        }
+        .onTapGesture {
+            isInboxFocused = true
+            store.selectedNodeID = alert.targetNodeID
         }
     }
 
@@ -626,6 +736,7 @@ struct DeadlineInboxView: View {
     private func conflictNodePill(_ node: Node?, project: Project?) -> some View {
         if let node {
             Button {
+                isInboxFocused = true
                 store.selectedNodeID = node.id
             } label: {
                 HStack(spacing: 6) {
@@ -794,9 +905,14 @@ struct DeadlineInboxView: View {
 
     // MARK: - Section 2: 已逾期事项
 
-    private func overdueSection(_ nodes: [Node], now: Date) -> some View {
-        inboxSection("已逾期事项", count: nodes.count, systemImage: "exclamationmark.octagon.fill", tint: .red) {
-            ForEach(nodes) { overdueCard($0, now: now) }
+    private func overdueSection(_ nodes: [Node], anchorNodeIDs: Set<UUID>, now: Date) -> some View {
+        let keyedNodes = nodes.map { (node: $0, rowKey: "overdue-\($0.id.uuidString)") }
+        return inboxSection("已逾期事项", count: nodes.count, systemImage: "exclamationmark.octagon.fill", tint: .red) {
+            ForEach(keyedNodes, id: \.rowKey) { item in
+                let isAnchor = anchorNodeIDs.contains(item.node.id)
+                overdueCard(item.node, now: now)
+                    .id(isAnchor ? AnyHashable(item.node.id) : AnyHashable(item.rowKey))
+            }
         }
     }
 
@@ -805,7 +921,14 @@ struct DeadlineInboxView: View {
         let progress = node.checklistProgress
         let isSelected = store.selectedNodeID == node.id
 
-        return stripedCard(stripe: .red, leadingPadding: 18, trailingPadding: 16, verticalPadding: 14, borderColor: .accentColor, borderWidth: isSelected ? 2 : 0) {
+        return stripedCard(
+            stripe: .red,
+            leadingPadding: 18,
+            trailingPadding: 16,
+            verticalPadding: 14,
+            borderColor: isSelected ? .accentColor : NetlasTheme.Stroke.subtle,
+            borderWidth: isSelected ? 2 : 1
+        ) {
             HStack(alignment: .center, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -843,16 +966,25 @@ struct DeadlineInboxView: View {
         .contextMenu {
             Button("在关系图谱中查看") { store.focusInRelationGraph(.node(node.id)) }
         }
-        .onTapGesture { store.selectedNodeID = node.id }
+        .onTapGesture {
+            isInboxFocused = true
+            store.selectedNodeID = node.id
+        }
     }
 
     // MARK: - Section 3: 今日与近 7 日提醒
 
     private func remindersSection(
         _ items: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)],
+        anchorNodeIDs: Set<UUID>,
         now: Date
     ) -> some View {
         let hasPastDue = items.contains { $0.triggerDate < Calendar.current.startOfDay(for: now) }
+        let firstReminderIDByNode: [UUID: UUID] = items.reduce(into: [:]) { dict, item in
+            if dict[item.node.id] == nil {
+                dict[item.node.id] = item.rule.id
+            }
+        }
         return inboxSection(
             hasPastDue ? "已到期与近 7 日提醒" : "今日与近 7 日提醒",
             count: items.count,
@@ -860,7 +992,12 @@ struct DeadlineInboxView: View {
             tint: .orange,
             itemSpacing: 8
         ) {
-            ForEach(items, id: \.rule.id) { reminderCard($0, now: now) }
+            ForEach(items, id: \.rule.id) { item in
+                let isNodeAnchor = anchorNodeIDs.contains(item.node.id)
+                    && firstReminderIDByNode[item.node.id] == item.rule.id
+                reminderCard(item, now: now)
+                    .id(isNodeAnchor ? AnyHashable(item.node.id) : AnyHashable(item.rule.id))
+            }
         }
     }
 
@@ -998,6 +1135,7 @@ struct DeadlineInboxView: View {
             }
         }
         .onTapGesture {
+            isInboxFocused = true
             store.selectedNodeID = item.node.id
         }
     }
@@ -1005,13 +1143,22 @@ struct DeadlineInboxView: View {
     // MARK: - Sections 4 & 5: 截止节点分组
 
     private func deadlineGroupSection(
+        sectionKey: String,
         title: String,
         systemImage: String,
         tint: Color,
         nodes: [Node],
+        anchorNodeIDs: Set<UUID>,
         now: Date
     ) -> some View {
-        inboxGroupedSection(title, systemImage: systemImage, tint: tint, nodes: nodes) {
+        inboxGroupedSection(
+            sectionKey: sectionKey,
+            title,
+            systemImage: systemImage,
+            tint: tint,
+            nodes: nodes,
+            anchorNodeIDs: anchorNodeIDs
+        ) {
             deadlineRow($0, now: now)
         }
     }
@@ -1022,16 +1169,14 @@ struct DeadlineInboxView: View {
         let days = node.daysUntilDeadline(relativeTo: now)
         let isSelected = store.selectedNodeID == node.id
 
-        let countdownTint: Color = {
-            if days == 0 { return .orange }
-            if days <= 3 && node.deadlineKind == .statutory { return .orange }
-            return .secondary
-        }()
+        let countdownTone: NetlasTone = (days == 0 || (days <= 3 && node.deadlineKind == .statutory))
+            ? NetlasTheme.Semantic.warning
+            : NetlasTheme.Semantic.neutral
 
         return HStack(spacing: 12) {
             Image(systemName: node.status.systemImage)
                 .font(.system(size: 14))
-                .foregroundStyle(node.status.color)
+                .foregroundStyle(node.status.netlasTone.foreground)
                 .frame(width: 20)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1039,7 +1184,7 @@ struct DeadlineInboxView: View {
                     if node.deadlineKind == .statutory {
                         Image(systemName: DeadlineKind.statutory.systemImage)
                             .font(NetlasTheme.TypeScale.bodySmall)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
                             .help("法定死线")
                     }
                     Text(node.title)
@@ -1076,27 +1221,47 @@ struct DeadlineInboxView: View {
                     checklistPill(done: progress.done, total: progress.total)
                 }
 
-                Text(node.deadlineCountdownLabel(relativeTo: now))
-                    .font(days == 0 ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
-                    .foregroundStyle(countdownTint)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(countdownTint.opacity(days == 0 ? 0.14 : 0.10), in: Capsule())
+                NetlasPill(
+                    text: node.deadlineCountdownLabel(relativeTo: now),
+                    style: .tone(countdownTone),
+                    size: .compact,
+                    numeric: true
+                )
+
+                Button {
+                    store.setStatus(node.id, .done)
+                } label: {
+                    Label("完成", systemImage: "checkmark")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("标记完成")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
         .contentShape(Rectangle())
+        .contextMenu {
+            NodeContextMenu(store: store, node: node, includeChildActions: true)
+        }
         .onTapGesture {
+            isInboxFocused = true
             store.selectedNodeID = node.id
         }
     }
 
     // MARK: - Section 6: 等待外部反馈
 
-    private func waitingSection(_ nodes: [Node], now: Date) -> some View {
-        inboxGroupedSection("等待外部反馈", systemImage: "hourglass", tint: .blue, nodes: nodes) {
+    private func waitingSection(_ nodes: [Node], anchorNodeIDs: Set<UUID>, now: Date) -> some View {
+        inboxGroupedSection(
+            sectionKey: "waiting",
+            "等待外部反馈",
+            systemImage: "hourglass",
+            tint: .blue,
+            nodes: nodes,
+            anchorNodeIDs: anchorNodeIDs
+        ) {
             waitingRow($0, now: now)
         }
     }
@@ -1108,9 +1273,9 @@ struct DeadlineInboxView: View {
         let isOverdue = node.isOverdue(relativeTo: now)
 
         return HStack(spacing: 12) {
-            Image(systemName: "hourglass")
+            Image(systemName: node.status.systemImage)
                 .font(NetlasTheme.TypeScale.body)
-                .foregroundStyle(.orange)
+                .foregroundStyle(node.status.netlasTone.foreground)
                 .frame(width: 20)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -1134,22 +1299,39 @@ struct DeadlineInboxView: View {
 
             Spacer(minLength: 10)
 
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(DateFormats.nodeRange(node))
-                    .font(NetlasTheme.TypeScale.captionRegular)
-                    .monospacedDigit()
-                    .foregroundStyle(NetlasTheme.Text.secondary)
-                Text(node.deadlineCountdownLabel(relativeTo: now))
-                    .font(NetlasTheme.TypeScale.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Text.secondary)
+            HStack(spacing: 10) {
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(DateFormats.nodeRange(node))
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .monospacedDigit()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                    NetlasPill(
+                        text: node.deadlineCountdownLabel(relativeTo: now),
+                        style: .tone(isOverdue ? NetlasTheme.Semantic.overdue : node.status.netlasTone),
+                        size: .compact,
+                        numeric: true
+                    )
+                }
+
+                Button {
+                    store.setStatus(node.id, .done)
+                } label: {
+                    Label("完成", systemImage: "checkmark")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("标记完成")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
         .contentShape(Rectangle())
+        .contextMenu {
+            NodeContextMenu(store: store, node: node, includeChildActions: true)
+        }
         .onTapGesture {
+            isInboxFocused = true
             store.selectedNodeID = node.id
         }
     }
@@ -1170,23 +1352,49 @@ struct DeadlineInboxView: View {
         }
     }
 
+    private func inboxSectionWithTrailing<Trailing: View, Content: View>(
+        _ title: String,
+        count: Int,
+        systemImage: String,
+        tint: Color,
+        itemSpacing: CGFloat = 10,
+        @ViewBuilder trailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title, count: count, systemImage: systemImage, tint: tint, trailing: trailing)
+            LazyVStack(spacing: itemSpacing) { content() }
+        }
+    }
+
     private func inboxGroupedSection<Row: View>(
+        sectionKey: String,
         _ title: String,
         systemImage: String,
         tint: Color,
         nodes: [Node],
+        anchorNodeIDs: Set<UUID>,
         @ViewBuilder row: @escaping (Node) -> Row
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let keyedNodes = Array(nodes.enumerated()).map {
+            (index: $0.offset, node: $0.element, rowKey: "\(sectionKey)-\($0.element.id.uuidString)")
+        }
+        return VStack(alignment: .leading, spacing: 10) {
             sectionHeader(title, count: nodes.count, systemImage: systemImage, tint: tint)
             VStack(spacing: 0) {
-                ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
-                    row(node)
-                    if index < nodes.count - 1 { Divider().padding(.leading, 40) }
+                ForEach(keyedNodes, id: \.rowKey) { item in
+                    let isAnchor = anchorNodeIDs.contains(item.node.id)
+                    row(item.node)
+                        .id(isAnchor ? AnyHashable(item.node.id) : AnyHashable(item.rowKey))
+                    if item.index < nodes.count - 1 { Divider().padding(.leading, 40) }
                 }
             }
             .background(cardSurfaceColor)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(subtleBorderColor, lineWidth: 1)
+            }
         }
     }
 
@@ -1224,6 +1432,16 @@ struct DeadlineInboxView: View {
     }
 
     private func sectionHeader(_ title: String, count: Int, systemImage: String, tint: Color) -> some View {
+        sectionHeader(title, count: count, systemImage: systemImage, tint: tint) { EmptyView() }
+    }
+
+    private func sectionHeader<Trailing: View>(
+        _ title: String,
+        count: Int,
+        systemImage: String,
+        tint: Color,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
         HStack(spacing: 7) {
             Image(systemName: systemImage)
                 .font(NetlasTheme.TypeScale.bodySemibold)
@@ -1239,6 +1457,46 @@ struct DeadlineInboxView: View {
                 .padding(.vertical, 2)
                 .background(tint.opacity(0.12), in: Capsule())
             Spacer()
+            trailing()
+        }
+    }
+
+    private func navigableNodeIDs(
+        alerts: [TriggeredAlert],
+        overdue: [Node],
+        reminders7: [(node: Node, project: Project?, rule: ReminderRule, triggerDate: Date)],
+        upcoming7: [Node],
+        upcoming30: [Node],
+        waiting: [Node]
+    ) -> [UUID] {
+        var result: [UUID] = []
+        var seen: Set<UUID> = []
+        let candidates = alerts.map(\.targetNodeID)
+            + overdue.map(\.id)
+            + reminders7.map(\.node.id)
+            + upcoming7.map(\.id)
+            + upcoming30.map(\.id)
+            + waiting.map(\.id)
+        result.reserveCapacity(candidates.count)
+        for id in candidates where seen.insert(id).inserted {
+            result.append(id)
+        }
+        return result
+    }
+
+    private func moveInboxSelection(by step: Int, orderedIDs: [UUID], proxy: ScrollViewProxy) {
+        guard !orderedIDs.isEmpty else { return }
+        let currentIndex = store.selectedNodeID.flatMap { orderedIDs.firstIndex(of: $0) }
+        let nextIndex: Int
+        if let currentIndex {
+            nextIndex = min(max(currentIndex + step, 0), orderedIDs.count - 1)
+        } else {
+            nextIndex = step > 0 ? 0 : orderedIDs.count - 1
+        }
+        let targetID = orderedIDs[nextIndex]
+        store.selectedNodeID = targetID
+        withAnimation(NetlasTheme.Motion.snap) {
+            proxy.scrollTo(targetID, anchor: .center)
         }
     }
 
@@ -1249,12 +1507,16 @@ struct DeadlineInboxView: View {
                 .frame(width: 6, height: 6)
             Text(project.name)
                 .font(NetlasTheme.TypeScale.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .background(project.displayColor.opacity(0.12), in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
     }
 
     private var statutoryPill: some View {
@@ -1385,7 +1647,7 @@ private struct InboxKPICard: View {
                             : (isHovered ? NetlasTheme.Stroke.standard : subtleBorderColor),
                         lineWidth: isSelected ? 1.5 : 1
                     )
-                    .opacity(isQuietZero ? 0 : 1)
+                    .opacity(isQuietZero ? 0.65 : 1)
             }
             .shadow(
                 color: .black.opacity(isHovered ? 0.08 : 0.0),

@@ -5,10 +5,29 @@ struct NewNodeInspectorView: View {
     let store: AppStore
     let initialDraft: NewNodeDraft
 
+    private enum DraftDateField {
+        case start
+        case end
+    }
+
     @State private var draft: NewNodeDraft
     @State private var showProjectPopover = false
     @State private var showProceedingPopover = false
+    @State private var showReminderPresetPopover = false
+    @State private var openDateField: DraftDateField?
     @FocusState private var isTitleFocused: Bool
+
+    private static let explicitSafetyLadderPreset = TemplateReminderPreset(
+        id: "statutory-safety-ladder",
+        label: "自动四级防线 (30/7/1/当日)",
+        rules: ReminderRule.statutorySafetyLadder().map { ($0.schedule, $0.urgency, $0.message) }
+    )
+
+    private static let noReminderPreset = TemplateReminderPreset(
+        id: "statutory-none",
+        label: "暂不添加提醒",
+        rules: []
+    )
 
     private let kindChoices: [NodeKind] = NodeKind.allCases
 
@@ -74,6 +93,27 @@ struct NewNodeInspectorView: View {
         .onChange(of: draft.kind) { _, newKind in
             if newKind == .milestone {
                 draft.end = draft.start
+                if openDateField == .end {
+                    openDateField = .start
+                }
+            }
+        }
+        .onChange(of: draft.deadlineKind) { _, newKind in
+            if newKind != .statutory {
+                draft.reminderPreset = nil
+                showReminderPresetPopover = false
+            }
+        }
+        .onChange(of: draft.includesTime) { oldValue, newValue in
+            if !oldValue && newValue {
+                initializeDefaultTimeIfMidnight()
+            } else if oldValue && !newValue {
+                let cal = Calendar.current
+                draft.start = cal.startOfDay(for: draft.start)
+                draft.end = cal.startOfDay(for: draft.end)
+                if draft.kind == .milestone || draft.end < draft.start {
+                    draft.end = draft.start
+                }
             }
         }
         .onChange(of: draft.projectID) { _, newID in
@@ -220,24 +260,47 @@ struct NewNodeInspectorView: View {
         }
         .buttonStyle(.plain)
         .popover(isPresented: $showProjectPopover, arrowEdge: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(projectChoices) { project in
-                        let title = project.isArchived ? "\(project.name)（已归档）" : project.name
-                        CapsuleMenuOptionRow(
-                            title: title,
-                            systemImage: "circle.fill",
-                            iconColor: project.displayColor,
-                            isSelected: project.id == draft.projectID
-                        ) {
-                            draft.projectID = project.id
-                            showProjectPopover = false
-                        }
-                    }
+            SearchablePickerPopover(
+                items: projectPickerItems,
+                selectedID: draft.projectID,
+                searchPlaceholder: "搜索\(store.vocabulary.projectNoun)名称、档案号、案号或法院…",
+                emptyText: "未找到匹配的\(store.vocabulary.projectNoun)",
+                width: 310,
+                maxListHeight: 300,
+                onSelect: { selectedID in
+                    draft.projectID = selectedID
+                },
+                onDismiss: {
+                    showProjectPopover = false
                 }
-                .padding(6)
-            }
-            .frame(minWidth: 280, maxWidth: 360, maxHeight: 320)
+            )
+        }
+    }
+
+    private var projectPickerItems: [SearchablePickerItem<UUID>] {
+        projectChoices.map { project in
+            let metaParts: [String] = [
+                project.archiveNumber.trimmedNonEmpty.map { "档 \($0)" },
+                project.effectiveCaseNumber,
+                project.effectiveCourt,
+                project.businessProject.trimmedNonEmpty,
+            ].compactMap { $0 }
+            let searchTokens: [String] = [
+                project.archiveNumber,
+                project.effectiveCaseNumber,
+                project.effectiveCourt,
+                project.businessProject,
+            ].compactMap(\.trimmedNonEmpty) + project.allCaseNumbers + project.allCourts
+
+            return SearchablePickerItem(
+                id: project.id,
+                title: project.name,
+                subtitle: metaParts.isEmpty ? nil : metaParts.joined(separator: " · "),
+                trailingText: project.isArchived ? "已归档" : nil,
+                sectionTitle: project.isArchived ? store.vocabulary.archivedProjectsTitle : store.vocabulary.activeProjectsTitle,
+                badgeColor: project.displayColor,
+                searchTokens: searchTokens
+            )
         }
     }
 
@@ -342,20 +405,139 @@ struct NewNodeInspectorView: View {
                 Label("将按\(store.vocabulary.hardDeadlineLabel)纳入逾期与升级提醒", systemImage: "exclamationmark.shield.fill")
                     .font(NetlasTheme.TypeScale.caption)
                     .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
+                fieldLabel("提醒防线")
+                reminderPresetMenu
             }
+        }
+    }
+
+    private var activeReminderPresetLabel: String {
+        if let preset = draft.reminderPreset {
+            return preset.label
+        }
+        return store.reminderScheduler.autoStatutorySafetyNet
+            ? "自动四级防线 (30/7/1/当日)"
+            : "暂不添加提醒"
+    }
+
+    private var activeReminderPresetSummary: String {
+        if let preset = draft.reminderPreset {
+            return preset.summary
+        }
+        return store.reminderScheduler.autoStatutorySafetyNet
+            ? "共 4 条 · 提前 30/7/1/0 天"
+            : "自动防线已关闭"
+    }
+
+    private var reminderPresetMenu: some View {
+        Button {
+            showReminderPresetPopover.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(activeReminderPresetLabel)
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                        .lineLimit(1)
+                    Text(activeReminderPresetSummary)
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                NetlasTheme.Surface.input,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        showReminderPresetPopover ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle,
+                        lineWidth: showReminderPresetPopover ? 1 : 0.75
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showReminderPresetPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                if store.reminderScheduler.autoStatutorySafetyNet {
+                    CapsuleMenuOptionRow(
+                        title: "自动四级防线 (30/7/1/当日)",
+                        systemImage: "shield.lefthalf.filled",
+                        iconColor: NetlasTheme.Semantic.warning.foreground,
+                        isSelected: draft.reminderPreset == nil
+                    ) {
+                        draft.reminderPreset = nil
+                        showReminderPresetPopover = false
+                    }
+                    CapsuleMenuOptionRow(
+                        title: "暂不添加提醒",
+                        systemImage: "bell.slash",
+                        isSelected: draft.reminderPreset == Self.noReminderPreset
+                    ) {
+                        draft.reminderPreset = Self.noReminderPreset
+                        showReminderPresetPopover = false
+                    }
+                } else {
+                    CapsuleMenuOptionRow(
+                        title: "自动四级防线 (30/7/1/当日)",
+                        systemImage: "shield.lefthalf.filled",
+                        iconColor: NetlasTheme.Semantic.warning.foreground,
+                        isSelected: draft.reminderPreset == Self.explicitSafetyLadderPreset
+                    ) {
+                        draft.reminderPreset = Self.explicitSafetyLadderPreset
+                        showReminderPresetPopover = false
+                    }
+                    CapsuleMenuOptionRow(
+                        title: "暂不添加提醒",
+                        systemImage: "bell.slash",
+                        isSelected: draft.reminderPreset == nil
+                    ) {
+                        draft.reminderPreset = nil
+                        showReminderPresetPopover = false
+                    }
+                }
+
+                Divider().padding(.vertical, 2)
+
+                ForEach(store.vocabulary.reminderTemplates) { preset in
+                    CapsuleMenuOptionRow(
+                        title: "\(preset.label) · \(preset.summary)",
+                        systemImage: preset.containsAlarm ? "alarm.fill" : "bell.badge",
+                        iconColor: preset.containsAlarm ? NetlasTheme.Semantic.warning.foreground : .accentColor,
+                        isSelected: draft.reminderPreset == preset
+                    ) {
+                        draft.reminderPreset = preset
+                        showReminderPresetPopover = false
+                    }
+                }
+            }
+            .padding(6)
+            .frame(minWidth: 280, maxWidth: 360)
         }
     }
 
     private var scheduleSection: some View {
         formSection("时间安排") {
-            Toggle("含具体时刻", isOn: $draft.includesTime)
+            Toggle("包含具体时刻", isOn: $draft.includesTime)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(NetlasTheme.Text.secondary)
 
             if draft.kind == .milestone {
-                dateFieldRow("日期", selection: Binding(
+                dateFieldRow("日期", field: .start, selection: Binding(
                     get: { draft.start },
                     set: { newValue in
                         draft.start = newValue
@@ -363,37 +545,100 @@ struct NewNodeInspectorView: View {
                     }
                 ))
             } else {
-                dateFieldRow("开始日期", selection: Binding(
+                dateFieldRow("开始日期", field: .start, selection: Binding(
                     get: { draft.start },
                     set: { newValue in
                         draft.start = newValue
                         if draft.end < newValue { draft.end = newValue }
                     }
                 ))
-                dateFieldRow("截止日期", selection: Binding(
+                dateFieldRow("截止日期", field: .end, selection: Binding(
                     get: { draft.end },
                     set: { newValue in
                         draft.end = max(newValue, draft.start)
                     }
                 ))
             }
+
+            quickOffsetPillsRow
         }
     }
 
-    private func dateFieldRow(_ label: String, selection: Binding<Date>) -> some View {
-        HStack(spacing: NetlasTheme.Space.s8) {
+    private var quickOffsetPillsRow: some View {
+        HStack(spacing: NetlasTheme.Space.s6) {
+            quickOffsetPill("今天") {
+                applyQuickToday()
+            }
+            quickOffsetPill("+7天") {
+                applyQuickOffset(days: 7)
+            }
+            quickOffsetPill("+15天") {
+                applyQuickOffset(days: 15)
+            }
+            quickOffsetPill("+30天") {
+                applyQuickOffset(days: 30)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func quickOffsetPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(NetlasTheme.TypeScale.caption)
+            .foregroundStyle(NetlasTheme.Text.secondary)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s4)
+            .background(NetlasTheme.Surface.input, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
+            .contentShape(Capsule())
+    }
+
+    private func dateFieldRow(_ label: String, field: DraftDateField, selection: Binding<Date>) -> some View {
+        let formatted = draft.includesTime
+            ? DateFormats.shortWithTime.string(from: selection.wrappedValue)
+            : DateFormats.short.string(from: selection.wrappedValue)
+        let isPopoverOpen = Binding<Bool>(
+            get: { openDateField == field },
+            set: { isOpen in
+                if isOpen {
+                    openDateField = field
+                } else if openDateField == field {
+                    openDateField = nil
+                }
+            }
+        )
+
+        return HStack(spacing: NetlasTheme.Space.s8) {
             Text(label)
                 .font(NetlasTheme.TypeScale.caption)
                 .foregroundStyle(NetlasTheme.Text.secondary)
             Spacer(minLength: 4)
-            DatePicker(
-                "",
-                selection: selection,
-                displayedComponents: draft.includesTime ? [.date, .hourAndMinute] : [.date]
-            )
-            .labelsHidden()
-            .datePickerStyle(.compact)
-            .controlSize(.small)
+            Button {
+                openDateField = field
+            } label: {
+                HStack(spacing: 5) {
+                    Text(formatted)
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Image(systemName: "calendar")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                }
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, NetlasTheme.Space.s4)
+                .background(NetlasTheme.Control.fill, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: isPopoverOpen, arrowEdge: .leading) {
+                datePopoverContent(title: label, selection: selection)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
@@ -403,7 +648,180 @@ struct NewNodeInspectorView: View {
         )
         .overlay {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                .strokeBorder(
+                    openDateField == field ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle,
+                    lineWidth: openDateField == field ? 1 : 0.75
+                )
+        }
+    }
+
+    private func datePopoverContent(title: String, selection: Binding<Date>) -> some View {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: selection.wrappedValue)
+        let currentHour = comps.hour ?? 9
+        let currentMinute = comps.minute ?? 30
+        let hourBinding = Binding<Int>(
+            get: { Calendar.current.component(.hour, from: selection.wrappedValue) },
+            set: { newHour in
+                setDraftTime(selection: selection, hour: newHour, minute: nil)
+            }
+        )
+        let minuteBinding = Binding<Int>(
+            get: { Calendar.current.component(.minute, from: selection.wrappedValue) },
+            set: { newMinute in
+                setDraftTime(selection: selection, hour: nil, minute: newMinute)
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                Spacer()
+                Button("完成") {
+                    openDateField = nil
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+
+            CalendarDatePicker(selection: selection) {
+                if !draft.includesTime {
+                    openDateField = nil
+                }
+            }
+
+            if draft.includesTime {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                        spacing: 6
+                    ) {
+                        ForEach(Array(TimeSelection.presets.enumerated()), id: \.offset) { _, preset in
+                            let isSelected = preset.hour == currentHour && preset.minute == currentMinute
+                            Button {
+                                setDraftTime(selection: selection, hour: preset.hour, minute: preset.minute)
+                            } label: {
+                                Text(TimeSelection.presetLabel(preset))
+                                    .font(isSelected ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? Color.white : NetlasTheme.Text.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        isSelected
+                                            ? AnyShapeStyle(Color.accentColor)
+                                            : AnyShapeStyle(NetlasTheme.Control.fill),
+                                        in: RoundedRectangle(cornerRadius: 6)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("具体时刻")
+                            .font(NetlasTheme.TypeScale.caption)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                        Spacer()
+                        HourMinutePicker(
+                            hour: hourBinding,
+                            minute: minuteBinding,
+                            minuteOptions: TimeSelection.minuteMenuOptions(currentMinute: currentMinute)
+                        )
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 260)
+    }
+
+    private func setDraftTime(selection: Binding<Date>, hour: Int?, minute: Int?) {
+        let cal = Calendar.current
+        var comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: selection.wrappedValue)
+        if let hour { comps.hour = hour }
+        if let minute { comps.minute = minute }
+        comps.second = 0
+        if let updated = cal.date(from: comps) {
+            selection.wrappedValue = updated
+        }
+    }
+
+    private func initializeDefaultTimeIfMidnight() {
+        let cal = Calendar.current
+        let now = Date()
+        let nowComps = cal.dateComponents([.hour, .minute], from: now)
+        let nowHour = nowComps.hour ?? 0
+        let nowMinute = nowComps.minute ?? 0
+
+        func defaultTime(for date: Date) -> (hour: Int, minute: Int) {
+            if cal.isDate(date, inSameDayAs: now) && (nowHour > 9 || (nowHour == 9 && nowMinute >= 30)) {
+                return (max(9, min(18, nowHour + 1)), 0)
+            }
+            return (9, 30)
+        }
+
+        let startComps = cal.dateComponents([.hour, .minute], from: draft.start)
+        if (startComps.hour ?? 0) == 0 && (startComps.minute ?? 0) == 0 {
+            let t = defaultTime(for: draft.start)
+            if let updated = cal.date(bySettingHour: t.hour, minute: t.minute, second: 0, of: draft.start) {
+                draft.start = updated
+            }
+        }
+
+        if draft.kind == .milestone {
+            draft.end = draft.start
+        } else {
+            let endComps = cal.dateComponents([.hour, .minute], from: draft.end)
+            if (endComps.hour ?? 0) == 0 && (endComps.minute ?? 0) == 0 {
+                let t = defaultTime(for: draft.end)
+                if let updated = cal.date(bySettingHour: t.hour, minute: t.minute, second: 0, of: draft.end) {
+                    draft.end = updated
+                }
+            }
+            if draft.end < draft.start {
+                draft.end = draft.start
+            }
+        }
+    }
+
+    private func applyQuickToday() {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let reference = draft.kind == .milestone ? draft.start : draft.end
+        let targetDate: Date
+        if draft.includesTime {
+            let comps = cal.dateComponents([.hour, .minute], from: reference)
+            targetDate = cal.date(
+                bySettingHour: comps.hour ?? 9,
+                minute: comps.minute ?? 30,
+                second: 0,
+                of: todayStart
+            ) ?? todayStart
+        } else {
+            targetDate = todayStart
+        }
+
+        if draft.kind == .milestone {
+            draft.start = targetDate
+            draft.end = targetDate
+        } else {
+            draft.end = targetDate
+            if draft.start > draft.end {
+                draft.start = draft.end
+            }
+        }
+    }
+
+    private func applyQuickOffset(days: Int) {
+        let cal = Calendar.current
+        if draft.kind == .milestone {
+            let shifted = cal.date(byAdding: .day, value: days, to: draft.start) ?? draft.start
+            draft.start = shifted
+            draft.end = shifted
+        } else {
+            let shiftedEnd = cal.date(byAdding: .day, value: days, to: draft.end) ?? draft.end
+            draft.end = max(shiftedEnd, draft.start)
         }
     }
 

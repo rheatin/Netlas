@@ -156,7 +156,9 @@ struct CalendarDatePicker: View {
     }
 
     private func jumpToToday() {
-        displayedMonth = Date()
+        let today = Date()
+        displayedMonth = today
+        pick(today)
     }
 }
 

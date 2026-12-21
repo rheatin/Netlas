@@ -25,11 +25,40 @@ struct PersonLibraryView: View {
         }
     }
 
+    private enum PersonSortOrder: String, CaseIterable, Identifiable {
+        case defaultOrder
+        case caseCountDesc
+        case conflictFirst
+        case nameAsc
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .defaultOrder: return "默认顺序"
+            case .caseCountDesc: return "关联案件数"
+            case .conflictFirst: return "冲突优先"
+            case .nameAsc: return "姓名排序"
+            }
+        }
+    }
+
+    private enum ProfileEditorField: Hashable {
+        case search
+        case name
+        case phone
+        case lawFirm
+        case aliases
+        case note
+        case relationNote
+    }
+
     let store: AppStore
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var searchText = ""
     @State private var activeFilter: ListFilter = .all
+    @State private var sortOrder: PersonSortOrder = .defaultOrder
     @State private var editingPersonID: UUID?
     @State private var editName = ""
     @State private var editKind: PersonKind = .natural
@@ -37,12 +66,17 @@ struct PersonLibraryView: View {
     @State private var editNote = ""
     @State private var editLawFirm = ""
     @State private var editAliasesText = ""
+    @State private var isSyncingEditor = false
     @State private var newRelationTargetID: UUID?
     @State private var newRelationType: PersonRelationType = .agency
     @State private var newRelationNote = ""
     @State private var relationError: String?
     @State private var showDeleteConfirm = false
+    @State private var mergeSourcePerson: Person?
     @State private var isAddButtonHovered = false
+    @State private var keyboardScrollToken = 0
+    @FocusState private var isListFocused: Bool
+    @FocusState private var focusedEditorField: ProfileEditorField?
 
     private var substantiveConflictPersonCount: Int {
         store.data.persons.reduce(into: 0) { count, person in
@@ -54,7 +88,7 @@ struct PersonLibraryView: View {
 
     private var filteredPersons: [Person] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.data.persons.filter { person in
+        let filtered = store.data.persons.filter { person in
             if !query.isEmpty && !person.matches(query: query) {
                 return false
             }
@@ -71,6 +105,37 @@ struct PersonLibraryView: View {
                 return person.kind == .internalContact
             case .conflict:
                 return !store.substantiveInterestConflicts(involvingPerson: person.id).isEmpty
+            }
+        }
+
+        switch sortOrder {
+        case .defaultOrder:
+            return filtered
+        case .caseCountDesc:
+            return filtered.sorted { lhs, rhs in
+                let lc = store.referenceCount(forPerson: lhs.id)
+                let rc = store.referenceCount(forPerson: rhs.id)
+                if lc != rc { return lc > rc }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        case .conflictFirst:
+            return filtered.sorted { lhs, rhs in
+                let lConflicts = store.interestConflicts(involvingPerson: lhs.id)
+                let rConflicts = store.interestConflicts(involvingPerson: rhs.id)
+                let lSub = lConflicts.filter { !$0.isSoftHint }.count
+                let rSub = rConflicts.filter { !$0.isSoftHint }.count
+                if lSub != rSub { return lSub > rSub }
+                let lSoft = lConflicts.count - lSub
+                let rSoft = rConflicts.count - rSub
+                if lSoft != rSoft { return lSoft > rSoft }
+                let lc = store.referenceCount(forPerson: lhs.id)
+                let rc = store.referenceCount(forPerson: rhs.id)
+                if lc != rc { return lc > rc }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        case .nameAsc:
+            return filtered.sorted { lhs, rhs in
+                lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
             }
         }
     }
@@ -96,19 +161,53 @@ struct PersonLibraryView: View {
         }
         .onChange(of: store.selectedPersonID, initial: true) { oldID, newID in
             if let oldID, oldID != newID {
-                commitEditsIfDirty(forPersonID: oldID)
+                commitEditsIfDirty(forPersonID: oldID, debounced: false)
+                store.sealPendingAuditTransaction()
             }
             loadEditor(for: newID)
         }
         .onChange(of: selectedPerson) { oldValue, newValue in
-            if let oldValue, let newValue, oldValue.id == newValue.id, oldValue != newValue {
+            if let oldValue, let newValue, oldValue.id == newValue.id, oldValue != newValue,
+               isEditorDirty(for: newValue) {
                 loadEditor(for: newValue.id)
             }
         }
+        .onChange(of: editName) { _, _ in
+            autoSaveCurrentEditor(debounced: true)
+        }
+        .onChange(of: editPhone) { _, _ in
+            autoSaveCurrentEditor(debounced: true)
+        }
+        .onChange(of: editLawFirm) { _, _ in
+            autoSaveCurrentEditor(debounced: true)
+        }
+        .onChange(of: editAliasesText) { _, _ in
+            autoSaveCurrentEditor(debounced: true)
+        }
+        .onChange(of: editNote) { _, _ in
+            autoSaveCurrentEditor(debounced: true)
+        }
+        .onChange(of: editKind) { _, _ in
+            autoSaveCurrentEditor(debounced: false)
+        }
         .onDisappear {
             if let editingPersonID {
-                commitEditsIfDirty(forPersonID: editingPersonID)
+                commitEditsIfDirty(forPersonID: editingPersonID, debounced: false)
             }
+            store.sealPendingAuditTransaction()
+        }
+        .onKeyPress(.upArrow) {
+            guard focusedEditorField == nil else { return .ignored }
+            movePersonSelection(by: -1)
+            return .handled
+        }
+        .onKeyPress(.downArrow) {
+            guard focusedEditorField == nil else { return .ignored }
+            movePersonSelection(by: 1)
+            return .handled
+        }
+        .sheet(item: $mergeSourcePerson) { source in
+            MergePersonSheet(store: store, source: source)
         }
     }
 
@@ -135,6 +234,7 @@ struct PersonLibraryView: View {
                         TextField("搜索姓名、简称、律所或电话", text: $searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12))
+                            .focused($focusedEditorField, equals: .search)
 
                         if !searchText.isEmpty {
                             Button {
@@ -185,54 +285,58 @@ struct PersonLibraryView: View {
                     .help("新建人员")
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(visibleFilters) { filter in
-                            let isSelected = activeFilter == filter
-                            let isConflictPill = filter == .conflict
-                            let pillTint: Color = isConflictPill ? .red : .accentColor
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(visibleFilters) { filter in
+                                let isSelected = activeFilter == filter
+                                let isConflictPill = filter == .conflict
+                                let pillTint: Color = isConflictPill ? .red : .accentColor
 
-                            Button {
-                                activeFilter = filter
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(filter.title)
-                                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                    if isConflictPill && conflictTotal > 0 {
-                                        Text("\(conflictTotal)")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .monospacedDigit()
+                                Button {
+                                    activeFilter = filter
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(filter.title)
+                                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                        if isConflictPill && conflictTotal > 0 {
+                                            Text("\(conflictTotal)")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .monospacedDigit()
+                                        }
                                     }
-                                }
-                                .foregroundStyle(
-                                    isSelected
-                                        ? (isConflictPill ? Color.white : pillTint)
-                                        : (isConflictPill ? Color.red : Color.secondary)
-                                )
-                                .padding(.horizontal, 8)
-                                .frame(height: 22)
-                                .background(
-                                    Capsule().fill(
+                                    .foregroundStyle(
                                         isSelected
-                                            ? (isConflictPill ? Color.red : pillTint.opacity(0.14))
-                                            : (isConflictPill ? Color.red.opacity(0.09) : NetlasTheme.Control.fill)
+                                            ? (isConflictPill ? Color.white : pillTint)
+                                            : (isConflictPill ? Color.red : Color.secondary)
                                     )
-                                )
-                                .overlay {
-                                    if isSelected || isConflictPill {
-                                        Capsule().strokeBorder(
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 22)
+                                    .background(
+                                        Capsule().fill(
                                             isSelected
-                                                ? pillTint.opacity(isConflictPill ? 0.9 : 0.38)
-                                                : Color.red.opacity(0.24),
-                                            lineWidth: 1
+                                                ? (isConflictPill ? Color.red : pillTint.opacity(0.14))
+                                                : (isConflictPill ? Color.red.opacity(0.09) : NetlasTheme.Control.fill)
                                         )
+                                    )
+                                    .overlay {
+                                        if isSelected || isConflictPill {
+                                            Capsule().strokeBorder(
+                                                isSelected
+                                                    ? pillTint.opacity(isConflictPill ? 0.9 : 0.38)
+                                                    : Color.red.opacity(0.24),
+                                                lineWidth: 1
+                                            )
+                                        }
                                     }
                                 }
+                                .buttonStyle(.plain)
+                                .fixedSize()
                             }
-                            .buttonStyle(.plain)
-                            .fixedSize()
                         }
                     }
+
+                    sortMenuPill
                 }
             }
             .padding(.horizontal, 12)
@@ -263,27 +367,65 @@ struct PersonLibraryView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(filteredPersons) { person in
-                            let allConflicts = store.interestConflicts(involvingPerson: person.id)
-                            let substantiveCount = allConflicts.filter { !$0.isSoftHint }.count
-                            let softHintCount = allConflicts.count - substantiveCount
-                            PersonListRow(
-                                person: person,
-                                isSelected: store.selectedPersonID == person.id,
-                                caseCount: store.referenceCount(forPerson: person.id),
-                                conflictCount: substantiveCount,
-                                softHintCount: softHintCount,
-                                onSelect: { store.selectedPersonID = person.id }
-                            )
-                            .equatable()
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(filteredPersons) { person in
+                                let allConflicts = store.interestConflicts(involvingPerson: person.id)
+                                let substantiveCount = allConflicts.filter { !$0.isSoftHint }.count
+                                let softHintCount = allConflicts.count - substantiveCount
+                                PersonListRow(
+                                    person: person,
+                                    isSelected: store.selectedPersonID == person.id,
+                                    caseCount: store.referenceCount(forPerson: person.id),
+                                    conflictCount: substantiveCount,
+                                    softHintCount: softHintCount,
+                                    onSelect: {
+                                        store.selectedPersonID = person.id
+                                        isListFocused = true
+                                    }
+                                )
+                                .equatable()
+                                .id(person.id)
+                                .contextMenu {
+                                    Button {
+                                        beginMerge(for: person)
+                                    } label: {
+                                        Label("合并重复人员…", systemImage: "arrow.triangle.merge")
+                                    }
+                                    .disabled(store.data.persons.count < 2)
+
+                                    if store.caseCount(forPerson: person.id) > 0 {
+                                        Button {
+                                            commitEditsIfDirty(forPersonID: person.id, debounced: false)
+                                            store.filterByPerson(person.id, switchToWorkspace: true)
+                                        } label: {
+                                            Label("筛选此人案件", systemImage: "line.3.horizontal.decrease.circle")
+                                        }
+                                    }
+
+                                    Button {
+                                        commitEditsIfDirty(forPersonID: person.id, debounced: false)
+                                        store.focusPersonInRelationGraph(person.id)
+                                    } label: {
+                                        Label("在关系图谱查看", systemImage: "network")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(8)
+                    }
+                    .focusable()
+                    .focused($isListFocused)
+                    .focusEffectDisabled()
+                    .clipped()
+                    .scrollEdgeEffectStyle(.none, for: .top)
+                    .onChange(of: keyboardScrollToken) { _, _ in
+                        if let selectedID = store.selectedPersonID {
+                            scrollProxy.scrollTo(selectedID, anchor: .center)
                         }
                     }
-                    .padding(8)
                 }
-                .clipped()
-                .scrollEdgeEffectStyle(.none, for: .top)
             }
         }
         .background(NetlasTheme.Surface.surface)
@@ -439,10 +581,12 @@ struct PersonLibraryView: View {
                     Spacer(minLength: 10)
 
                     let hasCases = store.caseCount(forPerson: person.id) > 0
+                    let canMerge = store.data.persons.count >= 2
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             filterCasesButton(for: person, disabled: !hasCases)
                             viewInGraphButton(for: person)
+                            mergePersonButton(for: person, disabled: !canMerge)
                             deletePersonButton
                         }
                         VStack(alignment: .trailing, spacing: 6) {
@@ -450,7 +594,10 @@ struct PersonLibraryView: View {
                                 filterCasesButton(for: person, disabled: !hasCases)
                                 viewInGraphButton(for: person)
                             }
-                            deletePersonButton
+                            HStack(spacing: 6) {
+                                mergePersonButton(for: person, disabled: !canMerge)
+                                deletePersonButton
+                            }
                         }
                     }
                 }
@@ -492,9 +639,31 @@ struct PersonLibraryView: View {
         }
     }
 
+    private var sortMenuPill: some View {
+        CapsuleMenuButton(
+            title: sortOrder == .defaultOrder ? "排序" : sortOrder.title,
+            leadingSystemImage: "arrow.up.arrow.down",
+            isActive: sortOrder != .defaultOrder,
+            maxTextWidth: 72,
+            horizontalPadding: 7,
+            popoverMinWidth: 148
+        ) { dismiss in
+            ForEach(PersonSortOrder.allCases) { option in
+                CapsuleMenuOptionRow(
+                    title: option.title,
+                    isSelected: sortOrder == option
+                ) {
+                    sortOrder = option
+                    dismiss()
+                }
+            }
+        }
+        .help("切换人员列表排序方式")
+    }
+
     private func filterCasesButton(for person: Person, disabled: Bool) -> some View {
         Button {
-            commitEditsIfDirty(forPersonID: person.id)
+            commitEditsIfDirty(forPersonID: person.id, debounced: false)
             store.filterByPerson(person.id, switchToWorkspace: true)
         } label: {
             Label("筛选此人案件", systemImage: "line.3.horizontal.decrease.circle")
@@ -508,7 +677,7 @@ struct PersonLibraryView: View {
 
     private func viewInGraphButton(for person: Person) -> some View {
         Button {
-            commitEditsIfDirty(forPersonID: person.id)
+            commitEditsIfDirty(forPersonID: person.id, debounced: false)
             store.focusPersonInRelationGraph(person.id)
         } label: {
             Label("在关系图谱查看", systemImage: "network")
@@ -516,6 +685,19 @@ struct PersonLibraryView: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
         .fixedSize()
+    }
+
+    private func mergePersonButton(for person: Person, disabled: Bool) -> some View {
+        Button {
+            beginMerge(for: person)
+        } label: {
+            Label("合并重复人员…", systemImage: "arrow.triangle.merge")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(disabled)
+        .help(disabled ? "人员库至少需要 2 位人员方可合并" : "将该人员的别名、案件引用与关系无损合并到另一位人员")
     }
 
     private var deletePersonButton: some View {
@@ -655,7 +837,6 @@ struct PersonLibraryView: View {
     // MARK: - 档案信息卡片
 
     private func profileInfoCard(_ person: Person) -> some View {
-        let dirty = isEditorDirty(for: person)
         let showLawFirmField = editKind == .lawyer || editLawFirm.trimmedNonEmpty != nil
 
         return elevatedCard {
@@ -670,17 +851,9 @@ struct PersonLibraryView: View {
 
                     Spacer(minLength: 6)
 
-                    if dirty {
-                        Button("保存修改") {
-                            saveEdits(for: person)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    } else {
-                        Label("已保存", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                    }
+                    Label("自动保存", systemImage: "checkmark.circle.fill")
+                        .font(NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
                 }
 
                 Divider().opacity(0.6)
@@ -690,6 +863,7 @@ struct PersonLibraryView: View {
                         TextField("输入姓名或机构全称", text: $editName)
                             .textFieldStyle(.plain)
                             .font(NetlasTheme.TypeScale.bodySmall)
+                            .focused($focusedEditorField, equals: .name)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
                             .background(fieldSurface)
@@ -723,6 +897,7 @@ struct PersonLibraryView: View {
                             TextField("手机号或座机", text: $editPhone)
                                 .textFieldStyle(.plain)
                                 .font(NetlasTheme.TypeScale.bodySmall)
+                                .focused($focusedEditorField, equals: .phone)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6.5)
                                 .background(fieldSurface)
@@ -734,6 +909,7 @@ struct PersonLibraryView: View {
                             TextField("如：XX 律师事务所", text: $editLawFirm)
                                 .textFieldStyle(.plain)
                                 .font(NetlasTheme.TypeScale.bodySmall)
+                                .focused($focusedEditorField, equals: .lawFirm)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6.5)
                                 .background(fieldSurface)
@@ -744,6 +920,7 @@ struct PersonLibraryView: View {
                         TextField("多个用逗号或顿号分隔", text: $editAliasesText)
                             .textFieldStyle(.plain)
                             .font(NetlasTheme.TypeScale.bodySmall)
+                            .focused($focusedEditorField, equals: .aliases)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
                             .background(fieldSurface)
@@ -753,6 +930,7 @@ struct PersonLibraryView: View {
                         TextField("补充说明、对接背景或注意事项…", text: $editNote, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(NetlasTheme.TypeScale.bodySmall)
+                            .focused($focusedEditorField, equals: .note)
                             .lineLimit(2...4)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6.5)
@@ -845,26 +1023,23 @@ struct PersonLibraryView: View {
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 6) {
-                            CapsuleMenuButton(
+                            SearchableCapsulePickerButton(
                                 title: selectedTargetName,
                                 leadingSystemImage: newRelationTargetID.flatMap { store.person(id: $0)?.kind.systemImage } ?? "person.badge.plus",
                                 isActive: newRelationTargetID != nil,
                                 maxTextWidth: 148,
-                                popoverMinWidth: 210
-                            ) { dismiss in
-                                ForEach(targets) { target in
-                                    CapsuleMenuOptionRow(
-                                        title: target.name,
-                                        trailingText: target.kind.label,
-                                        systemImage: target.kind.systemImage,
-                                        iconColor: personKindTint(target.kind),
-                                        isSelected: newRelationTargetID == target.id
-                                    ) {
-                                        newRelationTargetID = target.id
-                                        relationError = nil
-                                        dismiss()
-                                    }
+                                popoverWidth: 290,
+                                popoverMaxHeight: 280,
+                                items: relationTargetPickerItems(from: targets),
+                                selectedID: newRelationTargetID,
+                                searchPlaceholder: "搜索姓名、简称、律所或电话…",
+                                emptyText: "未找到匹配人员",
+                                customMatcher: { id, q in
+                                    store.person(id: id)?.matches(query: q) ?? false
                                 }
+                            ) { targetID in
+                                newRelationTargetID = targetID
+                                relationError = nil
                             }
 
                             CapsuleMenuButton(
@@ -891,6 +1066,7 @@ struct PersonLibraryView: View {
                             TextField("备注（可选，如持股比例/担保范围）", text: $newRelationNote)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 12))
+                                .focused($focusedEditorField, equals: .relationNote)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5.5)
                                 .background(fieldSurface)
@@ -1101,11 +1277,59 @@ struct PersonLibraryView: View {
 
     private func jumpToProject(_ projectID: UUID) {
         if let currentID = editingPersonID {
-            commitEditsIfDirty(forPersonID: currentID)
+            commitEditsIfDirty(forPersonID: currentID, debounced: false)
         }
+        store.sealPendingAuditTransaction()
         store.focusSingleCase(projectID)
         store.selectedProjectID = projectID
         store.requestedView = .list
+    }
+
+    private func beginMerge(for person: Person) {
+        if let currentID = editingPersonID {
+            commitEditsIfDirty(forPersonID: currentID, debounced: false)
+        }
+        store.sealPendingAuditTransaction()
+        mergeSourcePerson = person
+    }
+
+    private func movePersonSelection(by delta: Int) {
+        let persons = filteredPersons
+        guard !persons.isEmpty else { return }
+        if let currentID = store.selectedPersonID,
+           let currentIndex = persons.firstIndex(where: { $0.id == currentID }) {
+            let nextIndex = max(0, min(persons.count - 1, currentIndex + delta))
+            if nextIndex != currentIndex {
+                store.selectedPersonID = persons[nextIndex].id
+            }
+        } else {
+            store.selectedPersonID = persons[0].id
+        }
+        keyboardScrollToken &+= 1
+    }
+
+    private func relationTargetPickerItems(from targets: [Person]) -> [SearchablePickerItem<UUID>] {
+        targets.map { target in
+            var subtitleParts: [String] = []
+            if let firm = target.lawFirm.trimmedNonEmpty {
+                subtitleParts.append(firm)
+            }
+            if let phone = target.phone.trimmedNonEmpty {
+                subtitleParts.append(phone)
+            }
+            if !target.aliases.isEmpty {
+                subtitleParts.append("别名：\(target.aliases.prefix(2).joined(separator: "、"))")
+            }
+            return SearchablePickerItem(
+                id: target.id,
+                title: target.name,
+                subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
+                trailingText: target.kind.label,
+                systemImage: target.kind.systemImage,
+                iconColor: personKindTint(target.kind),
+                searchTokens: [target.lawFirm, target.phone, target.note].compactMap(\.trimmedNonEmpty) + target.aliases
+            )
+        }
     }
 
     private func handlerRoleColor(_ role: CaseHandlerRole) -> Color {
@@ -1147,15 +1371,20 @@ struct PersonLibraryView: View {
             || normalizedAliases != person.aliases
     }
 
-    private func commitEditsIfDirty(forPersonID personID: UUID) {
+    private func autoSaveCurrentEditor(debounced: Bool) {
+        guard !isSyncingEditor, let editingPersonID else { return }
+        commitEditsIfDirty(forPersonID: editingPersonID, debounced: debounced)
+    }
+
+    private func commitEditsIfDirty(forPersonID personID: UUID, debounced: Bool = false) {
         guard editingPersonID == personID,
               let existing = store.person(id: personID),
               isEditorDirty(for: existing)
         else { return }
-        saveEdits(for: existing)
+        saveEdits(for: existing, debounced: debounced)
     }
 
-    private func saveEdits(for person: Person) {
+    private func saveEdits(for person: Person, debounced: Bool) {
         let aliases = parsedAliases(from: editAliasesText)
         store.updatePerson(
             id: person.id,
@@ -1164,19 +1393,14 @@ struct PersonLibraryView: View {
             phone: editPhone.trimmedNonEmpty,
             note: editNote.trimmedNonEmpty,
             lawFirm: editLawFirm.trimmedNonEmpty,
-            aliases: aliases
+            aliases: aliases,
+            debounced: debounced
         )
-        if editingPersonID == person.id, let saved = store.person(id: person.id) {
-            editName = saved.name
-            editKind = saved.kind
-            editPhone = saved.phone ?? ""
-            editNote = saved.note ?? ""
-            editLawFirm = saved.lawFirm ?? ""
-            editAliasesText = saved.aliases.joined(separator: "、")
-        }
     }
 
     private func loadEditor(for personID: UUID?) {
+        isSyncingEditor = true
+        defer { isSyncingEditor = false }
         guard let personID, let person = store.person(id: personID) else {
             editingPersonID = nil
             return
@@ -1191,6 +1415,166 @@ struct PersonLibraryView: View {
         newRelationTargetID = nil
         newRelationNote = ""
         relationError = nil
+    }
+}
+
+/// 人员无损合并弹窗：将 `source` 合并到用户选择的目标 `Person` 并保留全部案件引用与人员关系。
+private struct MergePersonSheet: View {
+    let store: AppStore
+    let source: Person
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var targetPersonID: UUID?
+
+    private var candidateTargets: [Person] {
+        let sourceKey = source.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.data.persons
+            .filter { $0.id != source.id }
+            .sorted { lhs, rhs in
+                let lhsSimilar = lhs.name.lowercased().contains(sourceKey) || sourceKey.contains(lhs.name.lowercased())
+                let rhsSimilar = rhs.name.lowercased().contains(sourceKey) || sourceKey.contains(rhs.name.lowercased())
+                if lhsSimilar != rhsSimilar { return lhsSimilar }
+                if (lhs.kind == source.kind) != (rhs.kind == source.kind) {
+                    return lhs.kind == source.kind
+                }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+    }
+
+    private var pickerItems: [SearchablePickerItem<UUID>] {
+        candidateTargets.map { target in
+            var parts: [String] = []
+            let caseCount = store.caseCount(forPerson: target.id)
+            if caseCount > 0 { parts.append("\(caseCount) 案") }
+            if let firm = target.lawFirm.trimmedNonEmpty { parts.append(firm) }
+            if let phone = target.phone.trimmedNonEmpty { parts.append(phone) }
+            if !target.aliases.isEmpty {
+                parts.append("别名：\(target.aliases.prefix(2).joined(separator: "、"))")
+            }
+            return SearchablePickerItem(
+                id: target.id,
+                title: target.name,
+                subtitle: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                trailingText: target.kind.label,
+                systemImage: target.kind.systemImage,
+                iconColor: personKindTint(target.kind),
+                searchTokens: [target.lawFirm, target.phone, target.note].compactMap(\.trimmedNonEmpty) + target.aliases
+            )
+        }
+    }
+
+    private var selectedTarget: Person? {
+        targetPersonID.flatMap { store.person(id: $0) }
+    }
+
+    private var caseReferenceCount: Int {
+        store.participations(forPerson: source.id).count + store.handlerParticipations(forPerson: source.id).count
+    }
+
+    private var relationReferenceCount: Int {
+        store.relations(forPerson: source.id).count
+    }
+
+    var body: some View {
+        ModalSheetChrome {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("无损合并重复人员")
+                        .font(.headline)
+                    Text("将「\(source.name)」合并并保留至目标人员档案")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+        } content: {
+            Form {
+                Section("被合并的重复人员（合并后移除）") {
+                    HStack(spacing: 10) {
+                        Image(systemName: source.kind.systemImage)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(personKindTint(source.kind))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.name)
+                                .font(NetlasTheme.TypeScale.bodySemibold)
+                            Text("参与/经办引用 \(caseReferenceCount) 条 · 人员关系 \(relationReferenceCount) 条")
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                        NetlasPill(text: source.kind.label, style: .subtle, size: .compact)
+                    }
+                }
+
+                Section("保留的目标人员") {
+                    SearchableSubCardPickerButton(
+                        title: selectedTarget?.name ?? "搜索并选择目标人员…",
+                        isPlaceholder: selectedTarget == nil,
+                        popoverWidth: 340,
+                        popoverMaxHeight: 280,
+                        items: pickerItems,
+                        selectedID: targetPersonID,
+                        searchPlaceholder: "搜索目标姓名、简称、律所或电话…",
+                        emptyText: "未找到匹配人员",
+                        customMatcher: { id, q in
+                            store.person(id: id)?.matches(query: q) ?? false
+                        }
+                    ) { selectedID in
+                        targetPersonID = selectedID
+                    }
+
+                    if let target = selectedTarget {
+                        HStack(spacing: 8) {
+                            Image(systemName: target.kind.systemImage)
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(personKindTint(target.kind))
+                            Text("\(target.kind.label)\(target.lawFirm.trimmedNonEmpty.map { " · \($0)" } ?? "")\(target.phone.trimmedNonEmpty.map { " · \($0)" } ?? "")")
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Section("合并影响预览") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(
+                            "将迁移 \(caseReferenceCount) 个案件当事人/经办引用、\(relationReferenceCount) 条人物关系，并将「\(source.name)」自动收入目标人员的曾用名/简称；支持 ⌘Z 一键撤销",
+                            systemImage: "checkmark.shield.fill"
+                        )
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                        Text("若目标人员电话、所属律所或备注为空，将自动补齐来源人员的信息；同案同人引用与相同人物关系自动去重合并。")
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .formStyle(.grouped)
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: "确认无损合并",
+                primaryDisabled: targetPersonID == nil,
+                onCancel: { dismiss() },
+                onPrimary: {
+                    guard let targetPersonID else { return }
+                    if store.mergePerson(sourceID: source.id, into: targetPersonID) {
+                        dismiss()
+                    }
+                }
+            )
+        }
+        .frame(width: 480)
+        .frame(minHeight: 400, maxHeight: 540)
     }
 }
 

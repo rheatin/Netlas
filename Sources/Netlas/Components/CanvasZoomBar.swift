@@ -17,7 +17,7 @@ struct CanvasZoomBar: View {
             HStack(spacing: 2) {
                 ZoomBarIconButton(
                     systemImage: "minus",
-                    help: "缩小",
+                    help: "缩小（⌘-）",
                     isDisabled: !canZoomOut,
                     action: onZoomOut
                 )
@@ -29,7 +29,7 @@ struct CanvasZoomBar: View {
 
                 ZoomBarIconButton(
                     systemImage: "plus",
-                    help: "放大",
+                    help: "放大（⌘=）",
                     isDisabled: !canZoomIn,
                     action: onZoomIn
                 )
@@ -40,7 +40,7 @@ struct CanvasZoomBar: View {
 
                 ZoomBarIconButton(
                     systemImage: "arrow.up.left.and.arrow.down.right",
-                    help: "适应窗口",
+                    help: "适应窗口（⇧⌘0）",
                     isDisabled: false,
                     action: onFit
                 )
@@ -48,7 +48,7 @@ struct CanvasZoomBar: View {
                 if let onCenterFocus {
                     ZoomBarIconButton(
                         systemImage: "scope",
-                        help: "居中焦点",
+                        help: "居中焦点（⌘J）",
                         isDisabled: false,
                         action: onCenterFocus
                     )
@@ -123,6 +123,6 @@ private struct ZoomBarPercentButton: View {
         .buttonStyle(.plain)
         .disabled(action == nil)
         .onHover { isHovered = $0 }
-        .help(action != nil ? "点击重置为 100%" : "当前缩放比例")
+        .help(action != nil ? "点击重置 100%（⌘0）" : "当前缩放比例")
     }
 }

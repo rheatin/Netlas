@@ -22,13 +22,13 @@ struct NodeListView: View {
             }
         }
 
-        var tint: Color {
+        var tone: NetlasTone {
             switch self {
-            case .all: return .accentColor
-            case .overdue: return .red
-            case .statutory: return .orange
-            case .hasDocuments: return .blue
-            case .hasAmount: return .teal
+            case .all: return NetlasTheme.Semantic.neutral
+            case .overdue: return NetlasTheme.Semantic.overdue
+            case .statutory: return NetlasTheme.Semantic.warning
+            case .hasDocuments: return NetlasTheme.Semantic.info
+            case .hasAmount: return NetlasTheme.Semantic.success
             }
         }
     }
@@ -59,6 +59,7 @@ struct NodeListView: View {
     @State private var sortOption: SortOption = .startDate
     @State private var isMultiSelectMode = false
     @State private var selectedNodeIDs: Set<UUID> = []
+    @State private var collapsedProjectIDs: Set<UUID> = []
     @State private var pendingBatchDelete = false
     @State private var pendingBatchShiftDays: Int?
     /// 分组结果缓存：数据/范围/搜索/筛选/排序/分钟均不变时复用，点击行或打开 Inspector 不重算。
@@ -212,7 +213,9 @@ struct NodeListView: View {
         activeSelectedIDs: Set<UUID>,
         selectedNodes: [Node]
     ) -> some View {
-        let orderedIDs = grouped.flatMap { $0.nodes.map(\.id) }
+        let orderedIDs = grouped.flatMap {
+            collapsedProjectIDs.contains($0.project.id) ? [] : $0.nodes.map(\.id)
+        }
 
         return ScrollViewReader { proxy in
             List(selection: listSelectionBinding) {
@@ -236,22 +239,27 @@ struct NodeListView: View {
             .focusable()
             .focusEffectDisabled()
             .onKeyPress(.downArrow) {
-                guard !isSearchFocused else { return .ignored }
+                guard !isSearchFocused, !isMultiSelectMode, !(NSApp.keyWindow?.firstResponder is NSText) else { return .ignored }
                 moveListSelection(by: 1, orderedIDs: orderedIDs, proxy: proxy)
                 return .handled
             }
             .onKeyPress(.upArrow) {
-                guard !isSearchFocused else { return .ignored }
+                guard !isSearchFocused, !isMultiSelectMode, !(NSApp.keyWindow?.firstResponder is NSText) else { return .ignored }
                 moveListSelection(by: -1, orderedIDs: orderedIDs, proxy: proxy)
                 return .handled
             }
             .onKeyPress(.space) {
-                guard !isSearchFocused, let id = store.selectedNodeID else { return .ignored }
+                guard !isSearchFocused,
+                      !isMultiSelectMode,
+                      !(NSApp.keyWindow?.firstResponder is NSText),
+                      let id = store.selectedNodeID else { return .ignored }
                 store.toggleNodeDone(id)
                 return .handled
             }
             .onKeyPress(.return, phases: .down) { press in
                 guard !isSearchFocused,
+                      !isMultiSelectMode,
+                      !(NSApp.keyWindow?.firstResponder is NSText),
                       press.modifiers.contains(.command),
                       let id = store.selectedNodeID else { return .ignored }
                 store.focusInRelationGraph(.node(id))
@@ -282,22 +290,48 @@ struct NodeListView: View {
         now: Date,
         activeSelectedIDs: Set<UUID>
     ) -> some View {
+        let visibleProjectIDs = grouped.map(\.project.id)
         ForEach(grouped, id: \.project.id) { group in
+            let isCollapsed = collapsedProjectIDs.contains(group.project.id)
             Section {
-                ForEach(group.nodes) { node in
-                    interactiveRow(node, now: now, activeSelectedIDs: activeSelectedIDs)
-                        .tag(node.id)
-                        .id(node.id)
-                        .contextMenu { NodeContextMenu(store: store, node: node, includeChildActions: false) }
+                if !isCollapsed {
+                    ForEach(group.nodes) { node in
+                        interactiveRow(node, now: now, activeSelectedIDs: activeSelectedIDs)
+                            .tag(node.id)
+                            .id(node.id)
+                            .contextMenu { NodeContextMenu(store: store, node: node, includeChildActions: true) }
+                    }
                 }
             } header: {
                 let overdueCount = group.nodes.filter { $0.isOverdue(relativeTo: now) }.count
-                projectSectionHeader(
-                    group.project,
+                NodeListSectionHeader(
+                    project: group.project,
                     count: group.nodes.count,
-                    overdueCount: overdueCount
+                    overdueCount: overdueCount,
+                    isCollapsed: isCollapsed,
+                    onToggleCollapse: {
+                        toggleProjectCollapse(group.project.id, visibleProjectIDs: visibleProjectIDs)
+                    },
+                    onNewNode: {
+                        _ = store.requestNewNode(projectID: group.project.id)
+                    }
                 )
             }
+        }
+    }
+
+    private func toggleProjectCollapse(_ projectID: UUID, visibleProjectIDs: [UUID]) {
+        if NSEvent.modifierFlags.contains(.option) {
+            let visibleSet = Set(visibleProjectIDs)
+            if !visibleSet.isEmpty && visibleSet.isSubset(of: collapsedProjectIDs) {
+                collapsedProjectIDs.subtract(visibleSet)
+            } else {
+                collapsedProjectIDs.formUnion(visibleSet)
+            }
+        } else if collapsedProjectIDs.contains(projectID) {
+            collapsedProjectIDs.remove(projectID)
+        } else {
+            collapsedProjectIDs.insert(projectID)
         }
     }
 
@@ -497,12 +531,16 @@ struct NodeListView: View {
                                         .monospacedDigit()
                                 }
                             }
-                            .foregroundStyle(isSelected ? Color.white : (count > 0 && filter != .all ? filter.tint : Color.secondary))
+                            .foregroundStyle(
+                                isSelected
+                                    ? Color.white
+                                    : (count > 0 && filter != .all ? filter.tone.foreground : NetlasTheme.Text.secondary)
+                            )
                             .padding(.horizontal, 10)
                             .frame(height: 24)
                             .background(
                                 isSelected
-                                    ? AnyShapeStyle(filter.tint)
+                                    ? AnyShapeStyle(filter.tone.solidBackground)
                                     : AnyShapeStyle(.regularMaterial),
                                 in: Capsule()
                             )
@@ -572,66 +610,9 @@ struct NodeListView: View {
         filter == .statutory ? store.vocabulary.hardDeadlineLabel : filter.title
     }
 
-    private func projectSectionHeader(_ project: Project, count: Int, overdueCount: Int) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "briefcase.fill")
-                .font(NetlasTheme.TypeScale.bodySmallSemibold)
-                .foregroundStyle(project.displayColor)
-
-            Text(project.name)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-
-            if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
-                Text(caseNumber)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if let court = project.effectiveCourt, !court.isEmpty {
-                Text("· \(court)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            if overdueCount > 0 {
-                Text("逾期 \(overdueCount)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.red.opacity(0.14), in: Capsule())
-            }
-
-            Text("\(count) 项")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
-        .padding(.leading, 13)
-        .padding(.trailing, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(project.displayColor.opacity(0.08))
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(project.displayColor)
-                .frame(width: 3)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .textCase(nil)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
-    }
-
     private func nodeRow(_ node: Node, now: Date) -> some View {
         let isOverdue = node.isOverdue(relativeTo: now)
+        let isSkipped = node.status == .skipped
         let showStatutory = node.deadlineKind == .statutory && !node.status.isTerminal
         let progress = node.checklistProgress
         let activeReminders = node.reminders.filter { !$0.isDismissed }.count
@@ -647,7 +628,7 @@ struct NodeListView: View {
 
             Image(systemName: node.status.systemImage)
                 .font(.system(size: 14))
-                .foregroundStyle(node.status.color)
+                .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : node.status.netlasTone.foreground)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -655,13 +636,13 @@ struct NodeListView: View {
                     if showStatutory {
                         Image(systemName: DeadlineKind.statutory.systemImage)
                             .font(NetlasTheme.TypeScale.bodySmall)
-                            .foregroundStyle(isOverdue ? .red : .orange)
+                            .foregroundStyle(isOverdue ? NetlasTheme.Semantic.overdue.foreground : NetlasTheme.Semantic.warning.foreground)
                             .help("法定死线")
                     }
 
                     Text(node.title)
                         .font(NetlasTheme.TypeScale.bodySemibold)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(isSkipped ? NetlasTheme.Text.secondary : NetlasTheme.Text.primary)
                         .lineLimit(1)
                 }
 
@@ -684,30 +665,36 @@ struct NodeListView: View {
         }
         .padding(.leading, node.parentID == nil ? 10 : 28)
         .padding(.vertical, 3)
+        .opacity(isSkipped ? 0.78 : 1.0)
     }
 
     @ViewBuilder
     private func trailingBadge(for node: Node, isOverdue: Bool, now: Date) -> some View {
         if isOverdue {
-            Text(node.deadlineCountdownLabel(relativeTo: now))
-                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                .foregroundStyle(.red)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.red.opacity(0.12), in: Capsule())
+            NetlasPill(
+                text: node.deadlineCountdownLabel(relativeTo: now),
+                style: .tone(NetlasTheme.Semantic.overdue),
+                size: .compact,
+                numeric: true
+            )
         } else if !node.status.isTerminal && node.daysUntilDeadline(relativeTo: now) <= 14 {
             let days = node.daysUntilDeadline(relativeTo: now)
-            let tint: Color = (days == 0 || (days <= 3 && node.deadlineKind == .statutory)) ? .orange : .secondary
-            Text(node.deadlineCountdownLabel(relativeTo: now))
-                .font(days == 0 ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
-                .foregroundStyle(tint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(tint.opacity(days == 0 ? 0.14 : 0.10), in: Capsule())
+            let tone = (days == 0 || (days <= 3 && node.deadlineKind == .statutory))
+                ? NetlasTheme.Semantic.warning
+                : NetlasTheme.Semantic.neutral
+            NetlasPill(
+                text: node.deadlineCountdownLabel(relativeTo: now),
+                style: .tone(tone),
+                size: .compact,
+                numeric: true
+            )
         } else {
-            Text(node.status.label)
-                .font(.caption)
-                .foregroundStyle(node.status.color)
+            NetlasPill(
+                text: node.status.label,
+                style: node.status == .skipped ? .subtle : .tone(node.status.netlasTone),
+                size: .compact,
+                systemImage: node.status.systemImage
+            )
         }
     }
 
@@ -920,5 +907,111 @@ struct NodeListView: View {
             if lhs.start != rhs.start { return lhs.start < rhs.start }
             return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
         }
+    }
+}
+
+private struct NodeListSectionHeader: View {
+    let project: Project
+    let count: Int
+    let overdueCount: Int
+    let isCollapsed: Bool
+    let onToggleCollapse: () -> Void
+    let onNewNode: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onToggleCollapse) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .frame(width: 16, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isCollapsed ? "展开此案（⌥单击展开/折叠全部）" : "折叠此案（⌥单击折叠/展开全部）")
+
+            Image(systemName: "briefcase.fill")
+                .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                .foregroundStyle(project.displayColor)
+
+            Text(project.name)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .lineLimit(1)
+
+            if let caseNumber = project.effectiveCaseNumber, !caseNumber.isEmpty {
+                Text(caseNumber)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .lineLimit(1)
+            }
+
+            if let court = project.effectiveCourt, !court.isEmpty {
+                Text("· \(court)")
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if isHovering {
+                Button(action: onNewNode) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .ghost,
+                    shape: .circle,
+                    horizontalPadding: 4,
+                    verticalPadding: 4
+                ))
+                .help("在此案件下新建节点")
+            }
+
+            if overdueCount > 0 {
+                Text("逾期 \(overdueCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(NetlasTheme.Semantic.overdue.background, in: Capsule())
+            }
+
+            Text("\(count) 项")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(NetlasTheme.Text.secondary)
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                NetlasTheme.Surface.surface
+                project.displayColor.opacity(colorScheme == .dark ? 0.14 : 0.08)
+            }
+        }
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(project.displayColor)
+                .frame(width: 3)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
+        .textCase(nil)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
     }
 }

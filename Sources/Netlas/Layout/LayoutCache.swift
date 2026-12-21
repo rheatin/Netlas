@@ -28,7 +28,9 @@ func layoutKey(
     todayDayOrdinal: Int64,
     scopeHash: Int,
     scale: CGFloat,
-    headerWidth: CGFloat = 0
+    headerWidth: CGFloat = 0,
+    minWidth: CGFloat = 0,
+    extraHash: Int = 0
 ) -> Int {
     var hasher = Hasher()
     hasher.combine(dataRevision)
@@ -36,5 +38,7 @@ func layoutKey(
     hasher.combine(scopeHash)
     hasher.combine(scale)
     hasher.combine(headerWidth)
+    hasher.combine(minWidth)
+    hasher.combine(extraHash)
     return hasher.finalize()
 }

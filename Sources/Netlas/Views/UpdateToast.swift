@@ -1,13 +1,13 @@
 import SwiftUI
 
-/// 右下角紧凑更新提示（Rex 风格）：与 ActionToastView 共用同一 Toast 栈与视觉语法。
+/// 右下角紧凑更新提示（Liquid Glass）：与 ActionToastView 共用同一 Toast 栈与视觉语法。
 struct UpdateToast: View {
     let info: ReleaseInfo
     let onUpdate: () -> Void
     let onLater: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         HStack(spacing: NetlasTheme.Space.s8) {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.system(size: 15, weight: .semibold))
@@ -24,8 +24,6 @@ struct UpdateToast: View {
                     .foregroundStyle(NetlasTheme.Text.secondary)
                     .lineLimit(1)
             }
-
-            Spacer(minLength: 0)
 
             Button("查看更新", action: onUpdate)
                 .buttonStyle(NetlasInteractiveButtonStyle(
@@ -51,14 +49,13 @@ struct UpdateToast: View {
             ))
             .help("稍后提醒")
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: 390)
-        .background(NetlasTheme.Surface.surfaceRaised.opacity(0.84), in: shape)
-        .background(.regularMaterial, in: shape)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .overlay {
-            shape.strokeBorder(NetlasTheme.Stroke.accent(Color.accentColor), lineWidth: 0.75)
+            shape.strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.75)
         }
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 5)
+        .frame(maxWidth: 390, alignment: .trailing)
     }
 }

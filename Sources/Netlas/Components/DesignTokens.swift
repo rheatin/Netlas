@@ -24,17 +24,34 @@ extension Color {
 
 // MARK: - Tone
 
-/// 语义状态的四件套（前景 / 底色 / 描边），取代散落的 `.opacity(0.12)` / `.opacity(0.28)`。
+/// 语义状态的四件套（前景 / 底色 / 描边 / 实底），取代散落的 `.opacity(0.12)` / `.opacity(0.28)`。
 struct NetlasTone: Equatable, Sendable {
     let foreground: Color
     let background: Color
     let border: Color
+    let solidBackground: Color
+
+    init(
+        foreground: Color,
+        background: Color,
+        border: Color,
+        solidBackground: Color? = nil
+    ) {
+        self.foreground = foreground
+        self.background = background
+        self.border = border
+        self.solidBackground = solidBackground ?? foreground
+    }
 
     static func adaptive(
         light: (r: Double, g: Double, b: Double),
-        dark: (r: Double, g: Double, b: Double)
+        dark: (r: Double, g: Double, b: Double),
+        solidLight: (r: Double, g: Double, b: Double)? = nil,
+        solidDark: (r: Double, g: Double, b: Double)? = nil
     ) -> NetlasTone {
-        NetlasTone(
+        let sLight = solidLight ?? light
+        let sDark = solidDark ?? dark
+        return NetlasTone(
             foreground: .netlasAdaptive(
                 light: netlasRGB(light.r, light.g, light.b),
                 dark: netlasRGB(dark.r, dark.g, dark.b)
@@ -46,6 +63,10 @@ struct NetlasTone: Equatable, Sendable {
             border: .netlasAdaptive(
                 light: netlasRGB(light.r, light.g, light.b, 0.30),
                 dark: netlasRGB(dark.r, dark.g, dark.b, 0.36)
+            ),
+            solidBackground: .netlasAdaptive(
+                light: netlasRGB(sLight.r, sLight.g, sLight.b),
+                dark: netlasRGB(sDark.r, sDark.g, sDark.b)
             )
         )
     }
@@ -57,37 +78,37 @@ extension NetlasTheme {
     /// 背景、卡片与栏位填充：暖调中性，替代冷灰 `controlBackgroundColor` 与随手写的 `Color.primary.opacity(x)`。
     enum Surface {
         static let canvasTop: Color = .netlasAdaptive(
-            light: netlasRGB(0.961, 0.949, 0.929),
-            dark: netlasRGB(0.163, 0.155, 0.147)
+            light: netlasRGB(0.945, 0.931, 0.906),
+            dark: netlasRGB(0.118, 0.112, 0.106)
         )
         static let canvasBottom: Color = .netlasAdaptive(
-            light: netlasRGB(0.906, 0.886, 0.847),
-            dark: netlasRGB(0.106, 0.102, 0.096)
+            light: netlasRGB(0.896, 0.875, 0.835),
+            dark: netlasRGB(0.086, 0.082, 0.078)
         )
         /// 安静的下沉区域：分组次面、内嵌槽位、表格区块。
         static let surfaceSubtle: Color = .netlasAdaptive(
-            light: netlasRGB(0.933, 0.922, 0.902),
-            dark: netlasRGB(0.122, 0.114, 0.104)
+            light: netlasRGB(0.941, 0.930, 0.910),
+            dark: netlasRGB(0.142, 0.134, 0.125)
         )
         /// 主卡片 / 区块 / 表头填充（浅色象牙白、深色暖炭）。
         static let surface: Color = .netlasAdaptive(
-            light: netlasRGB(0.984, 0.976, 0.960),
-            dark: netlasRGB(0.153, 0.141, 0.126)
+            light: netlasRGB(0.990, 0.985, 0.974),
+            dark: netlasRGB(0.172, 0.162, 0.149)
         )
         /// 抬升面：浮层 / 弹出面板 / 悬停卡片。
         static let surfaceRaised: Color = .netlasAdaptive(
-            light: netlasRGB(0.998, 0.992, 0.980),
-            dark: netlasRGB(0.184, 0.170, 0.152)
+            light: netlasRGB(1.000, 0.996, 0.988),
+            dark: netlasRGB(0.212, 0.199, 0.183)
         )
         /// 可编辑输入控件底色：浅色近白抬升（明确「可输入」），深色微凹以与卡片区分。
         static let input: Color = .netlasAdaptive(
-            light: netlasRGB(0.996, 0.994, 0.990),
-            dark: netlasRGB(0.115, 0.112, 0.108)
+            light: netlasRGB(0.998, 0.996, 0.992),
+            dark: netlasRGB(0.118, 0.114, 0.109)
         )
         /// 表头与时间轴刻度带：与 canvas 同温，不突兀。
         static let headerBar: Color = .netlasAdaptive(
-            light: netlasRGB(0.953, 0.941, 0.920),
-            dark: netlasRGB(0.134, 0.126, 0.114)
+            light: netlasRGB(0.955, 0.944, 0.924),
+            dark: netlasRGB(0.138, 0.130, 0.120)
         )
     }
 }
@@ -98,13 +119,13 @@ extension NetlasTheme {
     enum Stroke {
         /// 结构细线 / 分隔线（克制的不透明度）。
         static let subtle: Color = .netlasAdaptive(
-            light: netlasRGB(0, 0, 0, 0.09),
-            dark: netlasRGB(1, 1, 1, 0.11)
+            light: netlasRGB(0, 0, 0, 0.11),
+            dark: netlasRGB(1, 1, 1, 0.14)
         )
         /// 清晰的交互控件 / 卡片描边。
         static let standard: Color = .netlasAdaptive(
-            light: netlasRGB(0, 0, 0, 0.17),
-            dark: netlasRGB(1, 1, 1, 0.21)
+            light: netlasRGB(0, 0, 0, 0.19),
+            dark: netlasRGB(1, 1, 1, 0.24)
         )
         /// 克制的强调色描边。
         static func accent(_ color: Color) -> Color {
@@ -146,8 +167,8 @@ extension NetlasTheme {
             dark: netlasRGB(0.72, 0.69, 0.65)
         )
         static let tertiary: Color = .netlasAdaptive(
-            light: netlasRGB(0.55, 0.53, 0.50),
-            dark: netlasRGB(0.54, 0.52, 0.49)
+            light: netlasRGB(0.46, 0.44, 0.41),
+            dark: netlasRGB(0.62, 0.59, 0.55)
         )
     }
 }
@@ -163,24 +184,34 @@ extension NetlasTheme {
         )
 
         static let overdue: NetlasTone = .adaptive(
-            light: (0.82, 0.16, 0.13),
-            dark: (1.0, 0.42, 0.38)
+            light: (0.74, 0.13, 0.11),
+            dark: (1.00, 0.52, 0.48),
+            solidLight: (0.76, 0.14, 0.12),
+            solidDark: (0.78, 0.20, 0.18)
         )
         static let warning: NetlasTone = .adaptive(
-            light: (0.78, 0.45, 0.05),
-            dark: (1.0, 0.66, 0.28)
+            light: (0.60, 0.33, 0.02),
+            dark: (1.00, 0.68, 0.30),
+            solidLight: (0.66, 0.36, 0.02),
+            solidDark: (0.68, 0.39, 0.06)
         )
         static let success: NetlasTone = .adaptive(
-            light: (0.12, 0.55, 0.36),
-            dark: (0.36, 0.82, 0.60)
+            light: (0.08, 0.45, 0.28),
+            dark: (0.38, 0.84, 0.62),
+            solidLight: (0.10, 0.48, 0.30),
+            solidDark: (0.14, 0.52, 0.34)
         )
         static let info: NetlasTone = .adaptive(
-            light: (0.16, 0.42, 0.78),
-            dark: (0.46, 0.68, 1.0)
+            light: (0.12, 0.36, 0.70),
+            dark: (0.48, 0.70, 1.00),
+            solidLight: (0.14, 0.39, 0.74),
+            solidDark: (0.20, 0.46, 0.80)
         )
         static let neutral: NetlasTone = .adaptive(
-            light: (0.40, 0.38, 0.36),
-            dark: (0.72, 0.69, 0.65)
+            light: (0.38, 0.36, 0.34),
+            dark: (0.74, 0.71, 0.67),
+            solidLight: (0.40, 0.38, 0.36),
+            solidDark: (0.42, 0.40, 0.38)
         )
         /// 归档标记的暖棕色：浅色深棕、深色暖橙，避免在 UI 层再写死 RGB。
         static let archived: Color = .netlasAdaptive(
@@ -267,6 +298,26 @@ enum NetlasPillStyle {
     case tinted(Color)
     case tone(NetlasTone)
     case solid(Color)
+    case solidTone(NetlasTone)
+}
+
+extension NodeStatus {
+    var netlasTone: NetlasTone {
+        switch self {
+        case .notStarted: return NetlasTheme.Semantic.neutral
+        case .inProgress: return NetlasTheme.Semantic.info
+        case .waiting: return NetlasTheme.Semantic.warning
+        case .done: return NetlasTheme.Semantic.success
+        case .blocked: return NetlasTheme.Semantic.overdue
+        case .skipped:
+            return NetlasTone(
+                foreground: NetlasTheme.Text.tertiary,
+                background: NetlasTheme.Control.fill,
+                border: NetlasTheme.Stroke.subtle,
+                solidBackground: NetlasTheme.Semantic.neutral.solidBackground
+            )
+        }
+    }
 }
 
 enum NetlasPillSize {
@@ -293,7 +344,7 @@ struct NetlasPill: View {
         case .subtle: return NetlasTheme.Text.secondary
         case .tinted(let color): return color
         case .tone(let tone): return tone.foreground
-        case .solid: return .white
+        case .solid, .solidTone: return .white
         }
     }
 
@@ -303,6 +354,7 @@ struct NetlasPill: View {
         case .tinted(let color): return color.opacity(isDark ? 0.16 : 0.11)
         case .tone(let tone): return tone.background
         case .solid(let color): return color
+        case .solidTone(let tone): return tone.solidBackground
         }
     }
 
@@ -311,7 +363,7 @@ struct NetlasPill: View {
         case .subtle: return NetlasTheme.Stroke.subtle
         case .tinted(let color): return color.opacity(isDark ? 0.36 : 0.30)
         case .tone(let tone): return tone.border
-        case .solid: return .clear
+        case .solid, .solidTone: return .clear
         }
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 右下角紧凑操作反馈卡片（Rex 风格）：语义图标 + 单行信息 + 内联撤销胶囊 + 关闭按钮。
+/// 右下角紧凑操作反馈胶囊（Liquid Glass）：语义图标 + 单行信息 + 内联撤销胶囊 + 关闭按钮。
 struct ActionToastView: View {
     let feedback: TransientFeedback
     let onUndo: () -> Void
@@ -8,7 +8,6 @@ struct ActionToastView: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
         HStack(spacing: NetlasTheme.Space.s8) {
             Image(systemName: feedback.icon)
                 .font(.system(size: 13, weight: .semibold))
@@ -32,6 +31,7 @@ struct ActionToastView: View {
                     horizontalPadding: NetlasTheme.Space.s8,
                     verticalPadding: 3
                 ))
+                .fixedSize()
                 .help("打开版本更新内容")
             } else if feedback.canUndo || feedback.action == .undo {
                 Button(action: onUndo) {
@@ -48,6 +48,7 @@ struct ActionToastView: View {
                     horizontalPadding: NetlasTheme.Space.s8,
                     verticalPadding: 3
                 ))
+                .fixedSize()
                 .help("撤销上一步（⌘Z）")
             }
 
@@ -65,13 +66,14 @@ struct ActionToastView: View {
             ))
             .help("关闭提示")
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
-        .padding(.vertical, 9)
-        .background(NetlasTheme.Surface.surfaceRaised.opacity(0.84), in: shape)
-        .background(.regularMaterial, in: shape)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .glassEffect(.regular, in: .capsule)
         .overlay {
-            shape.strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
         }
-        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .frame(maxWidth: 420, alignment: .trailing)
     }
 }

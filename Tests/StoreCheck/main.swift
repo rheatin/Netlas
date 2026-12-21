@@ -4613,8 +4613,11 @@ runSection40WaveBChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 // 41. 全局时间/人员/状态筛选与「更早 / 更晚」步进导航
 runSection41GlobalFilterAndSteppedViewportChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
-// 42. 我方 / 对方（PartySide）全链路联动、律师代理当事人绑定、单帧款项节点翻转与 150 轮不变量属性校验
+// 42. 我方 / 对方（PartySide）全链路联动、律师代理当事人绑定、单帧款项节点翻转与 150 轮不变量属性校验 (含 Section 43 新建节点草稿流)
 runSection42PartySideSyncChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
+// 44. 本地多操作人身份、加密链式审计日志、防抖合并/零差回滚、脱敏/裁剪、选择性还原与 100 轮随机属性测试
+runSection44AuditLogAndOperatorChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
@@ -9345,6 +9348,8 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         let draftRequested = newNodeStore.pendingNewNodeDraft
         let requestPureUI = opened
             && draftRequested != nil
+            && draftRequested?.includesTime == false
+            && draftRequested?.reminderPreset == nil
             && draftRequested?.predecessorNodeID == existingPred.id
             && draftRequested?.predecessorTitle == existingPred.title
             && draftRequested?.linkToPredecessor == true
@@ -9387,6 +9392,7 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         let commitOK = createdNode != nil
             && createdNode?.title == "一审举证期限"
             && createdNode?.deadlineKind == .statutory
+            && createdNode?.reminders.count == 4
             && createdNode?.start == startDate
             && createdNode?.end == endDate
             && createdNode?.includesTime == true
@@ -9419,19 +9425,2572 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
               commitOK && undoClean)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据",
               inspectorOpensOnDraft && inspectorClosesOnCancel && draftOnlyDidNotMutate && inspectorStaysOpenOnCommit)
-        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0",
-              ReleaseChangelog.latest.version == "0.6.0"
+        check("43.6 ReleaseChangelog 最新版本为 0.7.0 且包含亮点，保留 0.6.0 记录，且 0.7.0 > 0.6.0",
+              ReleaseChangelog.latest.version == "0.7.0"
               && !ReleaseChangelog.latest.highlights.isEmpty
-              && UpdateService.isNewerVersion("0.6.0", than: "0.5.0"))
+              && ReleaseChangelog.entry(for: "0.6.0") != nil
+              && UpdateService.isNewerVersion("0.7.0", than: "0.6.0"))
+
+        // 43.7 Wave B: 新建节点默认全天不出生即逾期 + 法定死线自动四级防线与显式预设
+        let noonToday = calendar.date(
+            bySettingHour: 12,
+            minute: 30,
+            second: 0,
+            of: calendar.startOfDay(for: anchorNow)
+        )!
+        let waveBStore = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("waveb-newnode.json")),
+            useSeedOnly: true,
+            nowProvider: { noonToday }
+        )
+        let waveBProject = waveBStore.data.projects.first!
+        _ = waveBStore.requestNewNode(projectID: waveBProject.id)
+        var allDayDraft = waveBStore.pendingNewNodeDraft!
+        allDayDraft.title = "当日新节点"
+        let allDayNode = waveBStore.commitNewNodeDraft(allDayDraft)
+        let bornNotOverdueOK = allDayDraft.includesTime == false
+            && allDayNode != nil
+            && allDayNode?.includesTime == false
+            && !(allDayNode?.isOverdue(relativeTo: noonToday, calendar: calendar) ?? true)
+
+        var presetDraft = waveBStore.requestNewNode(projectID: waveBProject.id)
+            ? waveBStore.pendingNewNodeDraft
+            : nil
+        let appealPreset = DomainVocabulary.legal.reminderTemplates.first { $0.id == "legal-appeal" }!
+        presetDraft?.title = "法定上诉期"
+        presetDraft?.deadlineKind = .statutory
+        presetDraft?.reminderPreset = appealPreset
+        let presetNode = presetDraft.flatMap { waveBStore.commitNewNodeDraft($0) }
+        let presetRulesOK = presetNode != nil
+            && presetNode?.reminders.count == appealPreset.makeRules().count
+            && presetNode?.reminders.map(\.message) == appealPreset.makeRules().map(\.message)
+
+        check("43.7 Wave B：requestNewNode 默认 includesTime==false 不出生即逾期，commitNewNodeDraft 挂载四级防线或显式预设",
+              bornNotOverdueOK && presetRulesOK)
+
+        // 43.8 Wave B: MRU recentProjectIDs 排序/去重/上限8/删除与重置剪枝
+        let mruStore = AppStore(
+            store: JSONFileStore(fileURL: tmp.appendingPathComponent("waveb-mru.json")),
+            useSeedOnly: true
+        )
+        var createdProjIDs: [UUID] = []
+        for idx in 1...10 {
+            if let p = mruStore.saveProjectFromEditor(
+                existingProjectID: nil,
+                input: ProjectEditorInput(
+                    name: "MRU测试案-\(idx)",
+                    color: .blue,
+                    customColorHex: nil,
+                    caseNumber: nil,
+                    court: nil,
+                    parties: [],
+                    blueprintID: nil,
+                    folderPath: nil,
+                    folderBookmarkData: nil,
+                    isArchived: false
+                )
+            ) {
+                createdProjIDs.append(p.id)
+            }
+        }
+        for pid in createdProjIDs {
+            mruStore.focusSingleCase(pid)
+        }
+        // Re-focusing an older one moves it to front without duplicating
+        let refocusedID = createdProjIDs[5]
+        mruStore.focusSingleCase(refocusedID)
+        let mruOrderOK = mruStore.recentProjectIDs.count == 8
+            && mruStore.recentProjectIDs.first == refocusedID
+            && Set(mruStore.recentProjectIDs).count == 8
+            && !mruStore.recentProjectIDs.contains(createdProjIDs[0])
+            && !mruStore.recentProjectIDs.contains(createdProjIDs[1])
+
+        mruStore.deleteProject(refocusedID)
+        let mruDeletePrunedOK = !mruStore.recentProjectIDs.contains(refocusedID)
+            && mruStore.recentProjectIDs.count == 7
+
+        mruStore.resetToEmptyWorkspace()
+        let mruResetClearedOK = mruStore.recentProjectIDs.isEmpty
+
+        check("43.8 Wave B：focusSingleCase 维护最多 8 条 MRU recentProjectIDs，并在删除/清空工作区时剪枝",
+              mruOrderOK && mruDeletePrunedOK && mruResetClearedOK)
     } else {
         check("43.1 requestNewNode 仅打开 pendingNewNodeDraft，不改变 nodes/links/dataRevision", false)
         check("43.2 cancelNewNodeDraft 清空草稿且不改变 nodes/links", false)
         check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", false)
         check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退", false)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据", false)
-        check("43.6 ReleaseChangelog 最新版本为 0.6.0 且包含亮点，且 0.6.0 > 0.5.0", false)
+        check("43.6 ReleaseChangelog 最新版本为 0.7.0 且包含亮点，保留 0.6.0 记录，且 0.7.0 > 0.6.0", false)
+        check("43.7 Wave B：requestNewNode 默认 includesTime==false 不出生即逾期，commitNewNodeDraft 挂载四级防线或显式预设", false)
+        check("43.8 Wave B：focusSingleCase 维护最多 8 条 MRU recentProjectIDs，并在删除/清空工作区时剪枝", false)
     }
     _ = anchorNow
+}
+
+// MARK: - Section 44: Audit Log, Operator Identity, Selective Revert, v0.6.0 Draft/Toast & Fuzz Checks
+
+@MainActor
+private func runSection44AuditLogAndOperatorChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    _ = calendar
+
+    // 44.1 OperatorIdentity & OperatorProfileStore
+    let rejectedInputs = ["Char's MacBook Pro", "iMac", "localhost", "admin", ""]
+    let sanitizeRejectedOK = rejectedInputs.allSatisfy {
+        OperatorIdentity.sanitizeSystemFullName($0) == "办案人员"
+    }
+    let sanitizePreservedOK = OperatorIdentity.sanitizeSystemFullName("王明律师") == "王明律师"
+
+    let initialsOK = OperatorIdentity(displayName: "张律师").initials == "张"
+        && OperatorIdentity(displayName: "王明").initials == "王"
+        && OperatorIdentity(displayName: "Char Wang").initials == "CW"
+
+    let suiteName1 = "netlas.s44.profile.\(UUID().uuidString)"
+    let defaults1 = UserDefaults(suiteName: suiteName1)!
+    defer { defaults1.removePersistentDomain(forName: suiteName1) }
+
+    let profileStore1 = OperatorProfileStore(
+        defaults: defaults1,
+        isDemoOrSeedMode: false,
+        defaultNameProvider: { "Char's MacBook Pro" }
+    )
+    let initialSanitizedOK = profileStore1.currentOperator.displayName == "办案人员"
+        && !profileStore1.hasConfirmedIdentity
+    let renameOK = profileStore1.renameCurrentOperator(displayName: "王明律师", roleTitle: "主办律师")
+    let opA = profileStore1.currentOperator
+    let opB = profileStore1.addOperator(displayName: "张助理", roleTitle: "律师助理", selectImmediately: true)
+
+    let profileStore2 = OperatorProfileStore(defaults: defaults1, isDemoOrSeedMode: false)
+    let persistenceOK = profileStore2.operators.count == 2
+        && profileStore2.currentOperatorID == opB?.id
+        && profileStore2.currentOperator.displayName == "张助理"
+        && profileStore2.currentOperator.roleTitle == "律师助理"
+        && profileStore2.hasConfirmedIdentity
+
+    var capturedBeforeSelect: UUID?
+    profileStore2.onWillSwitchOperator = {
+        capturedBeforeSelect = profileStore2.currentOperatorID
+    }
+    let selectOK = profileStore2.selectOperator(id: opA.id)
+    let selectHookBeforeChangeOK = selectOK
+        && capturedBeforeSelect == opB?.id
+        && profileStore2.currentOperatorID == opA.id
+
+    var capturedBeforeAdd: UUID?
+    profileStore2.onWillSwitchOperator = {
+        capturedBeforeAdd = profileStore2.currentOperatorID
+    }
+    let opC = profileStore2.addOperator(displayName: "李合伙人", roleTitle: "合伙人", selectImmediately: true)
+    let addHookBeforeChangeOK = opC != nil
+        && capturedBeforeAdd == opA.id
+        && profileStore2.currentOperatorID == opC?.id
+
+    // 联动 AppStore：切换操作人前立即封口未结束的防抖合并编辑并正确归因
+    let suiteNameSwitch = "netlas.s44.switch.\(UUID().uuidString)"
+    let defaultsSwitch = UserDefaults(suiteName: suiteNameSwitch)!
+    defer { defaultsSwitch.removePersistentDomain(forName: suiteNameSwitch) }
+    let switchOpStore = OperatorProfileStore(
+        defaults: defaultsSwitch,
+        isDemoOrSeedMode: false,
+        defaultNameProvider: { "甲律师" }
+    )
+    let opFirst = switchOpStore.currentOperator
+    let opSecond = switchOpStore.addOperator(displayName: "乙律师", roleTitle: "协办律师", selectImmediately: false)!
+
+    var switchNow = anchorNow
+    let switchDir = tmp.appendingPathComponent("s44-op-switch", isDirectory: true)
+    try! FileManager.default.createDirectory(at: switchDir, withIntermediateDirectories: true)
+    let switchAppStore = AppStore(
+        store: JSONFileStore(fileURL: switchDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        operatorStore: switchOpStore,
+        nowProvider: { switchNow }
+    )
+    let switchProj = switchAppStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "操作人切换案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let switchNode = switchAppStore.addNode(title: "原始节点", projectID: switchProj.id)!
+    switchAppStore.flushPendingSave()
+
+    let entriesBeforeSwitchEdit = switchAppStore.auditStore.entries.count
+    var editedByA = switchAppStore.node(with: switchNode.id)!
+    editedByA.title = "甲律师防抖编辑"
+    switchAppStore.updateNode(editedByA, debounced: true)
+    let bufferedBeforeSwitchOK = switchAppStore.auditStore.entries.count == entriesBeforeSwitchEdit
+
+    _ = switchOpStore.selectOperator(id: opSecond.id)
+    let sealedBySelectOK = switchAppStore.auditStore.entries.count == entriesBeforeSwitchEdit + 1
+        && switchAppStore.auditStore.entries[0].actor.actorID == opFirst.id
+        && switchAppStore.auditStore.entries[0].actor.displayName == "甲律师"
+
+    switchNow = switchNow.addingTimeInterval(0.3)
+    var editedByB = switchAppStore.node(with: switchNode.id)!
+    editedByB.title = "乙律师接手编辑"
+    switchAppStore.updateNode(editedByB, debounced: true)
+    let opThird = switchOpStore.addOperator(displayName: "丙律师", selectImmediately: true)
+    let sealedByAddOK = opThird != nil
+        && switchAppStore.auditStore.entries.count == entriesBeforeSwitchEdit + 2
+        && switchAppStore.auditStore.entries[0].actor.actorID == opSecond.id
+        && switchAppStore.auditStore.entries[0].actor.displayName == "乙律师"
+    switchAppStore.flushPendingSave()
+
+    check("44.1 OperatorIdentity 清洗/缩写、OperatorProfileStore 持久化与切人前封口归因不串人",
+          sanitizeRejectedOK && sanitizePreservedOK && initialsOK
+          && initialSanitizedOK && renameOK && persistenceOK
+          && selectHookBeforeChangeOK && addHookBeforeChangeOK
+          && bufferedBeforeSwitchOK && sealedBySelectOK && sealedByAddOK)
+
+    // 44.2 Full Mutation Coverage & Nested Call Deduplication
+    let mutDir = tmp.appendingPathComponent("s44-mutations", isDirectory: true)
+    try! FileManager.default.createDirectory(at: mutDir, withIntermediateDirectories: true)
+    let mutNow = anchorNow
+    let mutStore = AppStore(
+        store: JSONFileStore(fileURL: mutDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { mutNow }
+    )
+
+    let pOur = mutStore.addPerson(name: "华东建设公司", kind: .legalEntity)
+    let pOpp = mutStore.addPerson(name: "宏泰地产公司", kind: .legalEntity)
+    let entriesAfterPersons = mutStore.auditStore.entries.count
+
+    let mutProj = mutStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "复合变更测试案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: "(2026)沪01民初100号",
+            court: "上海市一中院",
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: pOur.id, newPersonName: nil, role: .plaintiff, side: .ours),
+                ProjectEditorPartyInput(existingPersonID: pOpp.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            financials: CaseFinancials(claimAmount: 500_000, direction: .receivable)
+        )
+    )!
+    let createProjDedupOK = mutStore.auditStore.entries.count == entriesAfterPersons + 1
+        && mutStore.auditStore.entries[0].source == .createProject
+
+    let parentNode = mutStore.addNode(title: "主节点", projectID: mutProj.id)!
+    mutStore.selectedNodeID = nil
+    let payNodeBase = mutStore.addNode(title: "款项里程碑", projectID: mutProj.id)!
+    var payNodeEdited = payNodeBase
+    payNodeEdited.paymentDirection = .receivable
+    payNodeEdited.amount = 200_000
+    mutStore.updateNode(payNodeEdited)
+
+    let countBeforeStatus = mutStore.auditStore.entries.count
+    mutStore.setStatus(parentNode.id, .inProgress)
+    let setStatusOK = mutStore.auditStore.entries.count == countBeforeStatus + 1
+        && mutStore.auditStore.entries[0].source == .setNodeStatus
+
+    let countBeforeChecklistAdd = mutStore.auditStore.entries.count
+    mutStore.addChecklistItem(nodeID: parentNode.id, title: "核对原件")
+    let checklistAddOK = mutStore.auditStore.entries.count == countBeforeChecklistAdd + 1
+        && mutStore.auditStore.entries[0].source == .checklistChange
+
+    let checklistItemID = mutStore.node(with: parentNode.id)!.checklist[0].id
+    let countBeforeChecklistToggle = mutStore.auditStore.entries.count
+    mutStore.toggleChecklistItem(nodeID: parentNode.id, itemID: checklistItemID)
+    let checklistToggleOK = mutStore.auditStore.entries.count == countBeforeChecklistToggle + 1
+        && mutStore.auditStore.entries[0].source == .checklistChange
+
+    let remRule = ReminderRule(
+        schedule: .daysBefore(days: 3, hour: 9, minute: 0),
+        urgency: .standard,
+        message: "提前3天准备"
+    )
+    let countBeforeRemAdd = mutStore.auditStore.entries.count
+    mutStore.addReminder(nodeID: parentNode.id, rule: remRule)
+    let remAddOK = mutStore.auditStore.entries.count == countBeforeRemAdd + 1
+        && mutStore.auditStore.entries[0].source == .reminderChange
+
+    let countBeforeRemSnooze = mutStore.auditStore.entries.count
+    mutStore.snoozeReminder(nodeID: parentNode.id, ruleID: remRule.id, until: anchorNow.addingTimeInterval(3600))
+    let remSnoozeOK = mutStore.auditStore.entries.count == countBeforeRemSnooze + 1
+        && mutStore.auditStore.entries[0].source == .reminderChange
+
+    let countBeforeRemDismiss = mutStore.auditStore.entries.count
+    mutStore.dismissReminder(nodeID: parentNode.id, ruleID: remRule.id)
+    let remDismissOK = mutStore.auditStore.entries.count == countBeforeRemDismiss + 1
+        && mutStore.auditStore.entries[0].source == .reminderChange
+
+    let undoBeforeChild = mutStore.undoStack.count
+    let entriesBeforeChild = mutStore.auditStore.entries.count
+    mutStore.addChildNode(parent: mutStore.node(with: parentNode.id)!, kind: .task)
+    let childNodeDedupOK = mutStore.undoStack.count == undoBeforeChild + 1
+        && mutStore.auditStore.entries.count == entriesBeforeChild + 1
+        && mutStore.auditStore.entries[0].source == .createChildNode
+
+    let entriesBeforeEditProj = mutStore.auditStore.entries.count
+    _ = mutStore.saveProjectFromEditor(
+        existingProjectID: mutProj.id,
+        input: ProjectEditorInput(
+            name: "复合变更测试案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: "(2026)沪01民初100号",
+            court: "上海市二中院",
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: pOur.id, newPersonName: nil, role: .plaintiff, side: .ours),
+                ProjectEditorPartyInput(existingPersonID: pOpp.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            financials: CaseFinancials(claimAmount: 500_000, direction: .receivable)
+        )
+    )
+    let editProjOK = mutStore.auditStore.entries.count == entriesBeforeEditProj + 1
+        && mutStore.auditStore.entries[0].source == .editProject
+
+    let entriesBeforeSwap = mutStore.auditStore.entries.count
+    _ = mutStore.saveProjectFromEditor(
+        existingProjectID: mutProj.id,
+        input: ProjectEditorInput(
+            name: "复合变更测试案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: "(2026)沪01民初100号",
+            court: "上海市二中院",
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: pOur.id, newPersonName: nil, role: .plaintiff, side: .opposing),
+                ProjectEditorPartyInput(existingPersonID: pOpp.id, newPersonName: nil, role: .defendant, side: .ours),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            financials: CaseFinancials(claimAmount: 500_000, direction: .payable),
+            flipPaymentNodeDirections: true
+        )
+    )
+    let swapEntry = mutStore.auditStore.entries[0]
+    let swapProjOK = mutStore.auditStore.entries.count == entriesBeforeSwap + 1
+        && swapEntry.source == .swapPartySides
+        && (swapEntry.detailNote?.contains("1 个款项节点") ?? false)
+        && mutStore.node(with: payNodeBase.id)?.paymentDirection == .payable
+
+    let entriesBeforeUndo = mutStore.auditStore.entries.count
+    mutStore.undo()
+    let undoAppendOK = mutStore.auditStore.entries.count == entriesBeforeUndo + 1
+        && mutStore.auditStore.entries[0].source == .undo
+        && mutStore.node(with: payNodeBase.id)?.paymentDirection == .receivable
+        && mutStore.transientFeedback?.message == "已撤销"
+
+    let entriesBeforeRedo = mutStore.auditStore.entries.count
+    mutStore.redo()
+    let redoAppendOK = mutStore.auditStore.entries.count == entriesBeforeRedo + 1
+        && mutStore.auditStore.entries[0].source == .redo
+        && mutStore.node(with: payNodeBase.id)?.paymentDirection == .payable
+        && mutStore.transientFeedback?.message == "已重做"
+    mutStore.flushPendingSave()
+
+    check("44.2 复合变更去重（精确 +1/+1）、清单/提醒/状态/子任务/阵营互换与 undo/redo 追加不删史且保留反馈",
+          createProjDedupOK && setStatusOK && checklistAddOK && checklistToggleOK
+          && remAddOK && remSnoozeOK && remDismissOK && childNodeDedupOK
+          && editProjOK && swapProjOK && undoAppendOK && redoAppendOK)
+
+    // 44.3 Debounced Coalescing (nowProvider Virtual Clock), Zero-Diff Rollback, & Termination Sealing
+    let debDir = tmp.appendingPathComponent("s44-debounce", isDirectory: true)
+    try! FileManager.default.createDirectory(at: debDir, withIntermediateDirectories: true)
+    var fakeNow = anchorNow
+    let debStore = AppStore(
+        store: JSONFileStore(fileURL: debDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { fakeNow }
+    )
+    let debProj = debStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "防抖合并案",
+            color: .green,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let nodeA = debStore.addNode(title: "初始标题", projectID: debProj.id)!
+    debStore.selectedNodeID = nil
+    let nodeB = debStore.addNode(title: "节点B", projectID: debProj.id)!
+    debStore.selectedNodeID = nodeA.id
+    debStore.flushPendingSave()
+
+    let undoBase = debStore.undoStack.count
+    let entriesBase = debStore.auditStore.entries.count
+
+    for step in 1...5 {
+        if step > 1 { fakeNow = fakeNow.addingTimeInterval(0.2) }
+        var n = debStore.node(with: nodeA.id)!
+        n.title = "标题\(step)"
+        debStore.updateNode(n, debounced: true)
+    }
+    let rapidUndoCoalescedOK = debStore.undoStack.count == undoBase + 1
+        && debStore.auditStore.entries.count == entriesBase
+
+    // 虚拟时钟推进 +2.0s 并触发新动作 -> 自动封口前一段防抖事务（"初始标题" -> "标题5"）
+    fakeNow = fakeNow.addingTimeInterval(2.0)
+    var bEdit = debStore.node(with: nodeB.id)!
+    bEdit.title = "节点B已更新"
+    debStore.updateNode(bEdit, debounced: true)
+    let sealedByClockAdvanceOK = debStore.auditStore.entries.count == entriesBase + 1
+        && debStore.auditStore.entries[0].source == .editNode
+        && debStore.auditStore.entries[0].changes.first?.fieldChanges.first(where: { $0.fieldKey == "title" })?.oldValue == "初始标题"
+        && debStore.auditStore.entries[0].changes.first?.fieldChanges.first(where: { $0.fieldKey == "title" })?.newValue == "标题5"
+
+    debStore.flushPendingSave()
+    let flushedNodeBOK = debStore.auditStore.entries.count == entriesBase + 2
+
+    // 零差回滚："标题5" -> "临时" -> "标题5"（0.4s 内），seal 后 0 新条目且 undoStack 回退
+    let undoBeforeZero = debStore.undoStack.count
+    let entriesBeforeZero = debStore.auditStore.entries.count
+    var zeroN1 = debStore.node(with: nodeA.id)!
+    zeroN1.title = "临时"
+    debStore.updateNode(zeroN1, debounced: true)
+    fakeNow = fakeNow.addingTimeInterval(0.4)
+    var zeroN2 = debStore.node(with: nodeA.id)!
+    zeroN2.title = "标题5"
+    debStore.updateNode(zeroN2, debounced: true)
+    debStore.sealPendingAuditTransaction()
+    let zeroDiffRollbackOK = debStore.auditStore.entries.count == entriesBeforeZero
+        && debStore.undoStack.count == undoBeforeZero
+    debStore.flushPendingSave()
+
+    // 切换选中节点立即封口
+    debStore.selectedNodeID = nodeA.id
+    let entriesBeforeNodeSwitch = debStore.auditStore.entries.count
+    var switchSealNode = debStore.node(with: nodeA.id)!
+    switchSealNode.title = "切节点封口标题"
+    debStore.updateNode(switchSealNode, debounced: true)
+    let stillBufferedOK = debStore.auditStore.entries.count == entriesBeforeNodeSwitch
+    debStore.selectedNodeID = nodeB.id
+    let sealedOnSelectionChangeOK = debStore.auditStore.entries.count == entriesBeforeNodeSwitch + 1
+        && debStore.auditStore.entries[0].changes.first?.entityID == nodeA.id
+        && debStore.auditStore.entries[0].changes.first?.fieldChanges.first(where: { $0.fieldKey == "title" })?.newValue == "切节点封口标题"
+    debStore.flushPendingSave()
+
+    check("44.3 防抖合并（虚拟时钟）、+2.0s 自动封口、零差回滚撤销帧与切换选中节点即时封口",
+          rapidUndoCoalescedOK && sealedByClockAdvanceOK && flushedNodeBOK
+          && zeroDiffRollbackOK && stillBufferedOK && sealedOnSelectionChangeOK)
+
+    // 44.4 isWriteProtectedForSafety, Torn Tail Recovery, Bookmark Sentinel & Calendar Sync Exclusion
+    // 44.4a Newer schema v99
+    let v99Dir = tmp.appendingPathComponent("s44-v99", isDirectory: true)
+    try! FileManager.default.createDirectory(at: v99Dir, withIntermediateDirectories: true)
+    let v99DataURL = v99Dir.appendingPathComponent("data.json")
+    let v99LogURL = v99Dir.appendingPathComponent("activity-log.jsonl")
+    let v99Payload = AppData(
+        schemaVersion: 99,
+        projects: [Project(name: "未来版本案", color: .purple)],
+        nodes: []
+    )
+    let v99Encoder = JSONEncoder()
+    v99Encoder.dateEncodingStrategy = .iso8601
+    let v99Bytes = try! v99Encoder.encode(v99Payload)
+    try! v99Bytes.write(to: v99DataURL, options: [.atomic])
+
+    let v99Store = AppStore(store: JSONFileStore(fileURL: v99DataURL), useSeedOnly: false, nowProvider: { anchorNow })
+    let v99ProtectedOK = v99Store.isWriteProtectedForSafety
+    _ = v99Store.addNode(title: "只读保护期内存节点")
+    v99Store.flushPendingAudit()
+    let v99NoDiskLogOK = !FileManager.default.fileExists(atPath: v99LogURL.path)
+        && ((try? Data(contentsOf: v99DataURL)) == v99Bytes)
+
+    v99Store.adoptCurrentStateAfterSafetyUnlock()
+    let v99UnlockedOK = !v99Store.isWriteProtectedForSafety
+        && FileManager.default.fileExists(atPath: v99LogURL.path)
+        && v99Store.auditStore.entries.first?.source == .safetyRecoveryBaseline
+    let v99Reloaded = AppStore(store: JSONFileStore(fileURL: v99DataURL), useSeedOnly: false)
+    let v99ReloadOK = v99Reloaded.verifyAuditIntegrity().isValid
+        && v99Reloaded.auditStore.entries.contains(where: { $0.source == .safetyRecoveryBaseline })
+        && v99Reloaded.data.nodes.contains(where: { $0.title == "只读保护期内存节点" })
+
+    // 44.4b Corrupt data.json
+    let corruptDir = tmp.appendingPathComponent("s44-corrupt", isDirectory: true)
+    try! FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+    let corruptDataURL = corruptDir.appendingPathComponent("data.json")
+    let corruptLogURL = corruptDir.appendingPathComponent("activity-log.jsonl")
+    try! Data("{corrupt json".utf8).write(to: corruptDataURL, options: [.atomic])
+
+    let corruptStore = AppStore(store: JSONFileStore(fileURL: corruptDataURL), useSeedOnly: false, nowProvider: { anchorNow })
+    let corruptProtectedOK = corruptStore.isWriteProtectedForSafety && corruptStore.didFallbackToSeed
+    _ = corruptStore.addNode(title: "损坏保护测试节点")
+    corruptStore.flushPendingAudit()
+    let corruptNoDiskLogOK = !FileManager.default.fileExists(atPath: corruptLogURL.path)
+    corruptStore.adoptCurrentStateAfterSafetyUnlock()
+    let corruptReloaded = AppStore(store: JSONFileStore(fileURL: corruptDataURL), useSeedOnly: false)
+    let corruptUnlockOK = !corruptStore.isWriteProtectedForSafety
+        && corruptReloaded.verifyAuditIntegrity().isValid
+        && corruptReloaded.auditStore.entries.contains(where: { $0.source == .safetyRecoveryBaseline })
+
+    // 44.4c Torn trailing JSONL line recovery
+    let tornDir = tmp.appendingPathComponent("s44-torn", isDirectory: true)
+    try! FileManager.default.createDirectory(at: tornDir, withIntermediateDirectories: true)
+    let tornDataURL = tornDir.appendingPathComponent("data.json")
+    let tornLogURL = tornDir.appendingPathComponent("activity-log.jsonl")
+    let tornStore = AppStore(store: JSONFileStore(fileURL: tornDataURL), useSeedOnly: false, nowProvider: { anchorNow })
+    let tornProj = tornStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "断尾测试案",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let tornNode = tornStore.addNode(title: "正常节点", projectID: tornProj.id)!
+    var tornNodeEdit = tornNode
+    tornNodeEdit.title = "正常节点2"
+    tornStore.updateNode(tornNodeEdit)
+    tornStore.flushPendingSave()
+
+    let priorEntries = tornStore.auditStore.entries
+    let priorCount = priorEntries.count
+    let priorHashes = priorEntries.map(\.recordHash)
+
+    var existingLogBytes = try! Data(contentsOf: tornLogURL)
+    existingLogBytes.append(Data("{\"sequence\":999,\"broken".utf8))
+    try! existingLogBytes.write(to: tornLogURL, options: [.atomic])
+
+    let reloadedTorn = AppStore(store: JSONFileStore(fileURL: tornDataURL), useSeedOnly: false)
+    let backupsFiles = (try? FileManager.default.contentsOfDirectory(
+        at: tornDir.appendingPathComponent("Backups", isDirectory: true),
+        includingPropertiesForKeys: nil
+    )) ?? []
+    let tornQuarantinedOK = backupsFiles.contains {
+        $0.lastPathComponent.hasPrefix("activity-log-torn-") && $0.pathExtension == "bin"
+    }
+    let tornRecoveryOK = reloadedTorn.auditStore.hadTornTailRecovery
+        && reloadedTorn.auditStore.entries.count == priorCount
+        && reloadedTorn.auditStore.entries.map(\.recordHash) == priorHashes
+        && reloadedTorn.verifyAuditIntegrity().isValid
+        && tornQuarantinedOK
+
+    // 44.4d Bookmark sentinel optimization & calendarEventIdentifier exclusion
+    let bigBookmark = Data(repeating: 0xAB, count: 8192)
+    let sentinelDir = tmp.appendingPathComponent("s44-bookmark", isDirectory: true)
+    try! FileManager.default.createDirectory(at: sentinelDir, withIntermediateDirectories: true)
+    let sentinelStore = AppStore(
+        store: JSONFileStore(fileURL: sentinelDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let sProj = sentinelStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "书签哨兵案",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    var attNode = sentinelStore.addNode(title: "旧附件节点", projectID: sProj.id)!
+    attNode.calendarEventIdentifier = "EK-LIVE-ID-001"
+    attNode.attachments = [
+        DocumentAttachment(
+            displayName: "证据卷宗.pdf",
+            originalFileName: "evidence.pdf",
+            lastKnownPath: "/tmp/evidence.pdf",
+            bookmarkData: bigBookmark
+        )
+    ]
+    sentinelStore.updateNode(attNode)
+    sentinelStore.flushPendingSave()
+
+    var calOnlyBefore = sentinelStore.data
+    var calOnlyAfter = sentinelStore.data
+    calOnlyBefore.nodes[0].calendarEventIdentifier = "EK-A"
+    calOnlyAfter.nodes[0].calendarEventIdentifier = "EK-B"
+    let calendarExcludedOK = AppDataDiffEngine.diff(
+        before: calOnlyBefore,
+        after: calOnlyAfter,
+        source: .editNode,
+        vocabulary: sentinelStore.vocabulary
+    ) == nil
+
+    var renamedAttNode = sentinelStore.node(with: attNode.id)!
+    renamedAttNode.title = "新附件节点"
+    sentinelStore.updateNode(renamedAttNode)
+    let titleEditEntry = sentinelStore.auditStore.entries[0]
+    let nodeChange = titleEditEntry.changes.first { $0.entityType == .node }
+    let beforeLen = nodeChange?.beforeJSON?.utf8.count ?? Int.max
+    let afterLen = nodeChange?.afterJSON?.utf8.count ?? Int.max
+    let sentinelBase64 = AuditSnapshotCodec.preservedBookmarkSentinel.base64EncodedString()
+    let sentinelCompactOK = beforeLen < 4096 && afterLen < 4096
+        && (nodeChange?.beforeJSON?.contains(sentinelBase64) ?? false)
+        && (nodeChange?.afterJSON?.contains(sentinelBase64) ?? false)
+
+    let bookmarkRevertRes = sentinelStore.revertAuditEntry(titleEditEntry.id)
+    let revertedAttNode = sentinelStore.node(with: attNode.id)
+    let bookmarkPreservedOK = (try? bookmarkRevertRes.get()) != nil
+        && revertedAttNode?.title == "旧附件节点"
+        && revertedAttNode?.attachments.first?.bookmarkData == bigBookmark
+        && revertedAttNode?.calendarEventIdentifier == "EK-LIVE-ID-001"
+        && sentinelStore.transientFeedback?.message == "已还原历史变动"
+        && sentinelStore.transientFeedback?.canUndo == true
+    sentinelStore.flushPendingSave()
+
+    check("44.4 只读安全保护（v99 与损坏文件）不写日志、安全解锁基线、断尾隔离恢复、日历排除与 8KB 书签哨兵保真还原",
+          v99ProtectedOK && v99NoDiskLogOK && v99UnlockedOK && v99ReloadOK
+          && corruptProtectedOK && corruptNoDiskLogOK && corruptUnlockOK
+          && tornRecoveryOK && calendarExcludedOK && sentinelCompactOK && bookmarkPreservedOK)
+
+    // 44.5 Cryptographic SHA-256 Chain, Chained Annotations, Redaction, & Pruning
+    let cryptoDir = tmp.appendingPathComponent("s44-crypto", isDirectory: true)
+    try! FileManager.default.createDirectory(at: cryptoDir, withIntermediateDirectories: true)
+    let cryptoDataURL = cryptoDir.appendingPathComponent("data.json")
+    let cryptoLogURL = cryptoDir.appendingPathComponent("activity-log.jsonl")
+    var cryptoNow = anchorNow
+    let cryptoStore = AppStore(
+        store: JSONFileStore(fileURL: cryptoDataURL),
+        useSeedOnly: false,
+        nowProvider: { cryptoNow }
+    )
+
+    let secretProj = cryptoStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "绝密并购案_XYZ987",
+            color: .pink,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let secretNode = cryptoStore.addNode(title: "绝密尽调清单", projectID: secretProj.id)!
+    var secretNodeEdit = secretNode
+    secretNodeEdit.title = "绝密尽调清单v2"
+    cryptoStore.updateNode(secretNodeEdit)
+
+    let normalProj = cryptoStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "普通民事案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let normalNode = cryptoStore.addNode(title: "普通节点0", projectID: normalProj.id)!
+    let targetForAnnotation = cryptoStore.auditStore.entries[0]
+
+    let annotatedOK = cryptoStore.addAuditAnnotation(entryID: targetForAnnotation.id, note: "变更事由")
+    cryptoStore.flushPendingSave()
+    let reloadedAnnotated = AppStore(store: JSONFileStore(fileURL: cryptoDataURL), useSeedOnly: false)
+    let annotationPersistedOK = annotatedOK
+        && reloadedAnnotated.auditStore.entry(with: targetForAnnotation.id)?.annotations.map(\.note) == ["变更事由"]
+        && reloadedAnnotated.verifyAuditIntegrity().isValid
+
+    // Tamper test 1: 篡改 1 个字符的批注文本
+    let tamper1Dir = tmp.appendingPathComponent("s44-tamper1", isDirectory: true)
+    try! FileManager.default.createDirectory(at: tamper1Dir, withIntermediateDirectories: true)
+    try! Data(contentsOf: cryptoDataURL).write(to: tamper1Dir.appendingPathComponent("data.json"))
+    let logStr1 = try! String(contentsOf: cryptoLogURL, encoding: .utf8)
+    let tamperedStr1 = logStr1.replacingOccurrences(of: "变更事由", with: "篡改事由")
+    try! tamperedStr1.write(to: tamper1Dir.appendingPathComponent("activity-log.jsonl"), atomically: true, encoding: .utf8)
+    let tamper1Store = AppStore(store: JSONFileStore(fileURL: tamper1Dir.appendingPathComponent("data.json")), useSeedOnly: false)
+    let tamper1DetectedOK = !tamper1Store.verifyAuditIntegrity().isValid
+
+    // Case Redaction
+    let redactedCount = cryptoStore.redactProjectAuditHistory(projectID: secretProj.id)
+    let redactToastOK = cryptoStore.transientFeedback?.message == "已脱敏抹除 \(redactedCount) 条操作记录"
+        && cryptoStore.transientFeedback?.canUndo == false
+    cryptoStore.flushPendingAudit()
+    let rawDiskAfterRedact = try! String(contentsOf: cryptoLogURL, encoding: .utf8)
+    let reloadedAfterRedact = AppStore(store: JSONFileStore(fileURL: cryptoDataURL), useSeedOnly: false)
+    let redactVerify = reloadedAfterRedact.verifyAuditIntegrity()
+    let redactionOK = redactedCount > 0
+        && redactToastOK
+        && !rawDiskAfterRedact.contains("绝密并购案_XYZ987")
+        && redactVerify.isValid
+        && redactVerify.redactedEntryCount == redactedCount
+
+    // Tamper test 2: 未经 .redaction 授权私自擦除 entryPayload
+    let tamper2Dir = tmp.appendingPathComponent("s44-tamper2", isDirectory: true)
+    try! FileManager.default.createDirectory(at: tamper2Dir, withIntermediateDirectories: true)
+    try! Data(contentsOf: cryptoDataURL).write(to: tamper2Dir.appendingPathComponent("data.json"))
+    let rawLines = rawDiskAfterRedact.split(separator: "\n", omittingEmptySubsequences: true)
+    let encoder2 = AuditHashChain.makeCanonicalEncoder()
+    let decoder2 = JSONDecoder()
+    var didStripUnredacted = false
+    var tamperedLines: [String] = []
+    for line in rawLines {
+        if !didStripUnredacted,
+           var rec = try? decoder2.decode(ChainedAuditRecord.self, from: Data(line.utf8)),
+           rec.kind == .entry,
+           !rec.isRedacted {
+            rec.isRedacted = true
+            rec.entryPayload = nil
+            let reencoded = try! encoder2.encode(rec)
+            tamperedLines.append(String(decoding: reencoded, as: UTF8.self))
+            didStripUnredacted = true
+        } else {
+            tamperedLines.append(String(line))
+        }
+    }
+    try! (tamperedLines.joined(separator: "\n") + "\n")
+        .write(to: tamper2Dir.appendingPathComponent("activity-log.jsonl"), atomically: true, encoding: .utf8)
+    let tamper2Store = AppStore(store: JSONFileStore(fileURL: tamper2Dir.appendingPathComponent("data.json")), useSeedOnly: false)
+    let tamper2DetectedOK = didStripUnredacted && !tamper2Store.verifyAuditIntegrity().isValid
+
+    // Checkpoint Pruning: 生成至少 25 条后裁剪至 8 条
+    for i in 1...22 {
+        cryptoNow = cryptoNow.addingTimeInterval(1.0)
+        var n = cryptoStore.node(with: normalNode.id)!
+        n.title = "普通节点_\(i)"
+        cryptoStore.updateNode(n)
+    }
+    let countBeforePrune = cryptoStore.auditStore.entries.count
+    let prunedCount = cryptoStore.pruneAuditHistory(keepingMaxEntries: 8)
+    cryptoStore.flushPendingAudit()
+    let reloadedPruned = AppStore(store: JSONFileStore(fileURL: cryptoDataURL), useSeedOnly: false)
+    let pruneVerify = reloadedPruned.verifyAuditIntegrity()
+    let pruningOK = countBeforePrune >= 25
+        && prunedCount == countBeforePrune - 8
+        && reloadedPruned.auditStore.entries.count == 8
+        && pruneVerify.isValid
+        && pruneVerify.prunedThroughSequence != nil
+
+    check("44.5 SHA-256 哈希链、追记批注与防篡改、涉密脱敏零明文泄露+Toast、未授权空载荷检出与检查点裁剪",
+          annotationPersistedOK && tamper1DetectedOK && redactionOK && tamper2DetectedOK && pruningOK)
+
+    // 44.6 Selective Revert (AuditRevertEngine) & Referential Integrity Edge Cases
+    let revDir = tmp.appendingPathComponent("s44-revert", isDirectory: true)
+    try! FileManager.default.createDirectory(at: revDir, withIntermediateDirectories: true)
+    let revStore = AppStore(
+        store: JSONFileStore(fileURL: revDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+
+    // 44.6a 整案删除（55 个节点 + 跨案连线）+ 档案号冲突自动重命名 -恢复
+    let ctrlProj = revStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "对照保留案",
+            color: .green,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let ctrlNode = revStore.addNode(title: "对照节点", projectID: ctrlProj.id)!
+    revStore.selectedNodeID = nil
+
+    let bigProj = revStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "大案卷删除还原案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: "(2026)京01民初555号",
+            court: "北京一中院",
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            archiveNumber: "202612001"
+        )
+    )!
+    var bigNodes: [Node] = []
+    for i in 1...55 {
+        revStore.selectedNodeID = nil
+        if let created = revStore.addNode(title: "卷宗节点\(i)", projectID: bigProj.id) {
+            bigNodes.append(created)
+        }
+    }
+    let crossLink = revStore.addLink(
+        sourceID: bigNodes[0].id,
+        targetID: ctrlNode.id,
+        kind: .reference,
+        note: "跨案证据引用"
+    )!
+    revStore.deleteProject(bigProj.id)
+    let deleteBigProjEntry = revStore.auditStore.entries[0]
+
+    let collisionProj = revStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "占用同档案号新案",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            archiveNumber: "202612001"
+        )
+    )!
+
+    let bigRevertRes = revStore.revertAuditEntry(deleteBigProjEntry.id)
+    let bigRevertOK: Bool
+    switch bigRevertRes {
+    case .success(let warnings):
+        bigRevertOK = !warnings.isEmpty
+            && revStore.project(with: bigProj.id) != nil
+            && revStore.nodes(in: bigProj.id).count == 55
+            && revStore.data.links.contains(where: { $0.id == crossLink.id })
+            && revStore.project(with: collisionProj.id)?.archiveNumber == "202612001"
+            && revStore.project(with: bigProj.id)?.archiveNumber == "202612001-恢复"
+    case .failure:
+        bigRevertOK = false
+    }
+
+    // 44.6b 父案件已被删后尝试还原其节点改动 -> .missingParentProject 且不污染 store.data
+    let orphanProj = revStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "短命案件",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    revStore.selectedNodeID = nil
+    var orphanNode = revStore.addNode(title: "短命节点", projectID: orphanProj.id)!
+    orphanNode.title = "短命节点已改"
+    revStore.updateNode(orphanNode)
+    let orphanNodeEditEntry = revStore.auditStore.entries[0]
+    revStore.deleteProject(orphanProj.id)
+
+    let dataBeforeOrphanFail = revStore.data
+    let orphanFailRes = revStore.revertAuditEntry(orphanNodeEditEntry.id)
+    let missingParentRejectedOK: Bool
+    if case .failure(.missingParentProject) = orphanFailRes {
+        missingParentRejectedOK = (revStore.data == dataBeforeOrphanFail)
+    } else {
+        missingParentRejectedOK = false
+    }
+
+    // 44.6c 外科手术式 .deletePerson 还原：恢复人员、parties 与律师代理绑定且不覆盖案件最新案名/案由，支持 ⌘Z 撤销
+    let partyPersonA = revStore.addPerson(name: "甲委托人公司", kind: .legalEntity)
+    let lawyerPersonL = revStore.addPerson(name: "刘律师", kind: .lawyer)
+    let surgicalProj = revStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "原案名",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: partyPersonA.id, newPersonName: nil, role: .plaintiff, side: .ours),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            causeOfAction: "原案由",
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: lawyerPersonL.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyPersonId: partyPersonA.id
+                ),
+            ]
+        )
+    )!
+    revStore.deletePerson(id: partyPersonA.id)
+    let deletePersonEntry = revStore.auditStore.entries[0]
+
+    _ = revStore.saveProjectFromEditor(
+        existingProjectID: surgicalProj.id,
+        input: ProjectEditorInput(
+            name: "新案名_不可覆盖",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            causeOfAction: "新案由",
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: lawyerPersonL.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyPersonId: nil
+                ),
+            ]
+        )
+    )
+
+    let surgicalRevertRes = revStore.revertAuditEntry(deletePersonEntry.id)
+    let projAfterSurgical = revStore.project(with: surgicalProj.id)
+    let lawyerAfterSurgical = projAfterSurgical?.handlers.first { $0.personId == lawyerPersonL.id }
+    let surgicalOK = (try? surgicalRevertRes.get()) != nil
+        && revStore.person(id: partyPersonA.id) != nil
+        && (projAfterSurgical?.parties.contains(where: { $0.personId == partyPersonA.id }) ?? false)
+        && lawyerAfterSurgical?.representedPartyPersonId == partyPersonA.id
+        && projAfterSurgical?.name == "新案名_不可覆盖"
+        && projAfterSurgical?.causeOfAction == "新案由"
+
+    revStore.undo()
+    let projAfterSurgicalUndo = revStore.project(with: surgicalProj.id)
+    let surgicalUndoOK = revStore.person(id: partyPersonA.id) == nil
+        && !(projAfterSurgicalUndo?.parties.contains(where: { $0.personId == partyPersonA.id }) ?? true)
+        && projAfterSurgicalUndo?.handlers.first(where: { $0.personId == lawyerPersonL.id })?.representedPartyPersonId == nil
+        && projAfterSurgicalUndo?.name == "新案名_不可覆盖"
+        && projAfterSurgicalUndo?.causeOfAction == "新案由"
+
+    // 44.6d 成环依赖连线还原拦截 (.dependencyCycleConflict)
+    revStore.selectedNodeID = nil
+    let nodeX = revStore.addNode(title: "节点X", projectID: surgicalProj.id)!
+    revStore.selectedNodeID = nil
+    let nodeY = revStore.addNode(title: "节点Y", projectID: surgicalProj.id)!
+    let linkXY = revStore.addLink(sourceID: nodeX.id, targetID: nodeY.id, kind: .dependency)!
+    revStore.deleteLink(linkXY.id)
+    let deleteLinkEntry = revStore.auditStore.entries[0]
+    _ = revStore.addLink(sourceID: nodeY.id, targetID: nodeX.id, kind: .dependency)
+    let cycleFailRes = revStore.revertAuditEntry(deleteLinkEntry.id)
+    let cycleRejectedOK = cycleFailRes == .failure(.dependencyCycleConflict)
+    revStore.flushPendingSave()
+
+    check("44.6 选择性还原：55 节点整案恢复与档案号冲突、缺父案拦截、外科手术式删人还原+⌘Z 与成环依赖拦截",
+          bigRevertOK && missingParentRejectedOK && surgicalOK && surgicalUndoOK && cycleRejectedOK)
+
+    // 44.7 100-Trial Deterministic Property-Based Fuzz Test
+    checkProperty("44.7 100 轮随机多操作人/防抖/撤销/批注/还原/脱敏/裁剪：sanitized() 与 SHA-256 哈希链及重载一致性", seed: 0x4407_2026, trials: 100) { rng, trial in
+        let fuzzSuite = "netlas.s44.fuzz.\(trial).\(UUID().uuidString)"
+        let fuzzDefaults = UserDefaults(suiteName: fuzzSuite)!
+        let fuzzDir = tmp.appendingPathComponent("s44-fuzz-\(trial)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: fuzzDir, withIntermediateDirectories: true)
+        defer {
+            fuzzDefaults.removePersistentDomain(forName: fuzzSuite)
+            try? FileManager.default.removeItem(at: fuzzDir)
+        }
+
+        let fuzzDataURL = fuzzDir.appendingPathComponent("data.json")
+        let fuzzOpStore = OperatorProfileStore(
+            defaults: fuzzDefaults,
+            isDemoOrSeedMode: false,
+            defaultNameProvider: { "主办律师\(trial)" }
+        )
+        _ = fuzzOpStore.addOperator(displayName: "协办律师\(trial)", roleTitle: "协办律师", selectImmediately: false)
+
+        var fuzzNow = anchorNow
+        let store = AppStore(
+            store: JSONFileStore(fileURL: fuzzDataURL),
+            useSeedOnly: false,
+            operatorStore: fuzzOpStore,
+            nowProvider: { fuzzNow }
+        )
+
+        let steps = rng.nextInt(in: 14...22)
+        for step in 0..<steps {
+            fuzzNow = fuzzNow.addingTimeInterval(rng.nextBool(probabilityPercent: 60) ? 0.3 : 1.5)
+            let action = rng.nextInt(in: 0...14)
+
+            switch action {
+            case 0: // 切换操作人或新增操作人
+                if fuzzOpStore.operators.count < 4 && rng.nextBool(probabilityPercent: 30) {
+                    _ = fuzzOpStore.addOperator(displayName: "律师\(step)", selectImmediately: true)
+                } else {
+                    let chosen = rng.pick(fuzzOpStore.operators)
+                    _ = fuzzOpStore.selectOperator(id: chosen.id)
+                }
+
+            case 1: // 新建案件
+                let partyChoice: [ProjectEditorPartyInput] = store.data.persons.isEmpty
+                    ? []
+                    : [ProjectEditorPartyInput(
+                        existingPersonID: rng.pick(store.data.persons).id,
+                        newPersonName: nil,
+                        role: .plaintiff,
+                        side: rng.nextBool() ? .ours : .opposing
+                    )]
+                _ = store.saveProjectFromEditor(
+                    existingProjectID: nil,
+                    input: ProjectEditorInput(
+                        name: "随机案\(trial)_\(step)",
+                        color: rng.pick(ProjectColor.allCases.filter { $0 != .custom }),
+                        customColorHex: nil,
+                        caseNumber: rng.nextBool() ? "(2026)民初\(step)号" : nil,
+                        court: rng.nextBool() ? "随机法院" : nil,
+                        parties: partyChoice,
+                        blueprintID: nil,
+                        folderPath: nil,
+                        folderBookmarkData: nil,
+                        isArchived: false
+                    )
+                )
+
+            case 2: // 编辑或归档案件
+                if !store.data.projects.isEmpty {
+                    let proj = rng.pick(store.data.projects)
+                    if rng.nextBool() {
+                        store.toggleArchiveProject(proj.id)
+                    } else {
+                        _ = store.saveProjectFromEditor(
+                            existingProjectID: proj.id,
+                            input: ProjectEditorInput(
+                                name: "改名案\(trial)_\(step)",
+                                color: proj.color,
+                                customColorHex: proj.customColorHex,
+                                caseNumber: proj.caseNumber,
+                                court: proj.court,
+                                parties: proj.parties.map {
+                                    ProjectEditorPartyInput(existingPersonID: $0.personId, newPersonName: nil, role: $0.role, side: $0.side)
+                                },
+                                blueprintID: nil,
+                                folderPath: proj.folderPath,
+                                folderBookmarkData: proj.folderBookmarkData,
+                                isArchived: proj.isArchived,
+                                causeOfAction: "随机案由\(step)"
+                            )
+                        )
+                    }
+                }
+
+            case 3: // 删除案件
+                if store.data.projects.count > 1 {
+                    let proj = rng.pick(store.data.projects)
+                    store.deleteProject(proj.id)
+                }
+
+            case 4: // 新建节点或子节点
+                if !store.data.projects.isEmpty {
+                    let proj = rng.pick(store.data.projects)
+                    if !store.data.nodes.isEmpty && rng.nextBool(probabilityPercent: 35) {
+                        let parent = rng.pick(store.data.nodes)
+                        store.addChildNode(parent: parent, kind: rng.nextBool() ? .task : .branch)
+                    } else {
+                        store.selectedNodeID = nil
+                        _ = store.addNode(title: "节点\(step)", projectID: proj.id)
+                    }
+                }
+
+            case 5, 6: // 更新节点（含防抖合并与零差路径）或改状态
+                if !store.data.nodes.isEmpty {
+                    var node = rng.pick(store.data.nodes)
+                    if action == 5 {
+                        node.title = rng.nextBool(probabilityPercent: 20) ? node.title : "更新节点\(step)"
+                        node.notes = "备注\(step)"
+                        store.updateNode(node, debounced: rng.nextBool())
+                    } else {
+                        store.setStatus(node.id, rng.pick(NodeStatus.allCases))
+                    }
+                }
+
+            case 7: // 删除节点
+                if !store.data.nodes.isEmpty {
+                    let node = rng.pick(store.data.nodes)
+                    store.deleteNode(node.id)
+                }
+
+            case 8: // 新建 / 编辑 / 删除人员
+                let pRoll = rng.nextInt(in: 0...2)
+                if pRoll == 0 || store.data.persons.isEmpty {
+                    _ = store.addPerson(name: "人员\(trial)_\(step)", kind: rng.pick(PersonKind.allCases))
+                } else if pRoll == 1 {
+                    var p = rng.pick(store.data.persons)
+                    p.name = "改名人员\(step)"
+                    store.updatePerson(p)
+                } else {
+                    let p = rng.pick(store.data.persons)
+                    store.deletePerson(id: p.id)
+                }
+
+            case 9: // 新建 / 删除连线
+                if store.data.nodes.count >= 2 && (store.data.links.isEmpty || rng.nextBool(probabilityPercent: 65)) {
+                    let a = rng.pick(store.data.nodes)
+                    let b = rng.pick(store.data.nodes)
+                    _ = store.addLink(sourceID: a.id, targetID: b.id, kind: rng.pick(LinkKind.allCases))
+                } else if !store.data.links.isEmpty {
+                    let link = rng.pick(store.data.links)
+                    store.deleteLink(link.id)
+                }
+
+            case 10: // 撤销 / 重做
+                if rng.nextBool() {
+                    store.undo()
+                } else {
+                    store.redo()
+                }
+
+            case 11: // 追记批注
+                if !store.auditStore.entries.isEmpty {
+                    let entry = rng.pick(store.auditStore.entries)
+                    _ = store.addAuditAnnotation(entryID: entry.id, note: "批注\(step)")
+                }
+
+            case 12: // 选择性还原
+                let revertible = store.auditStore.entries.filter(\.canAttemptRevert)
+                if !revertible.isEmpty {
+                    let target = rng.pick(revertible)
+                    _ = store.revertAuditEntry(target.id, reasonNote: "随机还原\(step)")
+                }
+
+            case 13: // 涉密案卷脱敏（低频）
+                if !store.data.projects.isEmpty && rng.nextBool(probabilityPercent: 25) {
+                    let proj = rng.pick(store.data.projects)
+                    _ = store.redactProjectAuditHistory(projectID: proj.id)
+                }
+
+            default: // 检查点裁剪（低频）
+                if store.auditStore.entries.count > 8 && rng.nextBool(probabilityPercent: 30) {
+                    _ = store.pruneAuditHistory(keepingMaxEntries: rng.nextInt(in: 3...8))
+                }
+            }
+
+            if store.data != store.data.sanitized() {
+                return "step \(step): store.data != store.data.sanitized()"
+            }
+            let liveCheck = store.verifyAuditIntegrity()
+            if !liveCheck.isValid {
+                return "step \(step): live verifyAuditIntegrity failed: \(liveCheck.failureReason ?? "unknown")"
+            }
+        }
+
+        store.flushPendingSave()
+        if store.data != store.data.sanitized() {
+            return "post-flush: store.data != store.data.sanitized()"
+        }
+        let postFlushCheck = store.verifyAuditIntegrity()
+        if !postFlushCheck.isValid {
+            return "post-flush verifyAuditIntegrity failed: \(postFlushCheck.failureReason ?? "unknown")"
+        }
+
+        let reloaded = AppStore(store: JSONFileStore(fileURL: fuzzDataURL), useSeedOnly: false)
+        if reloaded.data != reloaded.data.sanitized() {
+            return "reloaded.data != reloaded.data.sanitized()"
+        }
+        let reloadCheck = reloaded.verifyAuditIntegrity()
+        if !reloadCheck.isValid {
+            return "reloaded verifyAuditIntegrity failed: \(reloadCheck.failureReason ?? "unknown")"
+        }
+        if reloaded.auditStore.entries.count != store.auditStore.entries.count {
+            return "reloaded entry count \(reloaded.auditStore.entries.count) != live \(store.auditStore.entries.count)"
+        }
+        return nil
+    }
+
+    // 44.8 Wave 6A Regression Checks (P0-1, P0-2, P0-3, P0-5, P1-1, P1-2, P2-3)
+    // 44.8.1 P0-1: Redacting a project scrubs .annotation cleartext on disk + redactableHistoricalProjects
+    let w6RedactDir = tmp.appendingPathComponent("s44-w6-redact", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6RedactDir, withIntermediateDirectories: true)
+    let w6RedactDataURL = w6RedactDir.appendingPathComponent("data.json")
+    let w6RedactLogURL = w6RedactDir.appendingPathComponent("activity-log.jsonl")
+    let w6RedactStore = AppStore(
+        store: JSONFileStore(fileURL: w6RedactDataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6SecretProj = w6RedactStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "涉密并购案_W6",
+            color: .pink,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    _ = w6RedactStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "保留民事案_W6",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6DeletedProj = w6RedactStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "已删涉密历史案_W6",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6SecretEntry = w6RedactStore.auditStore.entries(forProjectID: w6SecretProj.id).first!
+    let w6AnnAdded = w6RedactStore.addAuditAnnotation(entryID: w6SecretEntry.id, note: "绝密批注_SECRET_ANN_999")
+    w6RedactStore.deleteProject(w6DeletedProj.id)
+    let liveProjIDs = Set(w6RedactStore.data.projects.map(\.id))
+    let historicalRedactable = w6RedactStore.auditStore.redactableHistoricalProjects(excludingLiveProjectIDs: liveProjIDs)
+    let historicalFoundOK = historicalRedactable.contains { $0.id == w6DeletedProj.id && $0.name == "已删涉密历史案_W6" }
+
+    let w6RedactedEntries = w6RedactStore.redactProjectAuditHistory(projectID: w6SecretProj.id)
+    w6RedactStore.flushPendingAudit()
+    let w6DiskAfterRedact = try! String(contentsOf: w6RedactLogURL, encoding: .utf8)
+    let w6ReloadRedact = AppStore(store: JSONFileStore(fileURL: w6RedactDataURL), useSeedOnly: false)
+    let w6RedactVerify = w6ReloadRedact.verifyAuditIntegrity()
+    let w6AnnotationScrubbedOK = w6AnnAdded
+        && historicalFoundOK
+        && w6RedactedEntries > 0
+        && !w6DiskAfterRedact.contains("绝密批注_SECRET_ANN_999")
+        && !w6DiskAfterRedact.contains("涉密并购案_W6")
+        && w6DiskAfterRedact.contains("保留民事案_W6")
+        && w6RedactVerify.isValid
+        && w6RedactVerify.redactedEntryCount == w6RedactedEntries
+
+    // 44.8.2 P0-2: Middle-line JSONL corruption truncation + diskRecoveryIssue + reload persistence
+    let w6CorruptDir = tmp.appendingPathComponent("s44-w6-midcorrupt", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6CorruptDir, withIntermediateDirectories: true)
+    let w6CorruptDataURL = w6CorruptDir.appendingPathComponent("data.json")
+    let w6CorruptLogURL = w6CorruptDir.appendingPathComponent("activity-log.jsonl")
+    let w6CorruptStore = AppStore(
+        store: JSONFileStore(fileURL: w6CorruptDataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6CProj = w6CorruptStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "中段损坏恢复案",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6CNode = w6CorruptStore.addNode(title: "有效节点1", projectID: w6CProj.id)!
+    var w6CNode2 = w6CNode
+    w6CNode2.title = "有效节点2"
+    w6CorruptStore.updateNode(w6CNode2)
+    w6CorruptStore.flushPendingSave()
+
+    let originalLines = (try! String(contentsOf: w6CorruptLogURL, encoding: .utf8))
+        .split(separator: "\n", omittingEmptySubsequences: true)
+        .map(String.init)
+    let injectedCorrupt = ([originalLines[0], originalLines[1], "{corrupt-middle-line", originalLines[2]]).joined(separator: "\n") + "\n"
+    try! injectedCorrupt.write(to: w6CorruptLogURL, atomically: true, encoding: .utf8)
+
+    let w6RecoveredStore = AppStore(
+        store: JSONFileStore(fileURL: w6CorruptDataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6HadRecoveryIssue = w6RecoveredStore.auditStore.hadTornTailRecovery
+        && w6RecoveredStore.auditStore.diskRecoveryIssue != nil
+        && w6RecoveredStore.auditStore.entries.count == 2
+        && w6RecoveredStore.verifyAuditIntegrity().isValid
+    w6RecoveredStore.auditStore.dismissDiskRecoveryIssue()
+    let w6DismissedOK = w6RecoveredStore.auditStore.diskRecoveryIssue == nil
+
+    var w6AfterRecoverNode = w6RecoveredStore.node(with: w6CNode.id)!
+    w6AfterRecoverNode.title = "恢复后新增节点"
+    w6RecoveredStore.updateNode(w6AfterRecoverNode)
+    w6RecoveredStore.flushPendingSave()
+
+    let w6SecondReload = AppStore(store: JSONFileStore(fileURL: w6CorruptDataURL), useSeedOnly: false)
+    let w6MidCorruptSurvivesReloadOK = w6HadRecoveryIssue
+        && w6DismissedOK
+        && w6SecondReload.auditStore.entries.count == 3
+        && w6SecondReload.auditStore.entries.first?.changes.first?.entityTitleSnapshot == "恢复后新增节点"
+        && w6SecondReload.verifyAuditIntegrity().isValid
+
+    // 44.8.3 P0-3: 3-Way Field Merge on .updated revert + same-field conflict warning + cascade warning
+    let w6MergeDir = tmp.appendingPathComponent("s44-w6-merge", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6MergeDir, withIntermediateDirectories: true)
+    let w6MergeStore = AppStore(
+        store: JSONFileStore(fileURL: w6MergeDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6MProj = w6MergeStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "三路合并测试案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6MNode = w6MergeStore.addNode(title: "合并节点", projectID: w6MProj.id)!
+    let originalEnd = w6MNode.end
+
+    // Edit #1: change notes only
+    var m1 = w6MergeStore.node(with: w6MNode.id)!
+    m1.notes = "第一次备注"
+    w6MergeStore.updateNode(m1)
+    let edit1Entry = w6MergeStore.auditStore.entries[0]
+
+    // Edit #2: change end date & status only
+    let laterEnd = originalEnd.addingTimeInterval(86400 * 5)
+    var m2 = w6MergeStore.node(with: w6MNode.id)!
+    m2.end = laterEnd
+    m2.status = .inProgress
+    w6MergeStore.updateNode(m2)
+
+    let mergeRes = w6MergeStore.revertAuditEntry(edit1Entry.id)
+    let mergedNode = w6MergeStore.node(with: w6MNode.id)!
+    let threeWayPreserveOK: Bool
+    if case .success(let mergeWarnings) = mergeRes {
+        threeWayPreserveOK = mergedNode.notes == nil
+            && mergedNode.end == laterEnd
+            && mergedNode.status == .inProgress
+            && mergeWarnings.isEmpty
+    } else {
+        threeWayPreserveOK = false
+    }
+
+    // Same-field conflict warning
+    var c1 = w6MergeStore.node(with: w6MNode.id)!
+    c1.notes = "冲突版本1"
+    w6MergeStore.updateNode(c1)
+    let conflictEntry = w6MergeStore.auditStore.entries[0]
+
+    var c2 = w6MergeStore.node(with: w6MNode.id)!
+    c2.notes = "冲突版本2"
+    w6MergeStore.updateNode(c2)
+
+    let conflictRes = w6MergeStore.revertAuditEntry(conflictEntry.id)
+    let conflictWarningOK: Bool
+    if case .success(let conflictWarnings) = conflictRes {
+        conflictWarningOK = w6MergeStore.node(with: w6MNode.id)?.notes == nil
+            && conflictWarnings.contains(where: { $0.contains("在此记录之后曾被再次修改") })
+    } else {
+        conflictWarningOK = false
+    }
+
+    // Cascade delete warning when reverting .created project that gained nodes/links afterward
+    let w6CasProj = w6MergeStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "级联警告案",
+            color: .green,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let casProjCreateEntry = w6MergeStore.auditStore.entries[0]
+    w6MergeStore.selectedNodeID = nil
+    let casN1 = w6MergeStore.addNode(title: "后续节点1", projectID: w6CasProj.id)!
+    w6MergeStore.selectedNodeID = nil
+    let casN2 = w6MergeStore.addNode(title: "后续节点2", projectID: w6CasProj.id)!
+    _ = w6MergeStore.addLink(sourceID: casN1.id, targetID: casN2.id, kind: .reference)!
+    let casRevertRes = w6MergeStore.revertAuditEntry(casProjCreateEntry.id)
+    let cascadeWarningOK: Bool
+    if case .success(let casWarnings) = casRevertRes {
+        cascadeWarningOK = casWarnings.contains(where: { $0.contains("后续新增的 2 个下属节点与 1 条关联连线") })
+            && w6MergeStore.project(with: w6CasProj.id) == nil
+    } else {
+        cascadeWarningOK = false
+    }
+    w6MergeStore.flushPendingSave()
+
+    // 44.8.4 P1-1: NodeLink endpoint diff ("关联端点")
+    w6MergeStore.selectedNodeID = nil
+    let linkNodeA = w6MergeStore.addNode(title: "端点甲", projectID: w6MProj.id)!
+    w6MergeStore.selectedNodeID = nil
+    let linkNodeB = w6MergeStore.addNode(title: "端点乙", projectID: w6MProj.id)!
+    w6MergeStore.selectedNodeID = nil
+    let linkNodeC = w6MergeStore.addNode(title: "端点丙", projectID: w6MProj.id)!
+    var mutableLink = w6MergeStore.addLink(sourceID: linkNodeA.id, targetID: linkNodeB.id, kind: .reference)!
+    mutableLink.sourceNodeID = linkNodeB.id
+    mutableLink.targetNodeID = linkNodeC.id
+    w6MergeStore.updateLink(mutableLink)
+    let linkUpdateEntry = w6MergeStore.auditStore.entries[0]
+    let endpointField = linkUpdateEntry.changes.first(where: { $0.entityType == .nodeLink })?.fieldChanges.first(where: { $0.fieldKey == "endpoints" })
+    let linkEndpointDiffOK = linkUpdateEntry.source == .editNodeLink
+        && endpointField?.fieldLabel == "关联端点"
+        && endpointField?.oldValue == "端点甲 → 端点乙"
+        && endpointField?.newValue == "端点乙 → 端点丙"
+
+    // 44.8.5 P1-2 & P0-5: No-op updateNode / saveProjectFromEditor does NOT push undoStack or wipe redoStack + sanitized export
+    var nForRedo = w6MergeStore.node(with: linkNodeA.id)!
+    nForRedo.title = "端点甲_改"
+    w6MergeStore.updateNode(nForRedo)
+    w6MergeStore.undo()
+    let undoDepthBeforeNoOp = w6MergeStore.undoStack.count
+    let redoDepthBeforeNoOp = w6MergeStore.redoStack.count
+    let liveNodeA = w6MergeStore.node(with: linkNodeA.id)!
+    w6MergeStore.updateNode(liveNodeA)
+    let liveMProj = w6MergeStore.project(with: w6MProj.id)!
+    _ = w6MergeStore.saveProjectFromEditor(
+        existingProjectID: liveMProj.id,
+        input: ProjectEditorInput(
+            name: liveMProj.name,
+            color: liveMProj.color,
+            customColorHex: liveMProj.customColorHex,
+            caseNumber: liveMProj.caseNumber,
+            court: liveMProj.court,
+            parties: [],
+            blueprintID: nil,
+            folderPath: liveMProj.folderPath,
+            folderBookmarkData: liveMProj.folderBookmarkData,
+            isArchived: liveMProj.isArchived
+        )
+    )
+    let noOpUndoPreservedOK = redoDepthBeforeNoOp > 0
+        && w6MergeStore.undoStack.count == undoDepthBeforeNoOp
+        && w6MergeStore.redoStack.count == redoDepthBeforeNoOp
+
+    let exportedData = try! w6MergeStore.auditStore.exportEntriesJSON()
+    let exportedEntries = try! JSONDecoder().decode([AuditLogEntry].self, from: exportedData)
+    let exportSanitizedOK = !exportedEntries.isEmpty
+        && exportedEntries.flatMap(\.changes).allSatisfy { $0.beforeJSON == nil && $0.afterJSON == nil }
+
+    // 44.8.6 P2-3(2): pruneOldEntries preserves original sequence and recordHash of surviving entries
+    let w6PruneDir = tmp.appendingPathComponent("s44-w6-prune", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6PruneDir, withIntermediateDirectories: true)
+    let w6PruneStore = AppStore(
+        store: JSONFileStore(fileURL: w6PruneDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6PProj = w6PruneStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "裁剪保号案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6PNode = w6PruneStore.addNode(title: "裁剪节点", projectID: w6PProj.id)!
+    for idx in 1...15 {
+        var pn = w6PruneStore.node(with: w6PNode.id)!
+        pn.title = "裁剪节点_\(idx)"
+        w6PruneStore.updateNode(pn)
+    }
+    let expectedSurvivors = Array(w6PruneStore.auditStore.entries.prefix(5)).map { ($0.id, $0.sequence, $0.recordHash) }
+    let prunedImmCount = w6PruneStore.pruneAuditHistory(keepingMaxEntries: 5)
+    w6PruneStore.flushPendingAudit()
+    let actualSurvivors = w6PruneStore.auditStore.entries.map { ($0.id, $0.sequence, $0.recordHash) }
+    let pruneVerifyImm = w6PruneStore.verifyAuditIntegrity()
+    let pruneImmutableOK = prunedImmCount > 0
+        && pruneVerifyImm.isValid
+        && actualSurvivors.count == expectedSurvivors.count
+        && zip(expectedSurvivors, actualSurvivors).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2 }
+
+    // 44.8.7 P2-3(3): OperatorIdentity.makeInitials, sanitizeSystemFullName, & roleSuggestions(for:)
+    let operatorRulesOK = OperatorIdentity.makeInitials(from: "@张律师") == "张"
+        && OperatorIdentity.makeInitials(from: "alex 王明") == "王"
+        && OperatorIdentity.makeInitials(from: "@alice") == "A"
+        && OperatorIdentity.sanitizeSystemFullName("张三的Mac") == "办案人员"
+        && OperatorIdentity.roleSuggestions(for: .engineering).contains("技术负责人")
+        && OperatorIdentity.roleSuggestions(for: .legal).contains("主办律师")
+
+    check("44.8 Wave 6A 回归：批注脱敏、中段损坏修复、三路外科合并+冲突/级联警告、连线端点差异、零差不压撤销栈、裁剪保号及人员缩写",
+          w6AnnotationScrubbedOK && w6MidCorruptSurvivesReloadOK
+          && threeWayPreserveOK && conflictWarningOK && cascadeWarningOK
+          && linkEndpointDiffOK && noOpUndoPreservedOK && exportSanitizedOK
+          && pruneImmutableOK && operatorRulesOK)
+
+    // 44.9 Wave 6C Regression Checks (P1-1, P1-2, P2-1; P1-4 openActivityLog + AppView.activity wired in Step 4)
+    // 44.9.1 P1-1: pruneAuditHistory(keepingMaxEntries: 0) -> addNode + addAuditAnnotation + redactProjectAuditHistory + reload
+    let w6cPrune0Dir = tmp.appendingPathComponent("s44-w6c-prune0", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6cPrune0Dir, withIntermediateDirectories: true)
+    let w6cPrune0DataURL = w6cPrune0Dir.appendingPathComponent("data.json")
+    let w6cPrune0Store = AppStore(
+        store: JSONFileStore(fileURL: w6cPrune0DataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6cPrune0Proj = w6cPrune0Store.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "零保留裁剪案",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    _ = w6cPrune0Store.addNode(title: "裁剪前节点", projectID: w6cPrune0Proj.id)!
+    let pruned0Count = w6cPrune0Store.pruneAuditHistory(keepingMaxEntries: 0)
+    let postPrune0Valid = w6cPrune0Store.verifyAuditIntegrity().isValid
+    w6cPrune0Store.selectedNodeID = nil
+    _ = w6cPrune0Store.addNode(title: "裁剪归零后节点", projectID: w6cPrune0Proj.id)!
+    let postPrune0Entry = w6cPrune0Store.auditStore.entries.first!
+    let postPrune0AnnOK = w6cPrune0Store.addAuditAnnotation(entryID: postPrune0Entry.id, note: "归零后批注")
+    let postPrune0Redacted = w6cPrune0Store.redactProjectAuditHistory(projectID: w6cPrune0Proj.id)
+    w6cPrune0Store.flushPendingAudit()
+    let w6cPrune0Reload = AppStore(store: JSONFileStore(fileURL: w6cPrune0DataURL), useSeedOnly: false)
+    let w6cPrune0ReloadVerify = w6cPrune0Reload.verifyAuditIntegrity()
+    let w6cPrune0ChainOK = pruned0Count >= 2
+        && postPrune0Valid
+        && postPrune0AnnOK
+        && postPrune0Redacted == 1
+        && w6cPrune0Store.verifyAuditIntegrity().isValid
+        && w6cPrune0ReloadVerify.isValid
+        && w6cPrune0Reload.auditStore.entries.count == 1
+        && w6cPrune0Reload.auditStore.entries.first?.isRedacted == true
+        && w6cPrune0Reload.auditStore.prunedEntryCountTotal == pruned0Count
+
+    // 44.9.2 P1-2: 3-way Project revert where Entry #1 changed folderBookmarkData on "/Cases/A" and Entry #2 cleared folderPath = nil
+    let w6cDir = tmp.appendingPathComponent("s44-w6c-revert", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6cDir, withIntermediateDirectories: true)
+    let w6cStore = AppStore(
+        store: JSONFileStore(fileURL: w6cDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6cFolderProj = w6cStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "书签防泄漏案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: "/Cases/A",
+            folderBookmarkData: Data("bm1".utf8),
+            isArchived: false
+        )
+    )!
+    _ = w6cStore.saveProjectFromEditor(
+        existingProjectID: w6cFolderProj.id,
+        input: ProjectEditorInput(
+            name: "书签防泄漏案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: "/Cases/A",
+            folderBookmarkData: Data("bm2".utf8),
+            isArchived: false,
+            extraNote: "更新书签版本"
+        )
+    )!
+    let w6cBookmarkEntry1 = w6cStore.auditStore.entries[0]
+    _ = w6cStore.saveProjectFromEditor(
+        existingProjectID: w6cFolderProj.id,
+        input: ProjectEditorInput(
+            name: "书签防泄漏案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            extraNote: "更新书签版本"
+        )
+    )!
+    let w6cFolderRevertRes = w6cStore.revertAuditEntry(w6cBookmarkEntry1.id)
+    let w6cFolderAfter = w6cStore.project(with: w6cFolderProj.id)
+    let w6cBookmarkGuardOK: Bool
+    if case .success = w6cFolderRevertRes {
+        w6cBookmarkGuardOK = w6cFolderAfter?.folderPath == nil
+            && w6cFolderAfter?.folderBookmarkData == nil
+            && w6cFolderAfter?.extraNote == nil
+    } else {
+        w6cBookmarkGuardOK = false
+    }
+
+    // 44.9.3 P2-1: 3-way Project revert where reverting parties invalidates live handler's representedPartyPersonId
+    let w6cPartyP = w6cStore.addPerson(name: "乙当事人", kind: .legalEntity)
+    let w6cLawyerL = w6cStore.addPerson(name: "陈律师", kind: .lawyer)
+    let w6cRepProj = w6cStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "代理绑定兼容案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: w6cPartyP.id, newPersonName: nil, role: .plaintiff, side: .ours),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: w6cLawyerL.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyPersonId: nil
+                ),
+            ]
+        )
+    )!
+    _ = w6cStore.saveProjectFromEditor(
+        existingProjectID: w6cRepProj.id,
+        input: ProjectEditorInput(
+            name: "代理绑定兼容案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: w6cPartyP.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: w6cLawyerL.id,
+                    newPersonName: nil,
+                    role: .ourLawyer,
+                    representedPartyPersonId: nil
+                ),
+            ]
+        )
+    )!
+    let w6cPartiesFlipEntry = w6cStore.auditStore.entries[0]
+    _ = w6cStore.saveProjectFromEditor(
+        existingProjectID: w6cRepProj.id,
+        input: ProjectEditorInput(
+            name: "代理绑定兼容案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: w6cPartyP.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: w6cLawyerL.id,
+                    newPersonName: nil,
+                    role: .opposingLawyer,
+                    representedPartyPersonId: w6cPartyP.id
+                ),
+            ]
+        )
+    )!
+    let w6cRepRevertRes = w6cStore.revertAuditEntry(w6cPartiesFlipEntry.id)
+    let w6cRepAfter = w6cStore.project(with: w6cRepProj.id)
+    let w6cRepHandlerAfter = w6cRepAfter?.handlers.first(where: { $0.personId == w6cLawyerL.id })
+    let w6cRepPartyAfter = w6cRepAfter?.parties.first(where: { $0.personId == w6cPartyP.id })
+    let w6cRepCompatWarningOK: Bool
+    if case .success(let repWarnings) = w6cRepRevertRes {
+        w6cRepCompatWarningOK = w6cRepHandlerAfter?.representedPartyPersonId == nil
+            && w6cRepHandlerAfter?.role == .opposingLawyer
+            && w6cRepPartyAfter?.side == .ours
+            && repWarnings.contains("「代理绑定兼容案」中部分代理律师的委托当事人阵营已变动或移除，已自动解除不兼容的代理绑定")
+    } else {
+        w6cRepCompatWarningOK = false
+    }
+    // 44.9.4 P1-4: openActivityLog increments activityNavigationToken on repeated calls with identical parameters
+    let navToken0 = w6cStore.activityNavigationToken
+    w6cStore.requestReturnToWorkspace = true
+    w6cStore.openActivityLog(projectID: w6cRepProj.id, entityID: nil, highlightEntryID: w6cPartiesFlipEntry.id)
+    let navToken1 = w6cStore.activityNavigationToken
+    let navClearedReturn1 = !w6cStore.requestReturnToWorkspace && w6cStore.requestedView == .activity
+    w6cStore.openActivityLog(projectID: w6cRepProj.id, entityID: nil, highlightEntryID: w6cPartiesFlipEntry.id)
+    let navToken2 = w6cStore.activityNavigationToken
+    let w6cNavTokenOK = navToken1 == navToken0 &+ 1
+        && navToken2 == navToken0 &+ 2
+        && navClearedReturn1
+        && !w6cStore.requestReturnToWorkspace
+    w6cStore.flushPendingSave()
+
+    check("44.9 Wave 6C 回归：零保留检查点续链、卷宗书签空路径防泄漏、代理绑定不兼容解除警告及重复导航令牌递增",
+          w6cPrune0ChainOK && w6cBookmarkGuardOK && w6cRepCompatWarningOK && w6cNavTokenOK)
+
+    // 44.10 Wave 6D Regression Checks (P1-1, P2-3)
+    // 44.10.1 deleteProject(secretID) + redactProjectAuditHistory(projectID: secretID) + undo()
+    let w6dDir = tmp.appendingPathComponent("s44-w6d-redact-undo", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6dDir, withIntermediateDirectories: true)
+    let w6dDataURL = w6dDir.appendingPathComponent("data.json")
+    let w6dLogURL = w6dDir.appendingPathComponent("activity-log.jsonl")
+    let w6dStore = AppStore(
+        store: JSONFileStore(fileURL: w6dDataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6dKeepProj = w6dStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "普通留存案_W6D",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6dSecretProj = w6dStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "绝密特级并购案_W6D",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: "W6D-SECRET-001",
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6dSecretNode1 = w6dStore.addNode(title: "绝密节点一_W6D", projectID: w6dSecretProj.id)!
+    let w6dSecretNode2 = w6dStore.addNode(title: "绝密节点二_W6D", projectID: w6dSecretProj.id)!
+    _ = w6dStore.addLink(sourceID: w6dSecretNode1.id, targetID: w6dSecretNode2.id, kind: .dependency)
+    w6dStore.selectedNodeID = nil
+    w6dStore.activityFilterProjectID = w6dSecretProj.id
+    w6dStore.activityFilterEntityID = w6dSecretNode1.id
+    w6dStore.activityHighlightEntryID = w6dStore.auditStore.entries.first?.id
+
+    w6dStore.deleteProject(w6dSecretProj.id)
+    let w6dRedactedCount = w6dStore.redactProjectAuditHistory(projectID: w6dSecretProj.id)
+    let w6dFilterClearedOnDeleteRedact = w6dStore.activityFilterProjectID == nil
+        && w6dStore.activityFilterEntityID == nil
+        && w6dStore.activityHighlightEntryID == nil
+
+    // 尝试连续 undo() 验证绝密案件、节点与连线快照已被彻底清除，绝不可复活或再次写入明文
+    while w6dStore.canUndo {
+        w6dStore.undo()
+    }
+    w6dStore.flushPendingAudit()
+    let w6dDiskAfterUndo = try! String(contentsOf: w6dLogURL, encoding: .utf8)
+    let w6dReloaded = AppStore(store: JSONFileStore(fileURL: w6dDataURL), useSeedOnly: false)
+    let w6dRedactUndoOK = w6dRedactedCount >= 4
+        && w6dFilterClearedOnDeleteRedact
+        && w6dStore.project(with: w6dSecretProj.id) == nil
+        && w6dStore.node(with: w6dSecretNode1.id) == nil
+        && w6dStore.node(with: w6dSecretNode2.id) == nil
+        && !w6dDiskAfterUndo.contains("绝密特级并购案_W6D")
+        && !w6dDiskAfterUndo.contains("绝密节点一_W6D")
+        && !w6dDiskAfterUndo.contains("W6D-SECRET-001")
+        && w6dStore.verifyAuditIntegrity().isValid
+        && w6dReloaded.verifyAuditIntegrity().isValid
+        && w6dReloaded.project(with: w6dSecretProj.id) == nil
+        && w6dKeepProj.name == "普通留存案_W6D"
+
+    // 44.10.2 resetToEmptyWorkspace() clears activityFilterProjectID, activityFilterEntityID, activityHighlightEntryID
+    let w6dResetStore = AppStore(useSeedOnly: true, nowProvider: { anchorNow })
+    let w6dResetProj = w6dResetStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "重置清筛测试案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6dResetNode = w6dResetStore.addNode(title: "重置测试节点", projectID: w6dResetProj.id)!
+    w6dResetStore.activityFilterProjectID = w6dResetProj.id
+    w6dResetStore.activityFilterEntityID = w6dResetNode.id
+    w6dResetStore.activityHighlightEntryID = w6dResetStore.auditStore.entries.first?.id
+    w6dResetStore.resetToEmptyWorkspace()
+    let w6dResetClearsFiltersOK = w6dResetStore.activityFilterProjectID == nil
+        && w6dResetStore.activityFilterEntityID == nil
+        && w6dResetStore.activityHighlightEntryID == nil
+
+    // 44.10.3 programmatic zero-diff updateNode(unchangedNode, debounced: true) preserves existing redoStack
+    let w6dZeroDiffStore = AppStore(useSeedOnly: true, nowProvider: { anchorNow })
+    let w6dZeroProj = w6dZeroDiffStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "零差防抖重做栈保护案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    var w6dZeroNode = w6dZeroDiffStore.addNode(title: "原节点标题", projectID: w6dZeroProj.id)!
+    w6dZeroNode.title = "修改后节点标题"
+    w6dZeroDiffStore.updateNode(w6dZeroNode, debounced: false)
+    w6dZeroDiffStore.undo()
+    let redoCountBefore = w6dZeroDiffStore.redoStack.count
+    let auditCountBefore = w6dZeroDiffStore.auditStore.entries.count
+    let unchangedSnapshotNode = w6dZeroDiffStore.node(with: w6dZeroNode.id)!
+    w6dZeroDiffStore.updateNode(unchangedSnapshotNode, debounced: true)
+    let redoCountAfter = w6dZeroDiffStore.redoStack.count
+    let auditCountAfter = w6dZeroDiffStore.auditStore.entries.count
+    w6dZeroDiffStore.redo()
+    let w6dZeroDiffPreservesRedoOK = redoCountBefore == 1
+        && redoCountAfter == 1
+        && auditCountAfter == auditCountBefore
+        && w6dZeroDiffStore.node(with: w6dZeroNode.id)?.title == "修改后节点标题"
+
+    // 44.10.4 live-project redaction purges resolveAlert / updatePerson / saveCaseSelectionGroup undo snapshots
+    let w6dLiveDir = tmp.appendingPathComponent("s44-w6d-live-redact-undo", isDirectory: true)
+    try! FileManager.default.createDirectory(at: w6dLiveDir, withIntermediateDirectories: true)
+    let w6dLiveDataURL = w6dLiveDir.appendingPathComponent("data.json")
+    let w6dLiveLogURL = w6dLiveDir.appendingPathComponent("activity-log.jsonl")
+    let w6dLiveStore = AppStore(
+        store: JSONFileStore(fileURL: w6dLiveDataURL),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let w6dLiveSecretProj = w6dLiveStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "在办绝密案_W6D_Live",
+            color: .orange,
+            customColorHex: nil,
+            caseNumber: "W6D-LIVE-001",
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(
+                    existingPersonID: nil,
+                    newPersonName: "绝密当事人原名_W6D",
+                    role: .plaintiff,
+                    side: .ours
+                )
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let w6dLivePartyPersonID = w6dLiveSecretProj.parties.first!.personId
+    let w6dLiveSrcNode = w6dLiveStore.addNode(title: "在办绝密上游节点_W6D", projectID: w6dLiveSecretProj.id)!
+    w6dLiveStore.selectedNodeID = nil
+    let w6dLiveDstNode = w6dLiveStore.addNode(title: "在办绝密下游节点_W6D", projectID: w6dLiveSecretProj.id)!
+    let w6dLiveAlertLink = w6dLiveStore.addLink(
+        sourceID: w6dLiveSrcNode.id,
+        targetID: w6dLiveDstNode.id,
+        kind: .dependency,
+        notifyOnSourceDone: true
+    )!
+    w6dLiveStore.setStatus(w6dLiveSrcNode.id, .done)
+    let w6dLiveAlertID = w6dLiveStore.data.triggeredAlerts.first(where: { $0.linkID == w6dLiveAlertLink.id })!.id
+    w6dLiveStore.resolveAlert(w6dLiveAlertID)
+    w6dLiveStore.updatePerson(
+        id: w6dLivePartyPersonID,
+        name: "绝密当事人改名_W6D",
+        kind: .legalEntity,
+        phone: "13900001111",
+        note: "绝密人员备注_W6D"
+    )
+    w6dLiveStore.toggleCaseSelection(w6dLiveSecretProj.id)
+    let w6dLiveSavedGroup = w6dLiveStore.saveCaseSelectionGroup(name: "绝密聚焦组_W6D")
+    let w6dLivePreRedactUndoCount = w6dLiveStore.undoStack.count
+
+    let w6dLiveRedactedCount = w6dLiveStore.redactProjectAuditHistory(projectID: w6dLiveSecretProj.id)
+    let w6dLivePostRedactUndoCount = w6dLiveStore.undoStack.count
+    while w6dLiveStore.canUndo {
+        w6dLiveStore.undo()
+    }
+    w6dLiveStore.flushPendingAudit()
+    let w6dLiveDiskAfterUndo = try! String(contentsOf: w6dLiveLogURL, encoding: .utf8)
+    let w6dLiveReloaded = AppStore(store: JSONFileStore(fileURL: w6dLiveDataURL), useSeedOnly: false)
+    let w6dLiveRedactOK = w6dLiveSavedGroup != nil
+        && w6dLivePreRedactUndoCount >= 6
+        && w6dLivePostRedactUndoCount == 0
+        && w6dLiveRedactedCount >= 6
+        && w6dLiveStore.project(with: w6dLiveSecretProj.id) != nil
+        && w6dLiveStore.data.triggeredAlerts.first(where: { $0.id == w6dLiveAlertID })?.isResolved == true
+        && w6dLiveStore.person(id: w6dLivePartyPersonID)?.name == "绝密当事人改名_W6D"
+        && !w6dLiveDiskAfterUndo.contains("绝密当事人原名_W6D")
+        && !w6dLiveDiskAfterUndo.contains("绝密当事人改名_W6D")
+        && !w6dLiveDiskAfterUndo.contains("绝密人员备注_W6D")
+        && !w6dLiveDiskAfterUndo.contains("绝密聚焦组_W6D")
+        && !w6dLiveDiskAfterUndo.contains("在办绝密案_W6D_Live")
+        && w6dLiveStore.verifyAuditIntegrity().isValid
+        && w6dLiveReloaded.verifyAuditIntegrity().isValid
+
+    check("44.10 Wave 6D 回归：脱敏防撤销复活与清筛、工作区重置清空操作记录筛选、程序零差防抖不清空重做栈、在办项目脱敏清除告警/人员/案件组撤销栈",
+          w6dRedactUndoOK && w6dResetClearsFiltersOK && w6dZeroDiffPreservesRedoOK && w6dLiveRedactOK)
+
+    // 44.11 v0.6.0 commitNewNodeDraft Atomic Audit Transaction (.createNode + .createChildNode) & Pure-UI Isolation
+    let draftDir = tmp.appendingPathComponent("s44-draft-audit", isDirectory: true)
+    try! FileManager.default.createDirectory(at: draftDir, withIntermediateDirectories: true)
+    let draftStore = AppStore(
+        store: JSONFileStore(fileURL: draftDir.appendingPathComponent("data.json")),
+        useSeedOnly: false,
+        nowProvider: { anchorNow }
+    )
+    let draftProj = draftStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "草稿原子审计案",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let predNode = draftStore.addNode(title: "前置主节点", projectID: draftProj.id)!
+    draftStore.flushPendingSave()
+
+    // Pure UI actions must emit 0 audit entries
+    let auditBeforeUI = draftStore.auditStore.entries.count
+    draftStore.selectedNodeID = predNode.id
+    _ = draftStore.requestNewNode(projectID: draftProj.id)
+    draftStore.showFeedback(icon: "info.circle", message: "纯UI提示")
+    draftStore.cancelNewNodeDraft()
+    draftStore.dismissFeedback()
+    let pureUINoAuditOK = draftStore.auditStore.entries.count == auditBeforeUI
+
+    // Atomic .createNode with predecessor dependency link
+    draftStore.selectedNodeID = predNode.id
+    _ = draftStore.requestNewNode(projectID: draftProj.id)
+    var rootDraft = draftStore.pendingNewNodeDraft!
+    rootDraft.title = "提交新节点"
+    rootDraft.deadlineKind = .statutory
+    rootDraft.linkToPredecessor = true
+    let committedRoot = draftStore.commitNewNodeDraft(rootDraft)
+    let rootEntry = draftStore.auditStore.entries.first
+    let rootAtomicOK = committedRoot != nil
+        && draftStore.auditStore.entries.count == auditBeforeUI + 1
+        && rootEntry?.source == .createNode
+        && rootEntry?.changes.contains(where: { $0.entityType == .node && $0.entityID == committedRoot?.id }) == true
+        && rootEntry?.changes.contains(where: { $0.entityType == .nodeLink }) == true
+
+    // Atomic .createChildNode when parentID != nil
+    let auditBeforeChildDraft = draftStore.auditStore.entries.count
+    _ = draftStore.requestNewNode(projectID: draftProj.id, parent: predNode, kind: .branch)
+    var childDraft = draftStore.pendingNewNodeDraft!
+    childDraft.title = "提交子分支"
+    let committedChild = draftStore.commitNewNodeDraft(childDraft)
+    let childEntry = draftStore.auditStore.entries.first
+    let childAtomicOK = committedChild != nil
+        && committedChild?.parentID == predNode.id
+        && draftStore.auditStore.entries.count == auditBeforeChildDraft + 1
+        && childEntry?.source == .createChildNode
+        && childEntry?.changes.contains(where: { $0.entityType == .node && $0.entityID == committedChild?.id }) == true
+    draftStore.flushPendingSave()
+
+    check("44.11 v0.6.0 新建节点草稿：纯 UI 操作零审计日志，commitNewNodeDraft 原子产出单条 .createNode（含先决连线）与 .createChildNode 审计记录",
+          pureUINoAuditOK && rootAtomicOK && childAtomicOK)
+
+    // Section 45: Wave C — mergePerson & debounced updatePerson
+    let mergeDir = tmp.appendingPathComponent("s45-merge-person", isDirectory: true)
+    try! FileManager.default.createDirectory(at: mergeDir, withIntermediateDirectories: true)
+    var mergeClock = anchorNow
+    let mergeDataURL = mergeDir.appendingPathComponent("data.json")
+    let mergeStore = AppStore(
+        store: JSONFileStore(fileURL: mergeDataURL),
+        useSeedOnly: false,
+        nowProvider: { mergeClock }
+    )
+    let targetPerson = mergeStore.addPerson(
+        name: "华盛建筑集团有限公司",
+        kind: .legalEntity,
+        phone: nil,
+        note: "总包方",
+        lawFirm: nil,
+        aliases: ["华盛集团"]
+    )
+    let sourcePerson = mergeStore.addPerson(
+        name: "华盛建工",
+        kind: .legalEntity,
+        phone: "13800138000",
+        note: "历史简称",
+        lawFirm: nil,
+        aliases: ["华盛集团", "HSJG"]
+    )
+    let lawyerPerson = mergeStore.addPerson(
+        name: "陈律师",
+        kind: .lawyer,
+        lawFirm: "金禾所"
+    )
+    let thirdPerson = mergeStore.addPerson(name: "王总", kind: .natural)
+
+    // 45.1 debounced updatePerson coalescing
+    let auditBeforeDebouncedEdit = mergeStore.auditStore.entries.count
+    mergeStore.updatePerson(
+        id: lawyerPerson.id,
+        name: "陈律师",
+        kind: .lawyer,
+        phone: "13911112222",
+        note: "第一版",
+        lawFirm: "金禾所",
+        aliases: [],
+        debounced: true
+    )
+    mergeClock = mergeClock.addingTimeInterval(0.2)
+    mergeStore.updatePerson(
+        id: lawyerPerson.id,
+        name: "陈律师",
+        kind: .lawyer,
+        phone: "13911112222",
+        note: "第二版",
+        lawFirm: "金禾律所",
+        aliases: ["陈律"],
+        debounced: true
+    )
+    mergeStore.flushPendingSave()
+    let reloadedAfterDebounce = try! JSONFileStore(fileURL: mergeDataURL).load()!
+    let debouncedPersonOK = mergeStore.auditStore.entries.count == auditBeforeDebouncedEdit + 1
+        && reloadedAfterDebounce.persons.first(where: { $0.id == lawyerPerson.id })?.note == "第二版"
+        && reloadedAfterDebounce.persons.first(where: { $0.id == lawyerPerson.id })?.lawFirm == "金禾律所"
+    check("45.1 updatePerson(debounced: true) 合并防抖审计并经 flushPendingSave 持久化", debouncedPersonOK)
+
+    // Setup projects & relations referencing both sourcePerson and targetPerson
+    let mergeProj1 = mergeStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "合并测试案一",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: targetPerson.id, newPersonName: nil, role: nil, side: .ours),
+                ProjectEditorPartyInput(existingPersonID: sourcePerson.id, newPersonName: nil, role: .plaintiff, side: nil),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: lawyerPerson.id,
+                    role: .ourLawyer,
+                    note: "主办",
+                    representedPartyPersonId: sourcePerson.id
+                ),
+                ProjectEditorHandlerInput(
+                    existingPersonID: sourcePerson.id,
+                    role: .internalContact,
+                    note: "旧对接"
+                ),
+            ]
+        )
+    )!
+    let mergeProj2 = mergeStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "合并测试案二",
+            color: .teal,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [
+                ProjectEditorPartyInput(existingPersonID: sourcePerson.id, newPersonName: nil, role: .defendant, side: .opposing),
+            ],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false,
+            handlerInputs: [
+                ProjectEditorHandlerInput(
+                    existingPersonID: lawyerPerson.id,
+                    role: .opposingLawyer,
+                    representedPartyPersonId: sourcePerson.id
+                ),
+            ]
+        )
+    )!
+
+    _ = mergeStore.addRelation(fromId: thirdPerson.id, toId: sourcePerson.id, type: .legalRepresentative, note: "来源备注")
+    _ = mergeStore.addRelation(fromId: thirdPerson.id, toId: targetPerson.id, type: .legalRepresentative, note: nil)
+    _ = mergeStore.addRelation(fromId: sourcePerson.id, toId: targetPerson.id, type: .other, note: "自关联应移除")
+
+    mergeStore.selectedPersonID = sourcePerson.id
+    mergeStore.caseFilter.personIDs = [sourcePerson.id]
+    mergeStore.relationFocus = .person(sourcePerson.id)
+
+    let mergedOK = mergeStore.mergePerson(sourceID: sourcePerson.id, into: targetPerson.id)
+    let updatedTarget = mergeStore.person(id: targetPerson.id)
+    let updatedProj1 = mergeStore.project(with: mergeProj1.id)!
+    let updatedProj2 = mergeStore.project(with: mergeProj2.id)!
+    let migratedRels = mergeStore.relations(forPerson: targetPerson.id)
+    let mergeEntry = mergeStore.auditStore.entries.first
+
+    let metadataMergedOK = mergedOK
+        && mergeStore.person(id: sourcePerson.id) == nil
+        && updatedTarget?.aliases == ["华盛集团", "华盛建工", "HSJG"]
+        && updatedTarget?.phone == "13800138000"
+        && updatedTarget?.note == "总包方\n历史简称"
+    let projectsMigratedOK = updatedProj1.parties.count == 1
+        && updatedProj1.parties[0].personId == targetPerson.id
+        && updatedProj1.parties[0].role == .plaintiff
+        && updatedProj1.parties[0].side == .ours
+        && updatedProj1.handlers.first(where: { $0.personId == lawyerPerson.id })?.representedPartyPersonId == targetPerson.id
+        && updatedProj1.handlers.contains(where: { $0.personId == targetPerson.id && $0.role == .internalContact })
+        && updatedProj2.parties.count == 1
+        && updatedProj2.parties[0].personId == targetPerson.id
+        && updatedProj2.handlers.first(where: { $0.personId == lawyerPerson.id })?.representedPartyPersonId == targetPerson.id
+    let relationsAndFocusOK = migratedRels.count == 1
+        && migratedRels[0].fromId == thirdPerson.id
+        && migratedRels[0].toId == targetPerson.id
+        && migratedRels[0].note == "来源备注"
+        && mergeStore.selectedPersonID == targetPerson.id
+        && mergeStore.caseFilter.personIDs == [targetPerson.id]
+        && mergeStore.relationFocus == .person(targetPerson.id)
+        && mergeEntry?.source == .mergePerson
+    check("45.2 mergePerson 无损合并元数据、案件引用去重、关系去自环/去重、UI焦点与 .mergePerson 审计",
+          metadataMergedOK && projectsMigratedOK && relationsAndFocusOK)
+
+    // 45.3 Undo restores sourcePerson, projects, and relations
+    mergeStore.undo()
+    let undoMergedOK = mergeStore.person(id: sourcePerson.id) != nil
+        && mergeStore.person(id: targetPerson.id)?.aliases == ["华盛集团"]
+        && mergeStore.project(with: mergeProj1.id)?.parties.count == 2
+        && mergeStore.project(with: mergeProj2.id)?.parties.first?.personId == sourcePerson.id
+        && mergeStore.data.personRelations.count == 3
+    check("45.3 mergePerson 支持 ⌘Z 单帧原子撤销恢复", undoMergedOK)
+
+    // 45.4 外科手术式 .mergePerson 选择性还原：保留合并后新增的 Party C、案件改名与目标人员新增别名
+    let partyCPerson = mergeStore.addPerson(name: "丙第三人公司", kind: .legalEntity)
+    _ = mergeStore.mergePerson(sourceID: sourcePerson.id, into: targetPerson.id)
+    let surgicalMergeEntryID = mergeStore.auditStore.entries.first!.id
+
+    // 合并后为 targetPerson 追加一个新别名，测试 3-way alias 合并保留后续别名
+    if let liveTarget = mergeStore.person(id: targetPerson.id) {
+        mergeStore.updatePerson(
+            id: liveTarget.id,
+            name: liveTarget.name,
+            kind: liveTarget.kind,
+            phone: liveTarget.phone,
+            note: liveTarget.note,
+            lawFirm: liveTarget.lawFirm,
+            aliases: liveTarget.aliases + ["后期新别名"],
+            debounced: false
+        )
+    }
+
+    // 在 mergeProj2（合并前仅有 sourcePerson）上新增 Party C 并修改 Project.name
+    let liveProj2BeforeRevert = mergeStore.project(with: mergeProj2.id)!
+    let updatedPartyInputs = liveProj2BeforeRevert.parties.map {
+        ProjectEditorPartyInput(existingPersonID: $0.personId, newPersonName: nil, role: $0.role, side: $0.side)
+    } + [
+        ProjectEditorPartyInput(existingPersonID: partyCPerson.id, newPersonName: nil, role: .thirdParty, side: .ours),
+    ]
+    let updatedHandlerInputs = liveProj2BeforeRevert.handlers.map {
+        ProjectEditorHandlerInput(
+            existingPersonID: $0.personId,
+            newPersonName: nil,
+            role: $0.role,
+            note: $0.note,
+            representedPartyPersonId: $0.representedPartyPersonId
+        )
+    }
+    _ = mergeStore.saveProjectFromEditor(
+        existingProjectID: mergeProj2.id,
+        input: ProjectEditorInput(
+            name: "合并测试案二_最新名称",
+            color: liveProj2BeforeRevert.color,
+            customColorHex: liveProj2BeforeRevert.customColorHex,
+            caseNumber: liveProj2BeforeRevert.caseNumber,
+            court: liveProj2BeforeRevert.court,
+            parties: updatedPartyInputs,
+            blueprintID: nil,
+            folderPath: liveProj2BeforeRevert.folderPath,
+            folderBookmarkData: liveProj2BeforeRevert.folderBookmarkData,
+            isArchived: liveProj2BeforeRevert.isArchived,
+            handlerInputs: updatedHandlerInputs
+        )
+    )
+
+    let mergeSurgicalRevertRes = mergeStore.revertAuditEntry(surgicalMergeEntryID)
+    let revertedTargetPerson = mergeStore.person(id: targetPerson.id)
+    let revertedProj2 = mergeStore.project(with: mergeProj2.id)
+    let revertedProj1 = mergeStore.project(with: mergeProj1.id)
+    let mergeSurgicalRevertOK = (try? mergeSurgicalRevertRes.get()) != nil
+        && mergeStore.person(id: sourcePerson.id) != nil
+        && revertedTargetPerson?.aliases == ["华盛集团", "后期新别名"]
+        && revertedProj2?.name == "合并测试案二_最新名称"
+        && (revertedProj2?.parties.contains(where: { $0.personId == sourcePerson.id }) ?? false)
+        && (revertedProj2?.parties.contains(where: { $0.personId == partyCPerson.id }) ?? false)
+        && !(revertedProj2?.parties.contains(where: { $0.personId == targetPerson.id }) ?? true)
+        && revertedProj2?.handlers.first(where: { $0.personId == lawyerPerson.id })?.representedPartyPersonId == sourcePerson.id
+        && revertedProj1?.parties.count == 2
+        && mergeStore.data.personRelations.count == 3
+    check("45.4 .mergePerson 外科手术式选择性还原：恢复源人员与关系、保留后续 Party C/新案名/新别名", mergeSurgicalRevertOK)
+
+    // 46. Wave D：CaseDossierInspector 状态流、案件置顶、SavedCaseGroup 完整生命周期
+    let waveDDir = tmp.appendingPathComponent("s46-wave-d", isDirectory: true)
+    try! FileManager.default.createDirectory(at: waveDDir, withIntermediateDirectories: true)
+    let waveDStore = AppStore(
+        store: JSONFileStore(fileURL: waveDDir.appendingPathComponent("data.json")),
+        useSeedOnly: true
+    )
+
+    let dProjA = AppData.huashengProjectID
+    let dProjB = AppData.dingtaiProjectID
+    let dProjC = AppData.xingheProjectID
+    let dNodeA = AppData.SeedIDs.huashengJudgment
+
+    waveDStore.selectedNodeID = dNodeA
+    waveDStore.openCaseDossier(dProjA)
+    let dossierOpenOK = waveDStore.isInspectorOpen
+        && waveDStore.dossierProjectID == dProjA
+        && waveDStore.selectedNodeID == nil
+    waveDStore.focusSingleCase(dProjB)
+    let dossierLiveSwitchOK = waveDStore.dossierProjectID == dProjB
+    waveDStore.selectedNodeID = dNodeA
+    let dossierToNodeOK = waveDStore.selectedNodeID == dNodeA
+        && waveDStore.dossierProjectID == nil
+        && waveDStore.isInspectorOpen
+    waveDStore.openCaseDossier(dProjA)
+    waveDStore.clearCaseFocus()
+    let dossierClearFocusOK = waveDStore.dossierProjectID == nil && !waveDStore.isInspectorOpen
+    waveDStore.openCaseDossier(dProjA)
+    waveDStore.closeInspector()
+    let dossierCloseOK = waveDStore.dossierProjectID == nil
+        && waveDStore.selectedNodeID == nil
+        && !waveDStore.isInspectorOpen
+    waveDStore.openCaseDossier(dProjB)
+    waveDStore.deleteProject(dProjB)
+    let dossierDeletePruneOK = waveDStore.dossierProjectID == nil
+    waveDStore.undo()
+    check("46.1 CaseDossier 状态流：与 selectedNodeID 互斥、focusSingleCase/clearCaseFocus 同步、closeInspector 与删除清理",
+          dossierOpenOK && dossierLiveSwitchOK && dossierToNodeOK && dossierClearFocusOK && dossierCloseOK && dossierDeletePruneOK)
+
+    waveDStore.togglePinProject(dProjA)
+    let pinAddedOK = waveDStore.isProjectPinned(dProjA)
+        && waveDStore.pinnedProjectIDs == [dProjA]
+    waveDStore.togglePinProject(dProjB)
+    waveDStore.togglePinProject(dProjA)
+    let pinToggledOK = !waveDStore.isProjectPinned(dProjA)
+        && waveDStore.isProjectPinned(dProjB)
+        && waveDStore.pinnedProjectIDs == [dProjB]
+    waveDStore.deleteProject(dProjB)
+    let pinPrunedOnDeleteOK = waveDStore.pinnedProjectIDs.isEmpty
+    waveDStore.undo()
+    waveDStore.togglePinProject(dProjA)
+    waveDStore.resetToEmptyWorkspace()
+    let pinPrunedOnResetOK = waveDStore.pinnedProjectIDs.isEmpty && waveDStore.dossierProjectID == nil
+    waveDStore.undo()
+    check("46.2 案件置顶 togglePinProject 与删除/清空剪枝",
+          pinAddedOK && pinToggledOK && pinPrunedOnDeleteOK && pinPrunedOnResetOK)
+
+    waveDStore.caseFilter.selectedProjectIDs = Set([dProjA, dProjB])
+    let createdGroup = waveDStore.saveCaseSelectionGroup(name: "WaveD专班")
+    let groupSavedAndAppliedOK = createdGroup != nil
+        && waveDStore.focusedCaseGroupID == createdGroup?.id
+        && waveDStore.transientFeedback?.canUndo == true
+    if let gid = createdGroup?.id {
+        let renamed = waveDStore.renameCaseGroup(gid, newName: "WaveD核心专班")
+        waveDStore.addProjectToCaseGroup(dProjC, groupID: gid)
+        let addedMemberOK = waveDStore.data.savedCaseGroups.first(where: { $0.id == gid })?.projectIDs.contains(dProjC) == true
+            && waveDStore.transientFeedback?.canUndo == true
+        waveDStore.removeProjectFromCaseGroup(dProjB, groupID: gid)
+        let removedMemberOK = waveDStore.data.savedCaseGroups.first(where: { $0.id == gid })?.projectIDs == [dProjA, dProjC]
+            && waveDStore.transientFeedback?.canUndo == true
+        waveDStore.updateCaseGroupMembers(gid, projectIDs: [dProjB, dProjC])
+        let updatedMembersOK = waveDStore.data.savedCaseGroups.first(where: { $0.id == gid })?.projectIDs == [dProjB, dProjC]
+            && waveDStore.data.savedCaseGroups.first(where: { $0.id == gid })?.name == "WaveD核心专班"
+        waveDStore.undo()
+        let undoMembersOK = waveDStore.data.savedCaseGroups.first(where: { $0.id == gid })?.projectIDs == [dProjA, dProjC]
+        check("46.3 SavedCaseGroup 完整生命周期：创建即进入、重命名、增删改成员与单步撤销",
+              groupSavedAndAppliedOK && renamed && addedMemberOK && removedMemberOK && updatedMembersOK && undoMembersOK)
+    } else {
+        check("46.3 SavedCaseGroup 完整生命周期：创建即进入、重命名、增删改成员与单步撤销", false)
+    }
+
+    // 47. Wave E2: RelationGraph 历史栈 / 画布命令 / 批量已读联动提醒
+    let e2Dir = tmp.appendingPathComponent("s47-wave-e2", isDirectory: true)
+    try! FileManager.default.createDirectory(at: e2Dir, withIntermediateDirectories: true)
+    let e2Store = AppStore(
+        store: JSONFileStore(fileURL: e2Dir.appendingPathComponent("data.json")),
+        useSeedOnly: true,
+        nowProvider: { anchorNow }
+    )
+    let seedProj1 = e2Store.data.projects[0].id
+    let seedProj2 = e2Store.data.projects[1].id
+    let seedNode1 = e2Store.data.nodes[0].id
+    let seedNode2 = e2Store.data.nodes[1].id
+
+    e2Store.focusInRelationGraph(.project(seedProj1))
+    e2Store.focusInRelationGraph(.project(seedProj1)) // same focus should not duplicate
+    e2Store.focusInRelationGraph(.node(seedNode1))
+    e2Store.focusInRelationGraph(.node(seedNode2))
+    let histPushOK = e2Store.relationBackStack == [.project(seedProj1), .node(seedNode1)]
+        && e2Store.relationForwardStack.isEmpty
+        && e2Store.canNavigateRelationBack
+        && !e2Store.canNavigateRelationForward
+    e2Store.navigateRelationBack()
+    let histBackOK = e2Store.relationFocus == .node(seedNode1)
+        && e2Store.relationBackStack == [.project(seedProj1)]
+        && e2Store.relationForwardStack == [.node(seedNode2)]
+        && e2Store.canNavigateRelationForward
+    e2Store.navigateRelationForward()
+    let histForwardOK = e2Store.relationFocus == .node(seedNode2)
+        && e2Store.relationBackStack == [.project(seedProj1), .node(seedNode1)]
+        && e2Store.relationForwardStack.isEmpty
+    e2Store.navigateRelationBack()
+    e2Store.focusInRelationGraph(.project(seedProj2))
+    let histClearForwardOK = e2Store.relationForwardStack.isEmpty
+        && e2Store.relationFocus == .project(seedProj2)
+    // Verify 24-entry cap
+    for idx in 0..<30 {
+        let p = e2Store.data.projects[idx % e2Store.data.projects.count].id
+        let n = e2Store.data.nodes[idx % e2Store.data.nodes.count].id
+        e2Store.focusInRelationGraph(idx % 2 == 0 ? .project(p) : .node(n))
+    }
+    let histCapOK = e2Store.relationBackStack.count <= 24
+    check("47.1 RelationGraph 历史栈：入栈/去重/24上限/后退前进/新焦点清空Forward",
+          histPushOK && histBackOK && histForwardOK && histClearForwardOK && histCapOK)
+
+    // 47.2 Pruning & merge rewrite
+    let pruneStore = AppStore(
+        store: JSONFileStore(fileURL: e2Dir.appendingPathComponent("prune.json")),
+        useSeedOnly: true,
+        nowProvider: { anchorNow }
+    )
+    let pTemp = pruneStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "待删案件",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    let nTempA = pruneStore.addNode(title: "待删节点A", projectID: pTemp.id)!
+    let nTempB = pruneStore.addNode(title: "待删节点B", projectID: pTemp.id)!
+    let personSrc = pruneStore.addPerson(name: "源人员E2")
+    let personDst = pruneStore.addPerson(name: "目标人员E2")
+    let survivorProj = pruneStore.data.projects[0].id
+
+    pruneStore.focusInRelationGraph(.node(nTempA.id))
+    pruneStore.focusInRelationGraph(.node(nTempB.id))
+    pruneStore.focusInRelationGraph(.person(personSrc.id))
+    pruneStore.focusInRelationGraph(.project(pTemp.id))
+    pruneStore.focusInRelationGraph(.project(survivorProj))
+    pruneStore.navigateRelationBack() // focus = .project(pTemp.id), forward = [.project(survivorProj)]
+    pruneStore.navigateRelationBack() // focus = .person(personSrc.id), forward = [.project(survivorProj), .project(pTemp.id)]
+    _ = pruneStore.mergePerson(sourceID: personSrc.id, into: personDst.id)
+    let mergeRewriteOK = pruneStore.relationFocus == .person(personDst.id)
+    pruneStore.navigateRelationBack() // focus = .node(nTempB.id), forward has .person(personDst.id)
+    let mergeForwardRewriteOK = pruneStore.relationForwardStack.contains(.person(personDst.id))
+        && !pruneStore.relationForwardStack.contains(.person(personSrc.id))
+    pruneStore.deleteNode(nTempA.id)
+    let deleteNodePrunedOK = !pruneStore.relationBackStack.contains(.node(nTempA.id))
+    pruneStore.batchDeleteNodes(Set([nTempB.id]))
+    let batchDeletePrunedOK = pruneStore.relationFocus == nil
+        && !pruneStore.relationBackStack.contains(.node(nTempB.id))
+    pruneStore.deleteProject(pTemp.id)
+    let deleteProjPrunedOK = !pruneStore.relationForwardStack.contains(.project(pTemp.id))
+    pruneStore.deletePerson(id: personDst.id)
+    let deletePersonPrunedOK = !pruneStore.relationForwardStack.contains(.person(personDst.id))
+    pruneStore.resetToEmptyWorkspace()
+    let resetClearedOK = pruneStore.relationBackStack.isEmpty && pruneStore.relationForwardStack.isEmpty
+    check("47.2 RelationGraph 历史栈剪枝与 mergePerson 重写",
+          mergeRewriteOK && mergeForwardRewriteOK && deleteNodePrunedOK && batchDeletePrunedOK
+          && deleteProjPrunedOK && deletePersonPrunedOK && resetClearedOK)
+
+    // 47.3 CanvasViewportCommand token & dispatch
+    let beforeToken = e2Store.canvasCommandToken
+    e2Store.triggerCanvasCommand(.fitToWindow)
+    let cmdOK = e2Store.canvasCommandToken == beforeToken + 1
+        && e2Store.lastCanvasCommand == .fitToWindow
+    e2Store.triggerCanvasCommand(.centerFocus)
+    let cmd2OK = e2Store.canvasCommandToken == beforeToken + 2
+        && e2Store.lastCanvasCommand == .centerFocus
+    check("47.3 CanvasViewportCommand 令牌递增与最近命令记录", cmdOK && cmd2OK)
+
+    // 47.4 resolveAllAlerts batch resolve + undo
+    let alertStore = AppStore(
+        store: JSONFileStore(fileURL: e2Dir.appendingPathComponent("alerts.json")),
+        useSeedOnly: true,
+        nowProvider: { anchorNow }
+    )
+    let aProj = alertStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "联动测试案",
+            color: .purple,
+            customColorHex: nil,
+            caseNumber: nil,
+            court: nil,
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+    alertStore.selectedNodeID = nil
+    let src1 = alertStore.addNode(title: "源1", projectID: aProj.id)!
+    alertStore.selectedNodeID = nil
+    let dst1 = alertStore.addNode(title: "目1", projectID: aProj.id)!
+    alertStore.selectedNodeID = nil
+    let src2 = alertStore.addNode(title: "源2", projectID: aProj.id)!
+    alertStore.selectedNodeID = nil
+    let dst2 = alertStore.addNode(title: "目2", projectID: aProj.id)!
+    _ = alertStore.addLink(sourceID: src1.id, targetID: dst1.id, kind: .dependency, notifyOnSourceDone: true)
+    _ = alertStore.addLink(sourceID: src2.id, targetID: dst2.id, kind: .dependency, notifyOnSourceDone: true)
+    alertStore.setStatus(src1.id, .done)
+    alertStore.setStatus(src2.id, .done)
+    let unresolvedBefore = alertStore.unresolvedAlerts
+    let countBefore = unresolvedBefore.count
+    let subsetIDs = Set(unresolvedBefore.prefix(2).map(\.id))
+    alertStore.resolveAllAlerts(ids: subsetIDs)
+    let afterSubset = alertStore.unresolvedAlerts.count
+    alertStore.undo()
+    let afterUndo = alertStore.unresolvedAlerts.count
+    alertStore.resolveAllAlerts()
+    let afterAll = alertStore.unresolvedAlerts.count
+    check("47.4 resolveAllAlerts 批量已读（子集/全量）与单步撤销",
+          countBefore >= 2 && afterSubset == countBefore - 2 && afterUndo == countBefore && afterAll == 0)
+
+    // 47.5 Carbon Part 2 regressions: A → B → A revisit cycle + same-ID selection clears pendingNewNodeDraft
+    let revisitStore = AppStore(
+        store: JSONFileStore(fileURL: e2Dir.appendingPathComponent("revisit.json")),
+        useSeedOnly: true,
+        nowProvider: { anchorNow }
+    )
+    let revA: RelationFocus = .project(revisitStore.data.projects[0].id)
+    let revB: RelationFocus = .project(revisitStore.data.projects[1].id)
+    revisitStore.focusInRelationGraph(revA)
+    revisitStore.focusInRelationGraph(revB)
+    revisitStore.focusInRelationGraph(revA)
+    let revPushedOK = revisitStore.relationFocus == revA
+        && revisitStore.relationBackStack == [revA, revB]
+        && revisitStore.relationForwardStack.isEmpty
+    revisitStore.navigateRelationBack()
+    let revBack1OK = revisitStore.relationFocus == revB
+        && revisitStore.relationBackStack == [revA]
+        && revisitStore.relationForwardStack == [revA]
+    revisitStore.navigateRelationBack()
+    let revBack2OK = revisitStore.relationFocus == revA
+        && revisitStore.relationBackStack.isEmpty
+        && revisitStore.relationForwardStack == [revA, revB]
+    revisitStore.navigateRelationForward()
+    let revFwd1OK = revisitStore.relationFocus == revB
+        && revisitStore.relationBackStack == [revA]
+        && revisitStore.relationForwardStack == [revA]
+    revisitStore.navigateRelationForward()
+    let revFwd2OK = revisitStore.relationFocus == revA
+        && revisitStore.relationBackStack == [revA, revB]
+        && revisitStore.relationForwardStack.isEmpty
+
+    let sameNodeID = revisitStore.data.nodes[0].id
+    revisitStore.selectedNodeID = sameNodeID
+    let openedDraftOK = revisitStore.requestNewNode(projectID: revisitStore.data.nodes[0].projectID)
+        && revisitStore.pendingNewNodeDraft != nil
+    revisitStore.selectedNodeID = sameNodeID
+    let clearedDraftOnSameIDOK = revisitStore.pendingNewNodeDraft == nil
+        && revisitStore.selectedNodeID == sameNodeID
+    check("47.5 Carbon Part 2 回归：RelationGraph A→B→A 重访历史保留 & 同节点再选清空新建草稿",
+          revPushedOK && revBack1OK && revBack2OK && revFwd1OK && revFwd2OK
+          && openedDraftOK && clearedDraftOnSameIDOK)
 }
 
 MainActor.assumeIsolated {

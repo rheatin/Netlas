@@ -82,9 +82,18 @@ struct InspectorView: View {
             || currentProject?.financials != nil
 
         return VStack(spacing: 0) {
-            InspectorHeaderBar(project: currentProject) {
-                store.selectedNodeID = nil
-            }
+            InspectorHeaderBar(
+                project: currentProject,
+                projectNoun: store.vocabulary.projectNoun,
+                onOpenDossier: {
+                    if let currentProject {
+                        store.openCaseDossier(currentProject.id)
+                    }
+                },
+                onClose: {
+                    store.selectedNodeID = nil
+                }
+            )
             .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
             Divider().opacity(0.45)
 
@@ -121,6 +130,7 @@ struct InspectorView: View {
                         InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
                         InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
                         InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
+                        InspectorActivityCard(store: store, node: node, nodeID: nodeID)
                         InspectorDangerCard(store: store, node: node, nodeID: nodeID)
                     }
                 }
@@ -178,18 +188,36 @@ struct InspectorView: View {
 
 private struct InspectorHeaderBar: View {
     let project: Project?
+    let projectNoun: String
+    let onOpenDossier: () -> Void
     let onClose: () -> Void
 
     var body: some View {
         HStack(spacing: NetlasTheme.Space.s8) {
             if let project {
-                Circle()
-                    .fill(project.displayColor)
-                    .frame(width: 8, height: 8)
-                Text(project.name)
-                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
-                    .foregroundStyle(NetlasTheme.Text.primary)
-                    .lineLimit(1)
+                Button(action: onOpenDossier) {
+                    HStack(spacing: NetlasTheme.Space.s6) {
+                        Circle()
+                            .fill(project.displayColor)
+                            .frame(width: 8, height: 8)
+                        Text(project.name)
+                            .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                            .foregroundStyle(NetlasTheme.Text.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(NetlasTheme.Text.tertiary)
+                    }
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .subtle,
+                    shape: .capsule,
+                    horizontalPadding: NetlasTheme.Space.s8,
+                    verticalPadding: NetlasTheme.Space.s4
+                ))
+                .help("查看\(projectNoun)卷宗概览")
+
                 NetlasPill(text: "节点详情", style: .subtle, size: .compact)
             } else {
                 Image(systemName: "sidebar.right")
@@ -298,6 +326,10 @@ private struct InspectorCard<Content: View>: View {
             NetlasTheme.Surface.surface,
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
     }
 }
 
@@ -365,6 +397,9 @@ private struct InspectorSelectPill: View {
         .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.vertical, NetlasTheme.Space.s4)
         .background(NetlasTheme.Surface.input, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
         .contentShape(Capsule())
     }
 }
@@ -480,7 +515,7 @@ private struct InspectorBasicInfoCard: View {
                     InspectorSelectPill(
                         systemImage: node.status.systemImage,
                         text: node.status.label,
-                        tint: node.status.color
+                        tint: node.status.netlasTone.foreground
                     )
                 }
                 .buttonStyle(.plain)
@@ -561,7 +596,7 @@ private struct InspectorBasicInfoCard: View {
     private var statusPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(NodeStatus.allCases) { status in
-                InspectorPickerRow(systemImage: status.systemImage, label: status.label, isSelected: node.status == status, tint: status.color) {
+                InspectorPickerRow(systemImage: status.systemImage, label: status.label, isSelected: node.status == status, tint: status.netlasTone.foreground) {
                     store.setStatus(nodeID, status)
                     showStatusPopover = false
                 }
@@ -693,6 +728,9 @@ private struct InspectorDateRow: View {
                 .padding(.horizontal, NetlasTheme.Space.s8)
                 .padding(.vertical, NetlasTheme.Space.s4)
                 .background(NetlasTheme.Surface.input, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                }
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -914,12 +952,21 @@ private struct InspectorDateRow: View {
                 return field == .start ? node.start : node.end
             },
             set: { newValue in
+                guard let current = store.node(with: nodeID) else { return }
+                let beforeStart = current.start
+                let beforeEnd = current.end
+                let wasStatutory = current.deadlineKind == .statutory
                 inspectorUpdateNode(store, nodeID: nodeID) { node in
                     if field == .start {
                         node.start = newValue
                     } else {
                         node.end = newValue
                     }
+                }
+                if wasStatutory,
+                   let updated = store.node(with: nodeID),
+                   updated.start != beforeStart || updated.end != beforeEnd {
+                    showStatutoryDateAdjustedFeedback()
                 }
             }
         )
@@ -938,7 +985,15 @@ private struct InspectorDateRow: View {
                 nextEnd = calendar.date(byAdding: .day, value: days, to: current.end) ?? current.end
                 nextEnd = max(current.start, nextEnd)
             }
+            let beforeStart = current.start
+            let beforeEnd = current.end
+            let wasStatutory = current.deadlineKind == .statutory
             store.rescheduleNode(nodeID, start: nextStart, end: nextEnd)
+            if wasStatutory,
+               let updated = store.node(with: nodeID),
+               updated.start != beforeStart || updated.end != beforeEnd {
+                showStatutoryDateAdjustedFeedback()
+            }
         }
         .buttonStyle(.plain)
         .font(NetlasTheme.TypeScale.caption)
@@ -946,6 +1001,19 @@ private struct InspectorDateRow: View {
         .padding(.horizontal, NetlasTheme.Space.s6)
         .padding(.vertical, NetlasTheme.Space.s2)
         .background(NetlasTheme.Surface.input, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
+    }
+
+    private func showStatutoryDateAdjustedFeedback() {
+        store.showFeedback(
+            icon: "exclamationmark.triangle.fill",
+            tint: NetlasTheme.Semantic.warning.foreground,
+            message: "已调整\(store.vocabulary.hardDeadlineLabel)日期",
+            canUndo: true,
+            duration: 3.5
+        )
     }
 }
 
@@ -1214,6 +1282,10 @@ private struct InspectorRemindersCard: View {
                 NetlasTheme.Surface.surfaceSubtle,
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1438,6 +1510,10 @@ private struct InspectorReminderRow: View {
             NetlasTheme.Surface.surfaceSubtle,
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
     }
 }
 
@@ -1499,6 +1575,10 @@ private struct InspectorDocumentsCard: View {
                     NetlasTheme.Surface.surfaceSubtle,
                     in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
                 )
+                .overlay {
+                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                }
 
                 Text("默认原地引用，改名或移动不断链，移除仅解除关联不删原件")
                     .font(.caption2)
@@ -1886,21 +1966,47 @@ private struct InspectorOrganizationCard: View {
     }
 
     private var projectPicker: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(store.data.projects) { project in
-                    InspectorPickerRow(
-                        label: project.isArchived ? "\(project.name)（已归档）" : project.name,
-                        isSelected: node.projectID == project.id
-                    ) {
-                        setProject(project.id)
-                        showProjectPicker = false
-                    }
-                }
-            }
-            .padding(6)
+        let active = store.data.projects.filter { !$0.isArchived }
+        let archived = store.data.projects.filter(\.isArchived)
+        let items: [SearchablePickerItem<UUID>] = (active + archived).map { project in
+            let metaParts: [String] = [
+                project.archiveNumber.trimmedNonEmpty.map { "档 \($0)" },
+                project.effectiveCaseNumber,
+                project.effectiveCourt,
+                project.businessProject.trimmedNonEmpty,
+            ].compactMap { $0 }
+            let searchTokens: [String] = [
+                project.archiveNumber,
+                project.effectiveCaseNumber,
+                project.effectiveCourt,
+                project.businessProject,
+            ].compactMap(\.trimmedNonEmpty) + project.allCaseNumbers + project.allCourts
+
+            return SearchablePickerItem(
+                id: project.id,
+                title: project.name,
+                subtitle: metaParts.isEmpty ? nil : metaParts.joined(separator: " · "),
+                trailingText: project.isArchived ? "已归档" : nil,
+                sectionTitle: project.isArchived ? store.vocabulary.archivedProjectsTitle : store.vocabulary.activeProjectsTitle,
+                badgeColor: project.displayColor,
+                searchTokens: searchTokens
+            )
         }
-        .frame(width: 250, height: min(320, CGFloat(store.data.projects.count) * 34 + 12))
+
+        return SearchablePickerPopover(
+            items: items,
+            selectedID: node.projectID,
+            searchPlaceholder: "搜索\(store.vocabulary.projectNoun)名称、档案号、案号或法院…",
+            emptyText: "未找到匹配的\(store.vocabulary.projectNoun)",
+            width: 300,
+            maxListHeight: 300,
+            onSelect: { selectedID in
+                setProject(selectedID)
+            },
+            onDismiss: {
+                showProjectPicker = false
+            }
+        )
     }
 
     private var parentPicker: some View {
@@ -2585,9 +2691,11 @@ private struct InspectorLinkRow: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if let otherNode {
-                            Text(otherNode.status.label)
-                                .font(.caption2)
-                                .foregroundStyle(otherNode.status.color)
+                            NetlasPill(
+                                text: otherNode.status.label,
+                                style: .tone(otherNode.status.netlasTone),
+                                size: .compact
+                            )
                         }
                     }
 
@@ -2609,6 +2717,246 @@ private struct InspectorLinkRow: View {
             NetlasTheme.Surface.surfaceSubtle,
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
+    }
+}
+
+private struct InspectorActivityCard: View {
+    let store: AppStore
+    let node: Node
+    let nodeID: UUID
+
+    @State private var isExpanded = false
+
+    private static let shortTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
+
+    var body: some View {
+        let _ = store.auditStore.auditRevision
+        let allEntityEntries = store.auditStore.entries(forEntityID: nodeID)
+        let totalCount = allEntityEntries.count
+        let recentEntries = Array(allEntityEntries.prefix(5))
+
+        InspectorCard(
+            "变动记录",
+            trailing: totalCount > 0 ? AnyView(
+                Button("全部 (\(totalCount))") {
+                    store.openActivityLog(projectID: node.projectID, entityID: nodeID)
+                }
+                .buttonStyle(.plain)
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(Color.accentColor)
+            ) : nil
+        ) {
+            if let latest = recentEntries.first {
+                let latestActor = resolvedAuditActor(for: latest.actor, in: store.operatorStore)
+                let firstEntryFields: [AuditFieldChange] = latest.isRedacted
+                    ? []
+                    : (latest.changes
+                        .first(where: { $0.entityID == nodeID })?
+                        .fieldChanges
+                        .filter { !$0.isSecondarySystemDetail } ?? [])
+                let canShowExpandHint = recentEntries.count > 1 || !firstEntryFields.isEmpty
+
+                if !isExpanded {
+                    Button {
+                        withAnimation(NetlasTheme.Motion.snap) {
+                            isExpanded = true
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: NetlasTheme.Space.s6) {
+                                OperatorAvatarBadge(
+                                    initials: latestActor.initials,
+                                    colorHex: latestActor.avatarColorHex,
+                                    isSystem: latest.actor.isSystem,
+                                    size: 16
+                                )
+                                Text(latestActor.displayName)
+                                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                                    .foregroundStyle(NetlasTheme.Text.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(Self.shortTimeFormatter.string(from: latest.recordedAt))
+                                    .font(NetlasTheme.TypeScale.captionRegular)
+                                    .monospacedDigit()
+                                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                                if canShowExpandHint {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(NetlasTheme.Text.secondary)
+                                }
+                            }
+
+                            Text(latest.summary)
+                                .font(NetlasTheme.TypeScale.bodySmall)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(canShowExpandHint ? "展开最近 \(recentEntries.count) 条变动" : "查看详情与还原入口")
+                } else {
+                    Button {
+                        withAnimation(NetlasTheme.Motion.snap) {
+                            isExpanded = false
+                        }
+                    } label: {
+                        HStack(spacing: NetlasTheme.Space.s4) {
+                            Text("收起最近变动 ▴")
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+                        ForEach(recentEntries) { entry in
+                            activityEntryRow(entry)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            } else {
+                Text("暂无变动记录")
+                    .font(NetlasTheme.TypeScale.bodySmall)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+            }
+        }
+        .onChange(of: nodeID) { _, _ in
+            isExpanded = false
+        }
+    }
+
+    private func activityEntryRow(_ entry: AuditLogEntry) -> some View {
+        let actor = resolvedAuditActor(for: entry.actor, in: store.operatorStore)
+        let entityFields = entry.changes
+            .first(where: { $0.entityID == nodeID })?
+            .fieldChanges
+            .filter { !$0.isSecondarySystemDetail } ?? []
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: NetlasTheme.Space.s6) {
+                OperatorAvatarBadge(
+                    initials: actor.initials,
+                    colorHex: actor.avatarColorHex,
+                    isSystem: entry.actor.isSystem,
+                    size: 16
+                )
+                if let orig = actor.historicalNameIfRenamed {
+                    Text(actor.displayName)
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                        .lineLimit(1)
+                        .help("记录时原始署名：\(orig)")
+                } else {
+                    Text(actor.displayName)
+                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(Self.shortTimeFormatter.string(from: entry.recordedAt))
+                    .font(NetlasTheme.TypeScale.captionCompactRegular)
+                    .monospacedDigit()
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+            }
+
+            Text(entry.summary)
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !entry.isRedacted && !entityFields.isEmpty {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+                    ForEach(Array(entityFields.prefix(3).enumerated()), id: \.offset) { _, field in
+                        let oldText = field.oldValue ?? "未设置"
+                        let newText = field.newValue ?? "已清空"
+                        if oldText.count > 20 || newText.count > 20 {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(field.fieldLabel)
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                HStack(spacing: NetlasTheme.Space.s4) {
+                                    Text(oldText)
+                                        .font(NetlasTheme.TypeScale.captionRegular)
+                                        .monospacedDigit()
+                                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                                        .lineLimit(2)
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                                    Text(newText)
+                                        .font(NetlasTheme.TypeScale.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(NetlasTheme.Text.primary)
+                                        .lineLimit(2)
+                                }
+                            }
+                        } else {
+                            HStack(spacing: NetlasTheme.Space.s4) {
+                                Text(field.fieldLabel)
+                                    .font(NetlasTheme.TypeScale.captionRegular)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(oldText)
+                                    .font(NetlasTheme.TypeScale.captionRegular)
+                                    .monospacedDigit()
+                                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                                Text(newText)
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(NetlasTheme.Text.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button {
+                store.openActivityLog(
+                    projectID: node.projectID,
+                    entityID: nodeID,
+                    highlightEntryID: entry.id
+                )
+            } label: {
+                Text("在操作记录中查看 / 还原 →")
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(NetlasTheme.Space.s8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            NetlasTheme.Surface.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
     }
 }
 

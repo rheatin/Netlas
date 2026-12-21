@@ -99,6 +99,8 @@ struct NetlasApp: App {
                     .keyboardShortcut("5", modifiers: .command)
                 Button("人员库") { store.requestedView = .persons }
                     .keyboardShortcut("6", modifiers: .command)
+                Button("操作记录") { store.openActivityLog(projectID: store.focusedProjectID) }
+                    .keyboardShortcut("7", modifiers: .command)
                 Divider()
                 Button("切换侧边栏") {
                     let selector = #selector(NSSplitViewController.toggleSidebar(_:))
@@ -107,6 +109,24 @@ struct NetlasApp: App {
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+                Divider()
+                Button("图谱后退") { store.navigateRelationBack() }
+                    .keyboardShortcut("[", modifiers: [.command])
+                    .disabled(!store.canNavigateRelationBack)
+                Button("图谱前进") { store.navigateRelationForward() }
+                    .keyboardShortcut("]", modifiers: [.command])
+                    .disabled(!store.canNavigateRelationForward)
+                Divider()
+                Button("放大画布") { store.triggerCanvasCommand(.zoomIn) }
+                    .keyboardShortcut("=", modifiers: [.command])
+                Button("缩小画布") { store.triggerCanvasCommand(.zoomOut) }
+                    .keyboardShortcut("-", modifiers: [.command])
+                Button("实际大小 (100%)") { store.triggerCanvasCommand(.resetZoom) }
+                    .keyboardShortcut("0", modifiers: [.command])
+                Button("适应窗口") { store.triggerCanvasCommand(.fitToWindow) }
+                    .keyboardShortcut("0", modifiers: [.command, .shift])
+                Button("定位今天 / 居中焦点") { store.triggerCanvasCommand(.centerFocus) }
+                    .keyboardShortcut("j", modifiers: [.command])
             }
 
             CommandMenu("项目与节点") {
@@ -126,6 +146,9 @@ struct NetlasApp: App {
                     store.showQuickJump = true
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                Button("设置/切换当前操作人…") {
+                    store.showOperatorPopover = true
+                }
                 Divider()
                 Button("导出标准台账 · 汇报精简版 (.xlsx)…") {
                     let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects

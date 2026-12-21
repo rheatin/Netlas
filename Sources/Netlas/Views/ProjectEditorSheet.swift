@@ -87,10 +87,46 @@ struct ProjectEditorSheet: View {
     }
 
     @State private var showDeleteConfirm = false
+    @State private var showActivityHistory = false
+    @State private var showDiscardBeforeActivityConfirm = false
+    @State private var showAddPartyPicker = false
+    @State private var showAddHandlerPicker = false
     @State private var liveConflicts: [InterestConflict] = []
     @FocusState private var focusedDateField: DateFieldFocus?
     @State private var openCalendarField: DateFieldFocus?
 
+    private struct EditStateSnapshot: Equatable {
+        let name: String
+        let archiveNumber: String
+        let caseStatus: CaseLifecycleStatus
+        let businessProject: String
+        let causeOfAction: String
+        let registrationUnit: String
+        let registrationUnitClosed: Bool
+        let registrationDateText: String
+        let caseNumber: String
+        let court: String
+        let proceedingDrafts: [ProceedingDraft]
+        let currentProceedingID: UUID?
+        let partyDrafts: [PartyDraft]
+        let handlerDrafts: [HandlerDraft]
+        let financialDirection: PaymentDirection?
+        let claimAmountText: String
+        let frozenAmountText: String
+        let fulfilledAmountText: String
+        let attorneyFeeNote: String
+        let caseSummary: String
+        let riskHighlightsText: String
+        let extraNote: String
+        let color: ProjectColor
+        let customHex: String
+        let isArchived: Bool
+        let folderPath: String?
+        let folderBookmarkData: Data?
+        let flipPaymentNodeDirections: Bool
+    }
+
+    @State private var initialEditSnapshot: EditStateSnapshot?
     private let initialFinancialDirection: PaymentDirection?
     private let initialInferredDirection: PaymentDirection?
     @State private var flipPaymentNodeDirections = false
@@ -230,6 +266,44 @@ struct ProjectEditorSheet: View {
         _isArchived = State(initialValue: project?.isArchived ?? false)
         _folderPath = State(initialValue: project?.folderPath)
         _folderBookmarkData = State(initialValue: project?.folderBookmarkData)
+    }
+
+    private var currentEditSnapshot: EditStateSnapshot {
+        EditStateSnapshot(
+            name: name,
+            archiveNumber: archiveNumber,
+            caseStatus: caseStatus,
+            businessProject: businessProject,
+            causeOfAction: causeOfAction,
+            registrationUnit: registrationUnit,
+            registrationUnitClosed: registrationUnitClosed,
+            registrationDateText: registrationDateText,
+            caseNumber: caseNumber,
+            court: court,
+            proceedingDrafts: proceedingDrafts,
+            currentProceedingID: currentProceedingID,
+            partyDrafts: partyDrafts,
+            handlerDrafts: handlerDrafts,
+            financialDirection: financialDirection,
+            claimAmountText: claimAmountText,
+            frozenAmountText: frozenAmountText,
+            fulfilledAmountText: fulfilledAmountText,
+            attorneyFeeNote: attorneyFeeNote,
+            caseSummary: caseSummary,
+            riskHighlightsText: riskHighlightsText,
+            extraNote: extraNote,
+            color: color,
+            customHex: workingCustomHex,
+            isArchived: isArchived,
+            folderPath: folderPath,
+            folderBookmarkData: folderBookmarkData,
+            flipPaymentNodeDirections: flipPaymentNodeDirections
+        )
+    }
+
+    private var hasUnsavedChanges: Bool {
+        guard project != nil, let initialEditSnapshot else { return false }
+        return currentEditSnapshot != initialEditSnapshot
     }
 
     private var isEditing: Bool { project != nil }
@@ -442,6 +516,8 @@ struct ProjectEditorSheet: View {
                         }
                     }
 
+                    activityHistorySection(for: existing)
+
                     Section("危险区") {
                         Button("删除\(vocabulary.projectNoun)", role: .destructive) {
                             showDeleteConfirm = true
@@ -451,13 +527,18 @@ struct ProjectEditorSheet: View {
                             isPresented: $showDeleteConfirm,
                             titleVisibility: .visible
                         ) {
-                            Button("删除", role: .destructive) {
+                            Button("删除\(vocabulary.projectNoun)（保留操作记录，可还原）", role: .destructive) {
                                 store.deleteProject(existing.id)
+                                dismiss()
+                            }
+                            Button("删除并脱敏抹除历史记录", role: .destructive) {
+                                store.deleteProject(existing.id)
+                                _ = store.redactProjectAuditHistory(projectID: existing.id)
                                 dismiss()
                             }
                             Button("取消", role: .cancel) {}
                         } message: {
-                            Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联，可使用 ⌘Z 撤销")
+                            Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联；若保留操作记录，可随时在「操作记录」中定向还原。")
                         }
                     }
                 }
@@ -476,6 +557,10 @@ struct ProjectEditorSheet: View {
         .frame(width: isLegal ? 620 : 480)
         .frame(minHeight: isLegal ? 540 : nil, maxHeight: isLegal ? 780 : 740)
         .onAppear {
+            store.sealPendingAuditTransaction()
+            if initialEditSnapshot == nil {
+                initialEditSnapshot = currentEditSnapshot
+            }
             refreshLiveConflicts()
         }
         .onChange(of: partyDrafts) { _, _ in
@@ -833,6 +918,9 @@ struct ProjectEditorSheet: View {
     private var partiesSection: some View {
         let sectionTitle = isLegal ? "诉讼当事人" : vocabulary.stakeholderLabel
         let candidates = sortedLitigationPersons
+        let available = candidates.filter { person in
+            !partyDrafts.contains { $0.personId == person.id }
+        }
         return Section(sectionTitle) {
             ForEach($partyDrafts) { $draft in
                 draftSubCard {
@@ -854,21 +942,28 @@ struct ProjectEditorSheet: View {
                                 candidates.first(where: { $0.id == id })?.name
                             }
                             subCardField(vocabulary.stakeholderLabel) {
-                                SubCardSelectButton(
+                                SearchableSubCardPickerButton(
                                     title: selectedName ?? "选择\(vocabulary.stakeholderLabel)",
                                     isPlaceholder: selectedName == nil,
-                                    popoverMinWidth: 220
-                                ) { dismiss in
-                                    ForEach(candidates) { person in
-                                        CapsuleMenuOptionRow(
-                                            title: person.name,
-                                            isSelected: draft.personId == person.id
-                                        ) {
-                                            draft.personId = person.id
-                                            dismiss()
-                                        }
+                                    popoverWidth: 300,
+                                    popoverMaxHeight: 280,
+                                    items: litigationPickerItems(from: candidates),
+                                    selectedID: draft.personId,
+                                    searchPlaceholder: "搜索姓名、简称、律所或电话…",
+                                    emptyText: "未找到匹配的\(vocabulary.stakeholderLabel)",
+                                    customMatcher: { id, q in
+                                        store.person(id: id)?.matches(query: q) ?? false
+                                    },
+                                    quickCreateLabel: { "+ 直接新建「\($0)」" },
+                                    onQuickCreate: { query in
+                                        draft.isNew = true
+                                        draft.personId = nil
+                                        draft.newName = query
+                                    },
+                                    onSelect: { personID in
+                                        draft.personId = personID
                                     }
-                                }
+                                )
                             }
                         }
 
@@ -947,35 +1042,41 @@ struct ProjectEditorSheet: View {
             }
 
             HStack(spacing: 8) {
-                Menu {
-                    Button("新建\(vocabulary.stakeholderLabel)…") {
-                        partyDrafts.append(PartyDraft(isNew: true))
-                    }
-                    let available = candidates.filter { person in
-                        !partyDrafts.contains { $0.personId == person.id }
-                    }
-                    let primaryLitigants = available.filter { $0.kind != .lawyer && $0.kind != .internalContact }
-                    let otherEntities = available.filter { $0.kind == .lawyer || $0.kind == .internalContact }
-                    if !available.isEmpty {
-                        Menu("从人员库选择") {
-                            ForEach(primaryLitigants) { person in
-                                Button(person.name) {
-                                    partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
-                                }
-                            }
-                            if !primaryLitigants.isEmpty && !otherEntities.isEmpty {
-                                Divider()
-                            }
-                            ForEach(otherEntities) { person in
-                                Button("\(person.name)（\(person.kind.label)）") {
-                                    partyDrafts.append(PartyDraft(personId: person.id, isNew: false))
-                                }
-                            }
-                        }
-                    }
+                Button {
+                    showAddPartyPicker.toggle()
                 } label: {
-                    Label("添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
+                    Label("从人员库添加\(vocabulary.stakeholderLabel)", systemImage: "plus.circle")
                 }
+                .fixedSize()
+                .popover(isPresented: $showAddPartyPicker, arrowEdge: .bottom) {
+                    SearchablePickerPopover(
+                        items: litigationPickerItems(from: available, grouped: true),
+                        selectedID: nil as UUID?,
+                        searchPlaceholder: "搜索姓名、简称、律所或电话…",
+                        emptyText: available.isEmpty ? "人员库中暂无未添加人员" : "未找到匹配人员",
+                        width: 310,
+                        maxListHeight: 300,
+                        customMatcher: { id, q in
+                            store.person(id: id)?.matches(query: q) ?? false
+                        },
+                        quickCreateLabel: { "+ 直接新建「\($0)」" },
+                        onQuickCreate: { query in
+                            partyDrafts.append(PartyDraft(newName: query, isNew: true))
+                        },
+                        onSelect: { personID in
+                            partyDrafts.append(PartyDraft(personId: personID, isNew: false))
+                        },
+                        onDismiss: {
+                            showAddPartyPicker = false
+                        }
+                    )
+                }
+
+                Button("新建\(vocabulary.stakeholderLabel)…") {
+                    partyDrafts.append(PartyDraft(isNew: true))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .fixedSize()
 
                 Spacer(minLength: 8)
@@ -1317,21 +1418,28 @@ struct ProjectEditorSheet: View {
                                 candidates.first(where: { $0.id == id }).map(handlerDisplayName)
                             }
                             subCardField("经办人") {
-                                SubCardSelectButton(
+                                SearchableSubCardPickerButton(
                                     title: selectedHandlerName ?? "选择经办人",
                                     isPlaceholder: selectedHandlerName == nil,
-                                    popoverMinWidth: 220
-                                ) { dismiss in
-                                    ForEach(candidates) { person in
-                                        CapsuleMenuOptionRow(
-                                            title: handlerDisplayName(person),
-                                            isSelected: draft.personId == person.id
-                                        ) {
-                                            draft.personId = person.id
-                                            dismiss()
-                                        }
+                                    popoverWidth: 300,
+                                    popoverMaxHeight: 280,
+                                    items: handlerPickerItems(from: candidates),
+                                    selectedID: draft.personId,
+                                    searchPlaceholder: "搜索姓名、律所、简称或电话…",
+                                    emptyText: "未找到匹配的经办人",
+                                    customMatcher: { id, q in
+                                        store.person(id: id)?.matches(query: q) ?? false
+                                    },
+                                    quickCreateLabel: { "+ 直接新建「\($0)」" },
+                                    onQuickCreate: { query in
+                                        draft.isNew = true
+                                        draft.personId = nil
+                                        draft.newName = query
+                                    },
+                                    onSelect: { personID in
+                                        draft.personId = personID
                                     }
-                                }
+                                )
                             }
                         } else {
                             subCardField(draft.role == .internalContact ? "项目联系人" : "代理律师") {
@@ -1458,46 +1566,77 @@ struct ProjectEditorSheet: View {
                 }
             }
 
-            Menu {
-                Button("新建我方代理律师…") {
-                    handlerDrafts.append(HandlerDraft(
-                        isNew: true,
-                        role: .ourLawyer,
-                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: .ourLawyer)
-                    ))
+            HStack(spacing: 8) {
+                Button {
+                    showAddHandlerPicker.toggle()
+                } label: {
+                    Label("从人员库添加经办人", systemImage: "plus.circle")
                 }
-                Button("新建对方代理律师…") {
-                    handlerDrafts.append(HandlerDraft(
-                        isNew: true,
-                        role: .opposingLawyer,
-                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: .opposingLawyer)
-                    ))
-                }
-                Button("新建内部项目联系人…") {
-                    handlerDrafts.append(HandlerDraft(isNew: true, role: .internalContact))
-                }
-                if !candidates.isEmpty {
-                    Divider()
-                    Menu("从人员库选择") {
-                        ForEach(candidates) { person in
-                            Button(handlerDisplayName(person)) {
-                                let defaultRole: CaseHandlerRole = person.kind == .internalContact
-                                    ? .internalContact
-                                    : .ourLawyer
-                                handlerDrafts.append(
-                                    HandlerDraft(
-                                        personId: person.id,
-                                        isNew: false,
-                                        role: defaultRole,
-                                        representedPartyDraftID: defaultRepresentedPartyDraftID(for: defaultRole)
-                                    )
+                .fixedSize()
+                .popover(isPresented: $showAddHandlerPicker, arrowEdge: .bottom) {
+                    SearchablePickerPopover(
+                        items: handlerPickerItems(from: candidates, grouped: true),
+                        selectedID: nil as UUID?,
+                        searchPlaceholder: "搜索姓名、律所、简称或电话…",
+                        emptyText: "未找到匹配的经办人",
+                        width: 310,
+                        maxListHeight: 300,
+                        customMatcher: { id, q in
+                            store.person(id: id)?.matches(query: q) ?? false
+                        },
+                        quickCreateLabel: { "+ 直接新建「\($0)」" },
+                        onQuickCreate: { query in
+                            handlerDrafts.append(HandlerDraft(
+                                isNew: true,
+                                newName: query,
+                                role: .ourLawyer,
+                                representedPartyDraftID: defaultRepresentedPartyDraftID(for: .ourLawyer)
+                            ))
+                        },
+                        onSelect: { personID in
+                            let person = store.person(id: personID)
+                            let defaultRole: CaseHandlerRole = person?.kind == .internalContact
+                                ? .internalContact
+                                : .ourLawyer
+                            handlerDrafts.append(
+                                HandlerDraft(
+                                    personId: personID,
+                                    isNew: false,
+                                    role: defaultRole,
+                                    representedPartyDraftID: defaultRepresentedPartyDraftID(for: defaultRole)
                                 )
-                            }
+                            )
+                        },
+                        onDismiss: {
+                            showAddHandlerPicker = false
                         }
-                    }
+                    )
                 }
-            } label: {
-                Label("添加代理律师 / 内部联系人", systemImage: "plus.circle")
+
+                Menu {
+                    Button("新建我方代理律师…") {
+                        handlerDrafts.append(HandlerDraft(
+                            isNew: true,
+                            role: .ourLawyer,
+                            representedPartyDraftID: defaultRepresentedPartyDraftID(for: .ourLawyer)
+                        ))
+                    }
+                    Button("新建对方代理律师…") {
+                        handlerDrafts.append(HandlerDraft(
+                            isNew: true,
+                            role: .opposingLawyer,
+                            representedPartyDraftID: defaultRepresentedPartyDraftID(for: .opposingLawyer)
+                        ))
+                    }
+                    Button("新建内部项目联系人…") {
+                        handlerDrafts.append(HandlerDraft(isNew: true, role: .internalContact))
+                    }
+                } label: {
+                    Text("新建经办人…")
+                }
+                .fixedSize()
+
+                Spacer(minLength: 0)
             }
 
             if !lawyerSoftHints.isEmpty {
@@ -1543,7 +1682,196 @@ struct ProjectEditorSheet: View {
         return "\(person.name)（\(person.kind.label)）"
     }
 
+    private func personPickerSubtitle(_ person: Person) -> String? {
+        var parts: [String] = []
+        if let firm = person.lawFirm.trimmedNonEmpty {
+            parts.append(firm)
+        }
+        if let phone = person.phone.trimmedNonEmpty {
+            parts.append(phone)
+        }
+        if !person.aliases.isEmpty {
+            parts.append("别名：\(person.aliases.prefix(2).joined(separator: "、"))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func personPickerTint(_ kind: PersonKind) -> Color {
+        switch kind {
+        case .natural: return .blue
+        case .legalEntity: return .indigo
+        case .otherOrganization: return .purple
+        case .lawyer: return .teal
+        case .internalContact: return .orange
+        }
+    }
+
+    private func litigationPickerItems(from persons: [Person], grouped: Bool = false) -> [SearchablePickerItem<UUID>] {
+        persons.map { person in
+            let isOther = person.kind == .lawyer || person.kind == .internalContact
+            return SearchablePickerItem(
+                id: person.id,
+                title: person.name,
+                subtitle: personPickerSubtitle(person),
+                trailingText: person.kind.label,
+                sectionTitle: grouped ? (isOther ? "律师 / 内部联系人" : "主要当事人") : nil,
+                systemImage: person.kind.systemImage,
+                iconColor: personPickerTint(person.kind),
+                searchTokens: [person.lawFirm, person.phone, person.note].compactMap(\.trimmedNonEmpty) + person.aliases
+            )
+        }
+    }
+
+    private func handlerPickerItems(from persons: [Person], grouped: Bool = false) -> [SearchablePickerItem<UUID>] {
+        persons.map { person in
+            let isHandler = person.kind == .lawyer || person.kind == .internalContact
+            return SearchablePickerItem(
+                id: person.id,
+                title: person.name,
+                subtitle: personPickerSubtitle(person),
+                trailingText: person.kind.label,
+                sectionTitle: grouped ? (isHandler ? "律师 / 内部联系人" : "其他主体") : nil,
+                systemImage: person.kind.systemImage,
+                iconColor: personPickerTint(person.kind),
+                searchTokens: [person.lawFirm, person.phone, person.note].compactMap(\.trimmedNonEmpty) + person.aliases
+            )
+        }
+    }
+
     // MARK: - Financials & Details Disclosures
+
+    private func activityHistorySection(for existing: Project) -> some View {
+        let _ = store.auditStore.auditRevision
+        let allEntries = store.auditStore.entries(forProjectID: existing.id)
+        let recentEntries = Array(allEntries.prefix(8))
+
+        return Section {
+            DisclosureGroup(isExpanded: $showActivityHistory) {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+                    if recentEntries.isEmpty {
+                        Text("暂无该\(vocabulary.projectNoun)的变动记录")
+                            .font(NetlasTheme.TypeScale.caption)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                    } else {
+                        ForEach(recentEntries) { entry in
+                            let actor = resolvedAuditActor(for: entry.actor, in: store.operatorStore)
+                            VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+                                HStack(spacing: NetlasTheme.Space.s6) {
+                                    OperatorAvatarBadge(
+                                        initials: actor.initials,
+                                        colorHex: actor.avatarColorHex,
+                                        isSystem: entry.actor.isSystem,
+                                        size: 16
+                                    )
+                                    if let orig = actor.historicalNameIfRenamed {
+                                        Text(actor.displayName)
+                                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                                            .help("记录时原始署名：\(orig)")
+                                    } else {
+                                        Text(actor.displayName)
+                                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(Self.activityDateFormatter.string(from: entry.recordedAt))
+                                        .font(NetlasTheme.TypeScale.captionRegular)
+                                        .monospacedDigit()
+                                        .foregroundStyle(NetlasTheme.Text.secondary)
+                                }
+                                Text(entry.summary)
+                                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+                                    .foregroundStyle(NetlasTheme.Text.primary)
+                                if !entry.isRedacted {
+                                    let topFields = entry.primaryChanges
+                                        .flatMap(\.fieldChanges)
+                                        .filter { !$0.isSecondarySystemDetail }
+                                        .prefix(2)
+                                    ForEach(Array(topFields.enumerated()), id: \.offset) { _, field in
+                                        HStack(spacing: NetlasTheme.Space.s4) {
+                                            Text(field.fieldLabel)
+                                                .font(NetlasTheme.TypeScale.captionRegular)
+                                                .foregroundStyle(NetlasTheme.Text.secondary)
+                                            Text("\(field.oldValue ?? "未设置") → \(field.newValue ?? "已清空")")
+                                                .font(NetlasTheme.TypeScale.captionRegular)
+                                                .monospacedDigit()
+                                                .foregroundStyle(NetlasTheme.Text.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(NetlasTheme.Space.s8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                NetlasTheme.Surface.surfaceSubtle,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                        }
+                    }
+
+                    HStack(spacing: NetlasTheme.Space.s8) {
+                        if hasUnsavedChanges {
+                            if canSave {
+                                Button("保存并查看完整记录 →") {
+                                    if performSave() {
+                                        dismiss()
+                                        store.openActivityLog(projectID: existing.id)
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            Button("放弃修改并查看 →") {
+                                showDiscardBeforeActivityConfirm = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } else {
+                            Button("打开完整记录 →") {
+                                dismiss()
+                                store.openActivityLog(projectID: existing.id)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(.vertical, 2)
+            } label: {
+                HStack(spacing: NetlasTheme.Space.s8) {
+                    Label("操作记录", systemImage: "clock.arrow.circlepath")
+                    NetlasPill(
+                        text: "\(allEntries.count)",
+                        style: .subtle,
+                        size: .compact,
+                        numeric: true
+                    )
+                    Spacer()
+                }
+            }
+            .confirmationDialog(
+                "放弃未保存的\(vocabulary.projectNoun)修改？",
+                isPresented: $showDiscardBeforeActivityConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("放弃修改并打开操作记录", role: .destructive) {
+                    dismiss()
+                    store.openActivityLog(projectID: existing.id)
+                }
+                Button("继续编辑", role: .cancel) {}
+            } message: {
+                Text("当前表单中有未保存的修改。若现在前往「操作记录」，未保存的内容将会丢失。")
+            }
+        }
+    }
+
+    private static let activityDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M/d HH:mm"
+        return f
+    }()
 
     private var financialsSection: some View {
         Section {
@@ -2071,7 +2399,14 @@ struct ProjectEditorSheet: View {
     }
 
     private func save() {
-        guard canSave else { return }
+        if performSave() {
+            dismiss()
+        }
+    }
+
+    @discardableResult
+    private func performSave() -> Bool {
+        guard canSave else { return false }
 
         // 新建时按解析后的真实文件夹重建 Bookmark；编辑时沿用编辑器里已保存的绑定。
         let folderBinding: (path: String?, bookmark: Data?)
@@ -2132,9 +2467,7 @@ struct ProjectEditorSheet: View {
             )
         }
 
-        if store.saveProjectFromEditor(existingProjectID: project?.id, input: input) != nil {
-            dismiss()
-        }
+        return store.saveProjectFromEditor(existingProjectID: project?.id, input: input) != nil
     }
 
     private func chooseFolder() {

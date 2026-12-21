@@ -16,10 +16,23 @@ struct QuickJumpOverlay: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 统一行模型：关系图谱命中与人员命中共用同一选择/键盘导航。
+    private enum JumpRowAction {
+        case target(QuickJumpTarget)
+        case openActivityLog
+        case selectOperator(UUID)
+    }
+
+    private enum JumpRowBadge {
+        case none
+        case archived(String)
+        case tone(String, NetlasTone)
+        case subtle(String)
+    }
+
+    /// 统一行模型：关系图谱命中、人员命中与导航目的地共用同一选择/键盘导航。
     private struct JumpRow: Identifiable {
         let id: String
-        let target: QuickJumpTarget
+        let action: JumpRowAction
         let title: String
         let subtitle: String
         let matchReason: String
@@ -28,11 +41,17 @@ struct QuickJumpOverlay: View {
         let yearLabel: String
         let score: Int
         let iconName: String
+        let badge: JumpRowBadge
     }
 
     private func currentRows() -> [JumpRow] {
         var hasher = Hasher()
         hasher.combine(store.dataRevision)
+        hasher.combine(store.auditStore.auditRevision)
+        hasher.combine(store.operatorStore.operators)
+        hasher.combine(store.operatorStore.currentOperatorID)
+        hasher.combine(store.recentProjectIDs)
+        hasher.combine(Date.minuteQuantizedNow)
         hasher.combine(trimmedQuery)
         hasher.combine(includeArchived)
         return rowsMemo.resolve(key: hasher.finalize()) {
@@ -42,7 +61,7 @@ struct QuickJumpOverlay: View {
 
     private func computeRows() -> [JumpRow] {
         if trimmedQuery.isEmpty {
-            return quickPicks.map(makeRow)
+            return quickPickRows()
         }
         let entityRows = RelationGraphEngine.search(
             query: trimmedQuery,
@@ -53,7 +72,12 @@ struct QuickJumpOverlay: View {
             query: trimmedQuery,
             data: store.data
         ).map(makePersonRow)
-        return (entityRows + personRows).sorted { lhs, rhs in
+        var combined = entityRows + personRows
+        if let activityScore = matchesActivityLogQuery(trimmedQuery) {
+            combined.append(makeActivityLogRow(score: activityScore))
+        }
+        combined.append(contentsOf: matchingOperatorRows(for: trimmedQuery))
+        return combined.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             if lhs.isArchived != rhs.isArchived { return !lhs.isArchived }
             if lhs.yearLabel != rhs.yearLabel { return lhs.yearLabel > rhs.yearLabel }
@@ -62,9 +86,72 @@ struct QuickJumpOverlay: View {
         }
     }
 
+    private func matchesActivityLogQuery(_ query: String) -> Int? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return nil }
+        let keywords = [
+            "操作记录", "变动记录", "历史记录", "审计日志", "操作历史",
+            "activity", "history", "audit", "audit log"
+        ]
+        if keywords.contains(where: { $0.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return 900
+        }
+        if keywords.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) {
+            return 620
+        }
+        return nil
+    }
+
+    private func matchingOperatorRows(for query: String) -> [JumpRow] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return [] }
+        return store.operatorStore.operators.compactMap { op in
+            let nameExact = op.displayName.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+            let nameMatch = op.displayName.localizedCaseInsensitiveContains(trimmed)
+            let roleMatch = op.roleTitle?.trimmedNonEmpty?.localizedCaseInsensitiveContains(trimmed) == true
+            guard nameMatch || roleMatch else { return nil }
+
+            let isActive = op.id == store.operatorStore.currentOperatorID
+            let score = nameExact ? 860 : (nameMatch ? 640 : 540)
+            let roleText = op.roleTitle?.trimmedNonEmpty
+            return JumpRow(
+                id: "quick-operator-\(op.id.uuidString)",
+                action: .selectOperator(op.id),
+                title: op.displayName,
+                subtitle: roleText.map { "本机操作人 · \($0)" } ?? "本机操作人身份",
+                matchReason: isActive
+                    ? "当前使用中的操作身份 · 回车查看操作记录（⌘7）"
+                    : "本机协作身份 · 回车切换为此操作人",
+                displayColor: operatorAvatarColor(hex: op.avatarColorHex),
+                isArchived: false,
+                yearLabel: "",
+                score: score,
+                iconName: isActive ? "person.crop.circle.badge.checkmark" : "person.crop.circle",
+                badge: .none
+            )
+        }
+    }
+
+    private func makeActivityLogRow(score: Int) -> JumpRow {
+        let count = store.auditStore.entries.count
+        return JumpRow(
+            id: "quick-activity-log",
+            action: .openActivityLog,
+            title: "操作记录",
+            subtitle: "查看全库变动历史、字段新旧值与选择性还原（⌘7）",
+            matchReason: count == 0 ? "全库操作审计日志" : "共 \(count) 条操作记录 · 支持筛选与定向还原",
+            displayColor: .teal,
+            isArchived: false,
+            yearLabel: "",
+            score: score,
+            iconName: "clock.arrow.circlepath",
+            badge: .none
+        )
+    }
+
     private func resultHeader(count: Int) -> String {
         trimmedQuery.isEmpty
-            ? "快速定位 · 历史归档与跨案枢纽"
+            ? "快速定位 · 临近死线、最近在办、操作记录与跨案枢纽"
             : "搜索结果 · \(count)"
     }
 
@@ -92,14 +179,25 @@ struct QuickJumpOverlay: View {
                     moveSelection(by: -1, rows: currentRows())
                     return .handled
                 }
-                .onKeyPress(.return) {
-                    activateSelection(rows: currentRows())
+                .onKeyPress(.return, phases: .down) { press in
+                    guard !isSearchFocused else { return .ignored }
+                    activateSelection(
+                        rows: currentRows(),
+                        openInRelationGraph: press.modifiers.contains(.command)
+                    )
                     return .handled
                 }
                 .onKeyPress(.escape) {
                     dismiss()
                     return .handled
                 }
+
+            Button("") {
+                activateSelection(rows: currentRows(), openInRelationGraph: true)
+            }
+            .keyboardShortcut(.return, modifiers: [.command])
+            .frame(width: 0, height: 0)
+            .opacity(0)
         }
         .onExitCommand {
             dismiss()
@@ -147,16 +245,15 @@ struct QuickJumpOverlay: View {
                     moveSelection(by: -1, rows: currentRows())
                     return .handled
                 }
-                .onKeyPress(.return) {
-                    activateSelection(rows: currentRows())
-                    return .handled
-                }
                 .onKeyPress(.escape) {
                     dismiss()
                     return .handled
                 }
                 .onSubmit {
-                    activateSelection(rows: currentRows())
+                    activateSelection(
+                        rows: currentRows(),
+                        openInRelationGraph: NSEvent.modifierFlags.contains(.command)
+                    )
                 }
 
                 Toggle("含已归档", isOn: $includeArchived)
@@ -237,7 +334,7 @@ struct QuickJumpOverlay: View {
                 .frame(height: 0.5)
 
             HStack {
-                Text("↑↓ 选择 · ↩ 跳转 · Esc 关闭")
+                Text("↩ 聚焦定位 · ⌘↩ 关系图谱 · ↑↓ 选择 · Esc 关闭")
                     .font(NetlasTheme.TypeScale.captionCompact)
                     .foregroundStyle(NetlasTheme.Text.tertiary)
                 Spacer()
@@ -285,9 +382,7 @@ struct QuickJumpOverlay: View {
                         .foregroundStyle(NetlasTheme.Text.primary)
                         .lineLimit(1)
 
-                    if row.isArchived {
-                        archivedBadge(row.yearLabel)
-                    }
+                    rowBadgeView(row.badge)
 
                     Spacer(minLength: 4)
                 }
@@ -326,12 +421,34 @@ struct QuickJumpOverlay: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            activate(row)
+            activate(row, openInRelationGraph: NSEvent.modifierFlags.contains(.command))
         }
         .onHover { hovering in
             if hovering {
                 selectedIndex = index
             }
+        }
+    }
+
+    @ViewBuilder
+    private func rowBadgeView(_ badge: JumpRowBadge) -> some View {
+        switch badge {
+        case .none:
+            EmptyView()
+        case .archived(let year):
+            archivedBadge(year)
+        case .tone(let text, let tone):
+            NetlasPill(
+                text: text,
+                style: .tone(tone),
+                size: .compact
+            )
+        case .subtle(let text):
+            NetlasPill(
+                text: text,
+                style: .subtle,
+                size: .compact
+            )
         }
     }
 
@@ -357,7 +474,7 @@ struct QuickJumpOverlay: View {
     private func makeRow(_ match: QuickSearchMatch) -> JumpRow {
         JumpRow(
             id: match.id,
-            target: match.quickJumpTarget,
+            action: .target(match.quickJumpTarget),
             title: match.title,
             subtitle: match.subtitle,
             matchReason: match.matchReason,
@@ -365,14 +482,15 @@ struct QuickJumpOverlay: View {
             isArchived: match.isArchived,
             yearLabel: match.yearLabel,
             score: match.score,
-            iconName: iconName(for: match)
+            iconName: iconName(for: match),
+            badge: match.isArchived ? .archived(match.yearLabel) : .none
         )
     }
 
     private func makePersonRow(_ match: PersonSearchMatch) -> JumpRow {
         JumpRow(
             id: match.id,
-            target: match.target,
+            action: .target(match.target),
             title: match.name,
             subtitle: match.subtitle,
             matchReason: match.matchReason,
@@ -380,25 +498,95 @@ struct QuickJumpOverlay: View {
             isArchived: false,
             yearLabel: "",
             score: match.score,
-            iconName: match.kind.systemImage
+            iconName: match.kind.systemImage,
+            badge: .none
         )
     }
 
     // MARK: - Quick Picks
 
-    private var quickPicks: [QuickSearchMatch] {
-        var picks: [QuickSearchMatch] = []
+    private func quickPickRows() -> [JumpRow] {
+        let now = Date.minuteQuantizedNow
+        let activeByID = Dictionary(
+            store.data.projects.filter { !$0.isArchived }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
-        let archivedProjects = store.data.projects
-            .filter(\.isArchived)
-            .sorted { $0.name < $1.name }
-        for project in archivedProjects {
-            picks.append(makeProjectPick(project, reason: "历史归档案件"))
+        // 1. 逾期或 7 天内临近法定死线节点（最多 4 条）
+        let urgentNodes = Array(
+            store.data.nodes
+                .filter { node in
+                    guard activeByID[node.projectID] != nil, !node.status.isTerminal else { return false }
+                    if node.isOverdue(relativeTo: now) { return true }
+                    return node.deadlineKind == .statutory && node.daysUntilDeadline(relativeTo: now) <= 7
+                }
+                .sorted { lhs, rhs in
+                    let lhsOverdue = lhs.isOverdue(relativeTo: now)
+                    let rhsOverdue = rhs.isOverdue(relativeTo: now)
+                    if lhsOverdue != rhsOverdue { return lhsOverdue }
+                    let lhsStatutory = lhs.deadlineKind == .statutory
+                    let rhsStatutory = rhs.deadlineKind == .statutory
+                    if lhsStatutory != rhsStatutory { return lhsStatutory }
+                    if lhs.end != rhs.end { return lhs.end < rhs.end }
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
+                .prefix(4)
+        )
+        let urgentRows = urgentNodes.compactMap { node -> JumpRow? in
+            guard let project = activeByID[node.projectID] else { return nil }
+            let isOverdue = node.isOverdue(relativeTo: now)
+            let subtitle = [project.name, project.effectiveCaseNumber]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            let deadlineLabel = store.vocabulary.deadlineLabel(for: node.deadlineKind)
+            let countdown = node.deadlineCountdownLabel(relativeTo: now)
+            return JumpRow(
+                id: "quick-urgent-\(node.id.uuidString)",
+                action: .target(.focus(.node(node.id))),
+                title: node.title,
+                subtitle: subtitle,
+                matchReason: "\(deadlineLabel) · \(countdown)",
+                displayColor: project.displayColor,
+                isArchived: false,
+                yearLabel: yearLabel(for: node.end),
+                score: 0,
+                iconName: node.kind.systemImage,
+                badge: .tone("逾期 / 临近死线", isOverdue ? NetlasTheme.Semantic.overdue : NetlasTheme.Semantic.warning)
+            )
         }
 
+        // 2. 最近在办案件（最多 5 条：MRU 优先，不足从在办列表补足）
+        var pickedProjectIDs = Set<UUID>()
+        var recentRows: [JumpRow] = []
+        for pid in store.recentProjectIDs {
+            guard let project = activeByID[pid], pickedProjectIDs.insert(pid).inserted else { continue }
+            recentRows.append(makeActiveProjectRow(project, isRecent: true))
+            if recentRows.count == 5 { break }
+        }
+        if recentRows.count < 5 {
+            for project in store.activeProjects where !project.isArchived {
+                guard pickedProjectIDs.insert(project.id).inserted else { continue }
+                recentRows.append(makeActiveProjectRow(project, isRecent: false))
+                if recentRows.count == 5 { break }
+            }
+        }
+
+        // 3. 操作记录（⌘7）
+        let activityRow = makeActivityLogRow(score: 0)
+
+        // 4. 跨案枢纽节点（最多 3 条）+ 历史归档案件（开启「含已归档」时最多 2 条）
+        let urgentNodeIDs = Set(urgentNodes.map(\.id))
         let crossDegrees = crossCaseDegrees()
         let hubNodes = store.data.nodes
-            .filter { (crossDegrees[$0.id] ?? 0) > 0 }
+            .filter { node in
+                guard (crossDegrees[node.id] ?? 0) > 0 else { return false }
+                if urgentNodeIDs.contains(node.id) { return false }
+                if !includeArchived, store.project(with: node.projectID)?.isArchived == true {
+                    return false
+                }
+                return true
+            }
             .sorted { lhs, rhs in
                 let lhsDegree = crossDegrees[lhs.id] ?? 0
                 let rhsDegree = crossDegrees[rhs.id] ?? 0
@@ -406,16 +594,45 @@ struct QuickJumpOverlay: View {
                 if lhs.start != rhs.start { return lhs.start > rhs.start }
                 return lhs.id.uuidString < rhs.id.uuidString
             }
-            .prefix(6)
+            .prefix(3)
+        let hubRows = hubNodes.map { makeRow(makeHubPick($0, degree: crossDegrees[$0.id] ?? 0)) }
 
-        for node in hubNodes {
-            picks.append(makeHubPick(node, degree: crossDegrees[node.id] ?? 0))
-        }
+        let archivedRows: [JumpRow] = includeArchived
+            ? store.data.projects
+                .filter(\.isArchived)
+                .sorted { $0.name < $1.name }
+                .prefix(2)
+                .map { makeRow(makeProjectPick($0, reason: "历史归档\(store.vocabulary.projectNoun)")) }
+            : []
 
-        if includeArchived {
-            return picks
-        }
-        return picks.filter { !$0.isArchived }
+        return urgentRows + recentRows + [activityRow] + hubRows + archivedRows
+    }
+
+    private func makeActiveProjectRow(_ project: Project, isRecent: Bool) -> JumpRow {
+        let subtitle = [project.effectiveCaseNumber, store.partyDisplayText(for: project)]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        let noun = store.vocabulary.projectNoun
+        let badge: JumpRowBadge = isRecent
+            ? .tone("最近在办", NetlasTheme.Semantic.info)
+            : .subtle("在办\(noun)")
+        let reason = isRecent
+            ? "最近聚焦\(noun) · ↩ 聚焦 · ⌘↩ 关系图谱"
+            : "在办\(noun) · ↩ 聚焦 · ⌘↩ 关系图谱"
+        return JumpRow(
+            id: "quick-recent-\(project.id.uuidString)",
+            action: .target(.focus(.project(project.id))),
+            title: project.name,
+            subtitle: subtitle,
+            matchReason: reason,
+            displayColor: project.displayColor,
+            isArchived: false,
+            yearLabel: projectYearLabel(project),
+            score: 0,
+            iconName: "briefcase.fill",
+            badge: badge
+        )
     }
 
     private func makeProjectPick(_ project: Project, reason: String) -> QuickSearchMatch {
@@ -493,19 +710,63 @@ struct QuickJumpOverlay: View {
         keyboardScrollToken &+= 1
     }
 
-    private func activateSelection(rows: [JumpRow]) {
+    private func activateSelection(rows: [JumpRow], openInRelationGraph: Bool = false) {
         guard rows.indices.contains(selectedIndex) else { return }
-        activate(rows[selectedIndex])
+        activate(rows[selectedIndex], openInRelationGraph: openInRelationGraph)
     }
 
-    private func activate(_ row: JumpRow) {
-        switch row.target {
-        case .focus(let focus):
-            store.focusInRelationGraph(focus)
-        case .person(let personID):
-            store.openPerson(personID)
+    private func activate(_ row: JumpRow, openInRelationGraph: Bool = false) {
+        guard store.showQuickJump else { return }
+        switch row.action {
+        case .target(let target):
+            switch target {
+            case .focus(let focus):
+                switch focus {
+                case .project(let projectID):
+                    if store.project(with: projectID)?.isArchived == true {
+                        store.showArchivedProjects = true
+                    }
+                    store.focusSingleCase(projectID)
+                    if openInRelationGraph {
+                        store.focusInRelationGraph(.project(projectID))
+                    } else {
+                        store.requestReturnToWorkspace = true
+                    }
+                case .node(let nodeID):
+                    if openInRelationGraph {
+                        store.focusInRelationGraph(.node(nodeID))
+                    } else if let node = store.node(with: nodeID) {
+                        if store.project(with: node.projectID)?.isArchived == true {
+                            store.showArchivedProjects = true
+                        }
+                        store.focusSingleCase(node.projectID)
+                        store.selectedNodeID = node.id
+                        store.requestReturnToWorkspace = true
+                    }
+                case .person(let personID):
+                    if openInRelationGraph {
+                        store.focusPersonInRelationGraph(personID)
+                    } else {
+                        store.openPerson(personID)
+                    }
+                }
+            case .person(let personID):
+                if openInRelationGraph {
+                    store.focusPersonInRelationGraph(personID)
+                } else {
+                    store.openPerson(personID)
+                }
+            }
+        case .openActivityLog:
+            store.openActivityLog()
+        case .selectOperator(let operatorID):
+            if operatorID == store.operatorStore.currentOperatorID {
+                store.openActivityLog()
+            } else {
+                _ = store.operatorStore.selectOperator(id: operatorID)
+            }
         }
-        store.showQuickJump = false
+        dismiss()
     }
 
     private func dismiss() {

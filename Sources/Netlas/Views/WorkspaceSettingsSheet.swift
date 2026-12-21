@@ -3,6 +3,11 @@ import UserNotifications
 
 /// 偏好设置：行业模板、数据备份 / ICS 导出、非 App Store 更新。
 struct WorkspaceSettingsSheet: View {
+    private struct RedactTarget: Identifiable {
+        let id: UUID
+        let name: String
+    }
+
     let store: AppStore
     @ObservedObject private var scheduler: ReminderScheduler
     @EnvironmentObject var updater: UpdateService
@@ -13,6 +18,9 @@ struct WorkspaceSettingsSheet: View {
     @State private var showDemoConfirm = false
     @State private var showClearConfirm = false
     @State private var backupStatus: String?
+    @State private var auditVerification: AuditChainVerificationResult?
+    @State private var showPruneConfirm = false
+    @State private var pendingRedactTarget: RedactTarget?
 
     init(store: AppStore, initialTab: Int = 0) {
         self.store = store
@@ -63,6 +71,44 @@ struct WorkspaceSettingsSheet: View {
             onDemoLoaded: { backupStatus = "已载入「\(store.data.workspaceTemplate.title)」示范数据" },
             onCleared: { dismiss() }
         )
+        .confirmationDialog(
+            "归档裁剪操作记录？",
+            isPresented: $showPruneConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("仅保留最近 500 条", role: .destructive) {
+                let pruned = store.pruneAuditHistory(keepingMaxEntries: 500)
+                auditVerification = store.verifyAuditIntegrity()
+                backupStatus = "已归档裁剪 \(pruned) 条早期操作记录，当前保留 \(store.auditStore.entries.count) 条（哈希链连续）"
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("裁剪会生成密码学检查点以锚定前置哈希，保留最近 500 条完整记录。")
+        }
+        .confirmationDialog(
+            "脱敏抹除「\(pendingRedactTarget?.name ?? "")」的历史记录？",
+            isPresented: Binding(
+                get: { pendingRedactTarget != nil },
+                set: { if !$0 { pendingRedactTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("永久脱敏抹除", role: .destructive) {
+                if let target = pendingRedactTarget {
+                    let count = store.redactProjectAuditHistory(projectID: target.id)
+                    auditVerification = store.verifyAuditIntegrity()
+                    backupStatus = count > 0
+                        ? "已脱敏抹除「\(target.name)」的 \(count) 条涉密历史记录（SHA-256 链校验保留）"
+                        : "「\(target.name)」当前没有可脱敏的活跃历史记录"
+                }
+                pendingRedactTarget = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingRedactTarget = nil
+            }
+        } message: {
+            Text("该操作不可逆：所有涉及该\(store.vocabulary.projectNoun)的明文变动与快照将被永久抹除，仅保留哈希链校验结构。")
+        }
     }
 
     private var header: some View {
@@ -106,6 +152,8 @@ struct WorkspaceSettingsSheet: View {
     private var templateTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                OperatorSettingsCard(store: store)
+
                 Text("选择行业后，界面名词、期限标签、文档分类与提醒模板会立即切换；既有数据完整保留。")
                     .font(NetlasTheme.TypeScale.bodySmall)
                     .foregroundStyle(.secondary)
@@ -426,6 +474,8 @@ struct WorkspaceSettingsSheet: View {
                     }
                 }
 
+                auditLogArchiveCard
+
                 settingsCard(title: "日历导出", systemImage: "calendar") {
                     Text("将所有未完成的硬死线与定时事项导出为 RFC 5545 .ics，可导入日历 App。")
                         .font(.system(size: 11))
@@ -513,6 +563,148 @@ struct WorkspaceSettingsSheet: View {
         }
         .onAppear {
             store.refreshCalendarStatus()
+            auditVerification = store.verifyAuditIntegrity()
+        }
+        .onChange(of: store.auditStore.auditRevision) { _, _ in
+            auditVerification = store.verifyAuditIntegrity()
+        }
+    }
+
+    private var auditLogArchiveCard: some View {
+        let _ = store.auditStore.auditRevision
+        let verification = auditVerification ?? store.verifyAuditIntegrity()
+        let entryCount = store.auditStore.entries.count
+        let fileSizeText = ByteCountFormatter.string(
+            fromByteCount: store.auditStore.logFileSizeBytes,
+            countStyle: .file
+        )
+        let activeProjects = store.data.projects.filter { !$0.isArchived }
+        let archivedProjects = store.data.projects.filter(\.isArchived)
+        let historicalProjects = store.auditStore.redactableHistoricalProjects(
+            excludingLiveProjectIDs: Set(store.data.projects.map(\.id))
+        )
+
+        return settingsCard(title: "操作记录与防篡改归档", systemImage: "clock.arrow.circlepath") {
+            if let issue = store.auditStore.diskRecoveryIssue {
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
+                    Label(issue, systemImage: "exclamationmark.triangle.fill")
+                        .font(NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(NetlasTheme.Semantic.warning.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: NetlasTheme.Space.s8) {
+                        Button("打开备份目录") {
+                            store.openBackupsFolder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("关闭提示") {
+                            store.auditStore.dismissDiskRecoveryIssue()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    NetlasTheme.Semantic.warning.background,
+                    in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                        .strokeBorder(NetlasTheme.Semantic.warning.border, lineWidth: 0.75)
+                }
+            }
+
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Text("共 \(entryCount) 条记录 · 日志体积 \(fileSizeText)")
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .monospacedDigit()
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                Spacer()
+                statusPill(
+                    verification.isValid ? "哈希链完整" : "校验异常 #\(verification.firstBrokenSequence ?? 0)",
+                    color: verification.isValid ? .teal : .red
+                )
+            }
+
+            if !verification.isValid, let reason = verification.failureReason {
+                Text(reason)
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Semantic.overdue.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+                HStack(spacing: NetlasTheme.Space.s8) {
+                    Button("立即校验完整性") {
+                        let result = store.verifyAuditIntegrity()
+                        auditVerification = result
+                        backupStatus = result.isValid
+                            ? "SHA-256 链式校验通过（共校验 \(result.verifiedRecordCount) 条记录）"
+                            : "校验异常：\(result.failureReason ?? "序号 \(result.firstBrokenSequence ?? 0)")"
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("导出操作记录 (.json)…") {
+                        do {
+                            let json = try store.auditStore.exportEntriesJSON(includeInternalSnapshots: false)
+                            if let url = ExportService.exportAuditLogJSON(json) {
+                                backupStatus = "已导出操作记录：\(url.lastPathComponent)"
+                            } else {
+                                backupStatus = "已取消导出"
+                            }
+                        } catch {
+                            backupStatus = "导出失败：\(error.localizedDescription)"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(entryCount == 0)
+                }
+
+                HStack(spacing: NetlasTheme.Space.s8) {
+                    Button("归档裁剪（仅保留最近 500 条）") {
+                        showPruneConfirm = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(entryCount <= 500)
+
+                    Menu("按案件脱敏清除涉密历史…") {
+                        if !activeProjects.isEmpty {
+                            Section("在办\(store.vocabulary.projectNoun)") {
+                                ForEach(activeProjects) { project in
+                                    Button(project.name) {
+                                        pendingRedactTarget = RedactTarget(id: project.id, name: project.name)
+                                    }
+                                }
+                            }
+                        }
+                        if !archivedProjects.isEmpty {
+                            Section("已归档\(store.vocabulary.projectNoun)") {
+                                ForEach(archivedProjects) { project in
+                                    Button(project.name) {
+                                        pendingRedactTarget = RedactTarget(id: project.id, name: project.name)
+                                    }
+                                }
+                            }
+                        }
+                        if !historicalProjects.isEmpty {
+                            Section("已删除的历史\(store.vocabulary.projectNoun)") {
+                                ForEach(historicalProjects, id: \.id) { item in
+                                    Button(item.name) {
+                                        pendingRedactTarget = RedactTarget(id: item.id, name: item.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled((store.data.projects.isEmpty && historicalProjects.isEmpty) || entryCount == 0)
+                }
+            }
         }
     }
 

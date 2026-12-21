@@ -1,6 +1,26 @@
 import AppKit
 import SwiftUI
 
+enum SidebarCaseSortOrder: String, CaseIterable, Identifiable {
+    case defaultOrder
+    case urgentFirst
+    case archiveNumber
+    case registrationDateDesc
+    case nameAsc
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .defaultOrder: return "默认顺序"
+        case .urgentFirst: return "逾期与临期优先"
+        case .archiveNumber: return "按档案号"
+        case .registrationDateDesc: return "按登记日期"
+        case .nameAsc: return "按名称"
+        }
+    }
+}
+
 /// 侧栏：Case-First 导航器（工作台 + 在办案件 + 已归档案件 + 新建案件入口）。
 /// 侧栏只管理「视图与案件聚焦」，具体节点统一由右侧画布承载，避免与时间轴/列表重复渲染。
 struct SidebarView: View {
@@ -11,11 +31,23 @@ struct SidebarView: View {
     @State private var lastNonInboxView: AppView = .network
     @FocusState private var isSearchFocused: Bool
     @State private var showFilterPopover = false
+    @State private var showSortPopover = false
+    @State private var showLedgerMenu = false
     @State private var showNewProjectSheet = false
     @State private var pendingDeleteProject: Project?
     @State private var isMultiSelectMode = false
     @State private var showSaveGroupAlert = false
     @State private var newGroupName = ""
+    @State private var pendingNewGroupProjectID: UUID?
+    @State private var renamingCaseGroup: SavedCaseGroup?
+    @State private var renameGroupText = ""
+    @State private var showRenameGroupAlert = false
+    @State private var managingCaseGroup: SavedCaseGroup?
+    @AppStorage("netlas.sidebarCaseSort") private var caseSortOrderRaw: String = SidebarCaseSortOrder.defaultOrder.rawValue
+
+    private var caseSortOrder: SidebarCaseSortOrder {
+        SidebarCaseSortOrder(rawValue: caseSortOrderRaw) ?? .defaultOrder
+    }
 
     var body: some View {
         let now = Date.minuteQuantizedNow
@@ -33,7 +65,7 @@ struct SidebarView: View {
         let unassignedCount = dimensionPool.filter {
             projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
         }.count
-        let visibleActiveCases: [Project] = {
+        let filteredActiveCases: [Project] = {
             if let focusedGroup {
                 let activeByID = Dictionary(uniqueKeysWithValues: activeCases.map { ($0.id, $0) })
                 return focusedGroup.projectIDs.compactMap { activeByID[$0] }.filter {
@@ -44,6 +76,7 @@ struct SidebarView: View {
                 store.projectMatchesCaseFilter($0, applyingSelection: false)
             }
         }()
+        let visibleActiveCases = sortActiveCases(filteredActiveCases, statsByProject: statsByProject)
         let visibleArchivedCases: [Project] = {
             let applyStatus = store.caseFilter.statusFilter != .allActive
             if let focusedGroup {
@@ -96,21 +129,20 @@ struct SidebarView: View {
                     badgeText: "\(activeCases.count)",
                     badgeColor: .secondary,
                     badgeEmphasis: false,
-                    isSelected: currentView != .inbox
-                        && currentView != .persons
+                    isSelected: AppView.workspaceViews.contains(currentView)
                         && store.focusedProjectID == nil
                         && store.focusedCaseGroupID == nil,
                     action: {
                         store.clearCaseFocus()
                         isMultiSelectMode = false
-                        if currentView == .inbox || currentView == .persons {
+                        if !AppView.workspaceViews.contains(currentView) {
                             currentView = lastNonInboxView
                         }
                     }
                 )
 
                 ForEach(store.data.savedCaseGroups) { group in
-                    let groupCases = group.projectIDs.compactMap { store.project(with: $0) }
+                    let groupCases = group.projectIDs.compactMap { store.project(with: $0) }.filter { !$0.isArchived }
                     SidebarCaseGroupDeckRow(
                         name: group.name,
                         caseCount: savedGroupValidCount(group),
@@ -119,12 +151,26 @@ struct SidebarView: View {
                         onSelect: {
                             store.applyCaseGroup(group.id)
                             isMultiSelectMode = false
-                            if currentView == .inbox || currentView == .persons {
+                            if !AppView.workspaceViews.contains(currentView) {
                                 currentView = lastNonInboxView
                             }
+                        },
+                        onDropProject: { droppedID in
+                            guard store.project(with: droppedID) != nil else { return false }
+                            store.addProjectToCaseGroup(droppedID, groupID: group.id)
+                            return true
                         }
                     )
                     .contextMenu {
+                        Button("重命名案件集…") {
+                            renamingCaseGroup = group
+                            renameGroupText = group.name
+                            showRenameGroupAlert = true
+                        }
+                        Button("管理组内\(store.vocabulary.projectNoun)…") {
+                            managingCaseGroup = group
+                        }
+                        Divider()
                         Button("删除案件集", role: .destructive) {
                             store.deleteCaseGroup(group.id)
                             isMultiSelectMode = false
@@ -144,6 +190,22 @@ struct SidebarView: View {
                         store.clearCaseFocus()
                         isMultiSelectMode = false
                         currentView = .persons
+                    }
+                )
+
+                SidebarNavRow(
+                    icon: "clock.arrow.circlepath",
+                    iconColor: .secondary,
+                    title: "操作记录",
+                    badgeText: store.auditStore.entries.isEmpty ? nil : "\(store.auditStore.entries.count)",
+                    badgeColor: .secondary,
+                    badgeEmphasis: false,
+                    isSelected: currentView == .activity && store.activityFilterProjectID == nil,
+                    action: {
+                        store.clearCaseFocus()
+                        isMultiSelectMode = false
+                        store.openActivityLog(projectID: nil)
+                        currentView = .activity
                     }
                 )
 
@@ -178,17 +240,29 @@ struct SidebarView: View {
                             SidebarArchivedCaseRow(
                                 project: project,
                                 partyText: caseRowSubtitle(for: project),
-                                isSelected: store.focusedProjectID == project.id,
+                                isSelected: currentView == .activity
+                                    ? store.activityFilterProjectID == project.id
+                                    : store.focusedProjectID == project.id,
                                 projectNoun: store.vocabulary.projectNoun,
                                 onSelect: {
                                     store.focusSingleCase(project.id)
                                     isMultiSelectMode = false
-                                    if currentView == .inbox || currentView == .persons {
+                                    if !AppView.workspaceViews.contains(currentView) {
                                         currentView = lastNonInboxView
                                     }
                                 },
+                                onOpenDossier: {
+                                    store.focusSingleCase(project.id)
+                                    isMultiSelectMode = false
+                                    store.openCaseDossier(project.id)
+                                },
                                 onFocusGraph: {
                                     store.focusInRelationGraph(.project(project.id))
+                                },
+                                onViewActivityLog: {
+                                    store.focusSingleCase(project.id)
+                                    isMultiSelectMode = false
+                                    store.openActivityLog(projectID: project.id)
                                 },
                                 onToggleArchive: {
                                     store.toggleArchiveProject(project.id)
@@ -206,8 +280,9 @@ struct SidebarView: View {
             }
             .padding(.horizontal, NetlasTheme.Space.s8)
             .padding(.top, NetlasTheme.Space.s2)
-            .padding(.bottom, NetlasTheme.Space.s20)
+            .padding(.bottom, 60)
         }
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .background(NetlasTheme.Surface.headerBar)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -227,24 +302,26 @@ struct SidebarView: View {
                     }
                 }
                 .onboardingTourAnchor(.sidebarFilters)
-                if let focusedGroup {
-                    scopeHairline
-                    groupScopeBar(focusedGroup)
-                }
-                if store.caseFilter.isActive || isMultiSelectMode {
-                    scopeHairline
-                    activeFilterSyncBar(activeCount: store.scopedProjects.count)
-                }
-                if !store.caseFilter.selectedProjectIDs.isEmpty {
-                    scopeHairline
-                    if let group = matchingSavedGroup {
-                        savedGroupIndicator(group)
-                    } else {
-                        saveCaseGroupButton
+                if AppView.workspaceViews.contains(currentView) || currentView == .inbox {
+                    if let focusedGroup {
+                        scopeHairline
+                        groupScopeBar(focusedGroup)
                     }
-                } else if showOnboardingTour {
-                    saveCaseGroupButton
-                        .disabled(true)
+                    if store.caseFilter.isActive || isMultiSelectMode {
+                        scopeHairline
+                        activeFilterSyncBar(activeCount: store.scopedProjects.count)
+                    }
+                    if !store.caseFilter.selectedProjectIDs.isEmpty {
+                        scopeHairline
+                        if let group = matchingSavedGroup {
+                            savedGroupIndicator(group)
+                        } else {
+                            saveCaseGroupButton
+                        }
+                    } else if showOnboardingTour {
+                        saveCaseGroupButton
+                            .disabled(true)
+                    }
                 }
             }
             .background(NetlasTheme.Surface.headerBar)
@@ -254,8 +331,8 @@ struct SidebarView: View {
                     .frame(height: 1)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            bottomBar
+        .overlay(alignment: .bottom) {
+            floatingBottomDock
         }
         .onAppear {
             if AppView.workspaceViews.contains(currentView) {
@@ -263,8 +340,10 @@ struct SidebarView: View {
             }
         }
         .onChange(of: currentView) { _, newValue in
-            if newValue == .persons {
-                store.clearCaseFocus()
+            if newValue == .persons || newValue == .activity {
+                if newValue == .persons {
+                    store.clearCaseFocus()
+                }
                 isMultiSelectMode = false
             }
             if AppView.workspaceViews.contains(newValue) {
@@ -274,29 +353,66 @@ struct SidebarView: View {
         .sheet(isPresented: $showNewProjectSheet) {
             ProjectEditorSheet(store: store)
         }
+        .sheet(item: $managingCaseGroup) { group in
+            CaseGroupMembersSheet(store: store, group: group)
+        }
         .alert("保存为案件集", isPresented: $showSaveGroupAlert) {
             TextField("分组名称", text: $newGroupName)
             Button("取消", role: .cancel) {
                 newGroupName = ""
+                pendingNewGroupProjectID = nil
             }
             Button("保存") {
-                _ = store.saveCaseSelectionGroup(name: newGroupName)
+                if let seedID = pendingNewGroupProjectID {
+                    _ = store.createCaseGroup(name: newGroupName, projectIDs: [seedID])
+                } else {
+                    _ = store.saveCaseSelectionGroup(name: newGroupName)
+                }
                 newGroupName = ""
+                pendingNewGroupProjectID = nil
+                isMultiSelectMode = false
             }
         } message: {
-            Text(
-                "将当前 \(store.caseFilter.selectedProjectIDs.count) 个案件"
-                    + "保存到「全部」下方的案件集。"
-            )
+            if pendingNewGroupProjectID != nil {
+                Text("新建案件集并将当前\(store.vocabulary.projectNoun)加入其中。")
+            } else {
+                Text(
+                    "将当前 \(store.caseFilter.selectedProjectIDs.count) 个案件"
+                        + "保存到「全部」下方的案件集。"
+                )
+            }
+        }
+        .alert("重命名案件集", isPresented: $showRenameGroupAlert) {
+            TextField("案件集名称", text: $renameGroupText)
+            Button("取消", role: .cancel) {
+                renamingCaseGroup = nil
+                renameGroupText = ""
+            }
+            Button("保存") {
+                if let group = renamingCaseGroup {
+                    _ = store.renameCaseGroup(group.id, newName: renameGroupText)
+                }
+                renamingCaseGroup = nil
+                renameGroupText = ""
+            }
+        } message: {
+            Text("输入新的案件集名称。")
         }
         .confirmationDialog(
             "删除\(store.vocabulary.projectNoun)「\(pendingDeleteProject?.name ?? "")」？",
             isPresented: deleteProjectDialogBinding,
             titleVisibility: .visible
         ) {
-            Button("删除", role: .destructive) {
+            Button("删除\(store.vocabulary.projectNoun)（保留操作记录，可还原）", role: .destructive) {
                 if let project = pendingDeleteProject {
                     store.deleteProject(project.id)
+                }
+                pendingDeleteProject = nil
+            }
+            Button("删除并脱敏抹除历史记录", role: .destructive) {
+                if let project = pendingDeleteProject {
+                    store.deleteProject(project.id)
+                    _ = store.redactProjectAuditHistory(projectID: project.id)
                 }
                 pendingDeleteProject = nil
             }
@@ -304,7 +420,7 @@ struct SidebarView: View {
                 pendingDeleteProject = nil
             }
         } message: {
-            Text("将同时删除该\(store.vocabulary.projectNoun)下所有节点与关联，可使用 ⌘Z 撤销。")
+            Text("将同时删除该\(store.vocabulary.projectNoun)下所有节点与关联；若保留操作记录，可随时在「操作记录」中定向还原。")
         }
     }
 
@@ -579,6 +695,7 @@ struct SidebarView: View {
 
     private var saveCaseGroupButton: some View {
         Button {
+            pendingNewGroupProjectID = nil
             newGroupName = ""
             showSaveGroupAlert = true
         } label: {
@@ -630,70 +747,78 @@ struct SidebarView: View {
         return store.data.savedCaseGroups.first { Set($0.projectIDs) == selected }
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 7) {
-                CapsuleMenuButton(
-                    title: "台账",
-                    leadingSystemImage: "tablecells",
-                    arrowEdge: .top,
-                    popoverMinWidth: 276,
-                    popoverMaxWidth: 320
-                ) { dismiss in
-                    CapsuleMenuOptionRow(
-                        title: "导出标准台账 · 汇报精简版 (.xlsx)…",
-                        systemImage: "doc.text",
-                        isDisabled: store.scopedProjects.isEmpty && store.activeProjects.isEmpty
-                    ) {
-                        dismiss()
-                        let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
-                        _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
-                    }
-
-                    CapsuleMenuOptionRow(
-                        title: "导出标准台账 · 当前范围全量版 (4表)…",
-                        systemImage: "tablecells",
-                        isDisabled: store.scopedProjects.isEmpty
-                    ) {
-                        dismiss()
-                        _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
-                    }
-
-                    CapsuleMenuOptionRow(
-                        title: "导出标准台账 · 全库归档版 (含已结案)…",
-                        systemImage: "archivebox",
-                        isDisabled: store.data.projects.isEmpty
-                    ) {
-                        dismiss()
-                        _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
-                    }
-
-                    Divider().padding(.vertical, 2)
-
-                    CapsuleMenuOptionRow(
-                        title: "从旧版手工台账迁移导入 (.xlsx)…",
-                        systemImage: "square.and.arrow.down"
-                    ) {
-                        dismiss()
-                        store.beginLedgerImportFromPanel()
-                    }
-                }
-                .help("导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)")
-                .onboardingTourAnchor(.ledger)
-
-                CapsuleFilterToggle(
-                    title: store.vocabulary.newProjectTitle,
-                    leadingSystemImage: "plus",
-                    isActive: false
-                ) {
-                    showNewProjectSheet = true
-                }
-                .help("新建\(store.vocabulary.projectNoun)（⌘⇧N）")
+    private var floatingBottomDock: some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 2) {
+                SidebarOperatorProfileButton(store: store)
 
                 Spacer(minLength: 4)
 
-                SidebarBottomIconButton(
+                Rectangle()
+                    .fill(NetlasTheme.Stroke.subtle)
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 3)
+
+                SidebarDockIconButton(
+                    systemImage: "tablecells",
+                    help: "导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)",
+                    isActive: showLedgerMenu
+                ) {
+                    showLedgerMenu.toggle()
+                }
+                .onboardingTourAnchor(.ledger)
+                .popover(isPresented: $showLedgerMenu, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        CapsuleMenuOptionRow(
+                            title: "导出标准台账 · 汇报精简版 (.xlsx)…",
+                            systemImage: "doc.text",
+                            isDisabled: store.scopedProjects.isEmpty && store.activeProjects.isEmpty
+                        ) {
+                            showLedgerMenu = false
+                            let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
+                            _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
+                        }
+
+                        CapsuleMenuOptionRow(
+                            title: "导出标准台账 · 当前范围全量版 (4表)…",
+                            systemImage: "tablecells",
+                            isDisabled: store.scopedProjects.isEmpty
+                        ) {
+                            showLedgerMenu = false
+                            _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
+                        }
+
+                        CapsuleMenuOptionRow(
+                            title: "导出标准台账 · 全库归档版 (含已结案)…",
+                            systemImage: "archivebox",
+                            isDisabled: store.data.projects.isEmpty
+                        ) {
+                            showLedgerMenu = false
+                            _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
+                        }
+
+                        Divider().padding(.vertical, 2)
+
+                        CapsuleMenuOptionRow(
+                            title: "从旧版手工台账迁移导入 (.xlsx)…",
+                            systemImage: "square.and.arrow.down"
+                        ) {
+                            showLedgerMenu = false
+                            store.beginLedgerImportFromPanel()
+                        }
+                    }
+                    .padding(NetlasTheme.Space.s6)
+                    .frame(minWidth: 276, maxWidth: 320)
+                }
+
+                SidebarDockIconButton(
+                    systemImage: "plus",
+                    help: "新建\(store.vocabulary.projectNoun)（⌘⇧N）"
+                ) {
+                    showNewProjectSheet = true
+                }
+
+                SidebarDockIconButton(
                     systemImage: "gearshape",
                     help: "行业模板、备份与更新设置（⌘,）"
                 ) {
@@ -702,10 +827,18 @@ struct SidebarView: View {
                 }
                 .onboardingTourAnchor(.settings)
             }
-            .padding(.horizontal, NetlasTheme.Space.s8)
-            .padding(.vertical, NetlasTheme.Space.s8)
+            .padding(.horizontal, NetlasTheme.Space.s6)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+                Capsule()
+                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         }
-        .background(NetlasTheme.Surface.headerBar)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.bottom, 10)
     }
 
     // MARK: - Section Caption
@@ -747,15 +880,53 @@ struct SidebarView: View {
     private func activeSectionHeader(activeCount: Int) -> some View {
         let selectionCount = store.caseFilter.selectedProjectIDs.count
         let isSelectionActive = isMultiSelectMode || selectionCount > 0
+        let isCustomSort = caseSortOrder != .defaultOrder
         return HStack(alignment: .center, spacing: 5) {
             sectionCaption("\(store.vocabulary.activeProjectsTitle) (\(activeCount))")
             Spacer(minLength: 4)
+            Button {
+                showSortPopover.toggle()
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    .foregroundStyle(isCustomSort ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        isCustomSort
+                            ? Color.accentColor.opacity(0.12)
+                            : NetlasTheme.Control.fill,
+                        in: Capsule()
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("排序：\(caseSortOrder.label)")
+            .popover(isPresented: $showSortPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(SidebarCaseSortOrder.allCases) { order in
+                        CapsuleMenuOptionRow(
+                            title: order.label,
+                            isSelected: caseSortOrder == order
+                        ) {
+                            caseSortOrderRaw = order.rawValue
+                            showSortPopover = false
+                        }
+                    }
+                }
+                .padding(NetlasTheme.Space.s6)
+                .frame(minWidth: 164)
+            }
+
             Button {
                 if isMultiSelectMode {
                     isMultiSelectMode = false
                 } else {
                     isMultiSelectMode = true
                     store.seedFocusedCaseIntoSelection()
+                    if !AppView.workspaceViews.contains(currentView) && currentView != .inbox {
+                        currentView = lastNonInboxView
+                    }
                 }
             } label: {
                 HStack(spacing: 3) {
@@ -817,25 +988,61 @@ struct SidebarView: View {
         statsByProject: [UUID: SidebarProjectStats]
     ) -> some View {
         let stats = statsByProject[project.id] ?? SidebarProjectStats()
+        let isPinned = store.isProjectPinned(project.id)
         return SidebarActiveCaseRow(
             project: project,
             partyText: caseRowSubtitle(for: project),
             nodeCount: stats.total,
             doneCount: stats.done,
             overdueCount: stats.overdue,
-            isSelected: store.focusedProjectID == project.id,
-            isMultiSelected: store.caseFilter.selectedProjectIDs.contains(project.id),
+            isSelected: currentView == .activity
+                ? store.activityFilterProjectID == project.id
+                : store.focusedProjectID == project.id,
+            isMultiSelected: (AppView.workspaceViews.contains(currentView) || currentView == .inbox)
+                && store.caseFilter.selectedProjectIDs.contains(project.id),
             isMultiSelectMode: isMultiSelectMode,
+            isPinned: isPinned,
             projectNoun: store.vocabulary.projectNoun,
+            savedCaseGroups: store.data.savedCaseGroups,
+            activeCaseGroupID: store.focusedCaseGroupID,
             onSelect: {
                 store.focusSingleCase(project.id)
                 isMultiSelectMode = false
-                if currentView == .inbox || currentView == .persons {
+                if !AppView.workspaceViews.contains(currentView) {
                     currentView = lastNonInboxView
                 }
             },
+            onOpenDossier: {
+                store.focusSingleCase(project.id)
+                isMultiSelectMode = false
+                store.openCaseDossier(project.id)
+            },
+            onTogglePin: {
+                store.togglePinProject(project.id)
+            },
             onToggleSelection: {
                 store.toggleCaseSelection(project.id)
+                if !AppView.workspaceViews.contains(currentView) && currentView != .inbox {
+                    currentView = lastNonInboxView
+                }
+            },
+            onToggleCaseGroup: { groupID in
+                if let group = store.data.savedCaseGroups.first(where: { $0.id == groupID }),
+                   group.projectIDs.contains(project.id) {
+                    store.removeProjectFromCaseGroup(project.id, groupID: groupID)
+                } else {
+                    store.addProjectToCaseGroup(project.id, groupID: groupID)
+                }
+            },
+            onCreateGroupAndAdd: {
+                pendingNewGroupProjectID = project.id
+                newGroupName = ""
+                showSaveGroupAlert = true
+            },
+            onRemoveFromActiveGroup: {
+                if let groupID = store.focusedCaseGroupID {
+                    store.removeProjectFromCaseGroup(project.id, groupID: groupID)
+                }
             },
             onCreateNode: {
                 _ = store.requestNewNode(projectID: project.id)
@@ -846,6 +1053,11 @@ struct SidebarView: View {
             onFocusGraph: {
                 store.focusInRelationGraph(.project(project.id))
             },
+            onViewActivityLog: {
+                store.focusSingleCase(project.id)
+                isMultiSelectMode = false
+                store.openActivityLog(projectID: project.id)
+            },
             onToggleArchive: {
                 store.toggleArchiveProject(project.id)
             },
@@ -853,6 +1065,88 @@ struct SidebarView: View {
                 pendingDeleteProject = project
             }
         )
+    }
+
+    private func sortActiveCases(
+        _ cases: [Project],
+        statsByProject: [UUID: SidebarProjectStats]
+    ) -> [Project] {
+        guard cases.count > 1 else { return cases }
+        var defaultIndexByID: [UUID: Int] = [:]
+        defaultIndexByID.reserveCapacity(cases.count)
+        for (idx, item) in cases.enumerated() {
+            defaultIndexByID[item.id] = idx
+        }
+        var pinnedIndexByID: [UUID: Int] = [:]
+        for (idx, id) in store.pinnedProjectIDs.enumerated() {
+            pinnedIndexByID[id] = idx
+        }
+        let sortOrder = caseSortOrder
+        return cases.sorted { lhs, rhs in
+            let lhsPinnedIdx = pinnedIndexByID[lhs.id]
+            let rhsPinnedIdx = pinnedIndexByID[rhs.id]
+            let lhsPinned = lhsPinnedIdx != nil
+            let rhsPinned = rhsPinnedIdx != nil
+            if lhsPinned != rhsPinned {
+                return lhsPinned
+            }
+            if lhsPinned && rhsPinned && sortOrder == .defaultOrder {
+                return (lhsPinnedIdx ?? 0) < (rhsPinnedIdx ?? 0)
+            }
+
+            let lhsDefault = defaultIndexByID[lhs.id] ?? 0
+            let rhsDefault = defaultIndexByID[rhs.id] ?? 0
+
+            switch sortOrder {
+            case .defaultOrder:
+                return lhsDefault < rhsDefault
+            case .urgentFirst:
+                let lhsStats = statsByProject[lhs.id] ?? SidebarProjectStats()
+                let rhsStats = statsByProject[rhs.id] ?? SidebarProjectStats()
+                if lhsStats.overdue != rhsStats.overdue {
+                    return lhsStats.overdue > rhsStats.overdue
+                }
+                let lhsEnd = lhsStats.earliestUnfinishedEnd ?? .distantFuture
+                let rhsEnd = rhsStats.earliestUnfinishedEnd ?? .distantFuture
+                if lhsEnd != rhsEnd {
+                    return lhsEnd < rhsEnd
+                }
+                return lhsDefault < rhsDefault
+            case .archiveNumber:
+                let lhsNum = lhs.archiveNumber.trimmedNonEmpty ?? lhs.ledgerArchiveNumber
+                let rhsNum = rhs.archiveNumber.trimmedNonEmpty ?? rhs.ledgerArchiveNumber
+                switch (lhsNum, rhsNum) {
+                case let (a?, b?):
+                    let cmp = a.localizedStandardCompare(b)
+                    if cmp != .orderedSame { return cmp == .orderedAscending }
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    break
+                }
+                return lhsDefault < rhsDefault
+            case .registrationDateDesc:
+                let lhsDate = lhs.registrationDate ?? CaseModelParsing.parseLeadingDate(from: lhs.ledgerRegistrationDate).date
+                let rhsDate = rhs.registrationDate ?? CaseModelParsing.parseLeadingDate(from: rhs.ledgerRegistrationDate).date
+                switch (lhsDate, rhsDate) {
+                case let (a?, b?):
+                    if a != b { return a > b }
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    break
+                }
+                return lhsDefault < rhsDefault
+            case .nameAsc:
+                let cmp = lhs.name.localizedStandardCompare(rhs.name)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return lhsDefault < rhsDefault
+            }
+        }
     }
 
     private func projectUnitKey(_ project: Project) -> String {
@@ -871,7 +1165,7 @@ struct SidebarView: View {
     }
 
     private func isSavedGroupSelected(_ group: SavedCaseGroup) -> Bool {
-        store.focusedCaseGroupID == group.id
+        AppView.workspaceViews.contains(currentView) && store.focusedCaseGroupID == group.id
     }
 
     private func unitItems(from projects: [Project]) -> [SidebarUnitItem] {
@@ -907,6 +1201,13 @@ struct SidebarView: View {
             if node.isOverdue(relativeTo: now) {
                 stats.overdue += 1
             }
+            if !node.status.isTerminal {
+                if let existing = stats.earliestUnfinishedEnd {
+                    if node.end < existing { stats.earliestUnfinishedEnd = node.end }
+                } else {
+                    stats.earliestUnfinishedEnd = node.end
+                }
+            }
             statsByProject[node.projectID] = stats
         }
         return statsByProject
@@ -924,6 +1225,7 @@ private struct SidebarProjectStats {
     var total = 0
     var done = 0
     var overdue = 0
+    var earliestUnfinishedEnd: Date? = nil
 }
 
 private struct SidebarUnitItem: Identifiable {
@@ -1728,9 +2030,10 @@ private func sidebarPersonKindTint(_ kind: PersonKind) -> Color {
     }
 }
 
-private struct SidebarBottomIconButton: View {
+private struct SidebarDockIconButton: View {
     let systemImage: String
     let help: String
+    var isActive: Bool = false
     let action: () -> Void
 
     @State private var isHovered = false
@@ -1738,16 +2041,17 @@ private struct SidebarBottomIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(NetlasTheme.TypeScale.bodyMedium)
-                .foregroundStyle(isHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
-                .frame(width: 24, height: 24)
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(isHovered || isActive ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
+                .frame(width: 26, height: 26)
                 .background(
-                    Circle().fill(isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
+                    Circle().fill(isHovered || isActive ? NetlasTheme.Control.hover : .clear)
                 )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
         .help(help)
     }
 }
@@ -1839,8 +2143,10 @@ private struct SidebarCaseGroupDeckRow: View {
     let cases: [Project]
     let isSelected: Bool
     let onSelect: () -> Void
+    let onDropProject: (UUID) -> Bool
 
     @State private var isHovered = false
+    @State private var isDropTargeted = false
 
     private var peekCount: Int {
         if cases.count >= 3 { return 2 }
@@ -1874,7 +2180,21 @@ private struct SidebarCaseGroupDeckRow: View {
         }
         .padding(.top, peekCount >= 2 ? 11 : (peekCount == 1 ? 6 : 0))
         .animation(NetlasTheme.Motion.snap, value: isHovered)
+        .animation(NetlasTheme.Motion.hover, value: isDropTargeted)
         .onHover { isHovered = $0 }
+        .dropDestination(for: String.self) { items, _ in
+            var handled = false
+            for raw in items {
+                guard let uuid = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      onDropProject(uuid) else {
+                    return false
+                }
+                handled = true
+            }
+            return handled
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
+        }
     }
 
     private func peekLayer(inset: CGFloat, y: CGFloat, tint: Color, fill: Color) -> some View {
@@ -1913,6 +2233,14 @@ private struct SidebarCaseGroupDeckRow: View {
                     isHovered: isHovered,
                     cornerRadius: NetlasTheme.Radius.md
                 )
+                if isDropTargeted {
+                    cardShape.fill(Color.accentColor.opacity(0.10))
+                }
+            }
+        }
+        .overlay {
+            if isDropTargeted {
+                cardShape.strokeBorder(Color.accentColor, lineWidth: 1.5)
             }
         }
         .contentShape(cardShape)
@@ -1958,12 +2286,21 @@ private struct SidebarActiveCaseRow: View {
     let isSelected: Bool
     let isMultiSelected: Bool
     let isMultiSelectMode: Bool
+    let isPinned: Bool
     let projectNoun: String
+    let savedCaseGroups: [SavedCaseGroup]
+    let activeCaseGroupID: UUID?
     let onSelect: () -> Void
+    let onOpenDossier: () -> Void
+    let onTogglePin: () -> Void
     let onToggleSelection: () -> Void
+    let onToggleCaseGroup: (UUID) -> Void
+    let onCreateGroupAndAdd: () -> Void
+    let onRemoveFromActiveGroup: () -> Void
     let onCreateNode: () -> Void
     let onEdit: () -> Void
     let onFocusGraph: () -> Void
+    let onViewActivityLog: () -> Void
     let onToggleArchive: () -> Void
     let onDelete: () -> Void
 
@@ -2022,6 +2359,13 @@ private struct SidebarActiveCaseRow: View {
             VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
                 // 第 1 行：案件名 + 右侧计数（悬停原地切为两枚紧致图标，不改行高、不包实白大胶囊）
                 HStack(alignment: .center, spacing: NetlasTheme.Space.s4) {
+                    if isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(project.displayColor)
+                            .help("已置顶")
+                    }
+
                     Text(project.name)
                         .font(NetlasTheme.TypeScale.bodyMedium)
                         .foregroundStyle(NetlasTheme.Text.primary)
@@ -2108,13 +2452,42 @@ private struct SidebarActiveCaseRow: View {
         }
         .onHover { isHovered = $0 }
         .help(rowHelpText)
+        .draggable(project.id.uuidString)
         .contextMenu {
+            Button("查看\(projectNoun)卷宗概览", action: onOpenDossier)
+            Button(isPinned ? "取消置顶" : "置顶此\(projectNoun)", action: onTogglePin)
             Button(
                 isMultiSelected ? "移出多选聚焦" : "加入多选聚焦",
                 action: onToggleSelection
             )
+
+            Menu("加入案件集") {
+                ForEach(savedCaseGroups) { group in
+                    let isMember = group.projectIDs.contains(project.id)
+                    Button {
+                        onToggleCaseGroup(group.id)
+                    } label: {
+                        if isMember {
+                            Label(group.name, systemImage: "checkmark")
+                        } else {
+                            Text(group.name)
+                        }
+                    }
+                }
+                if !savedCaseGroups.isEmpty {
+                    Divider()
+                }
+                Button("+ 新建案件集并加入…", action: onCreateGroupAndAdd)
+            }
+
+            if let activeCaseGroupID,
+               savedCaseGroups.first(where: { $0.id == activeCaseGroupID })?.projectIDs.contains(project.id) == true {
+                Button("移出当前案件集", action: onRemoveFromActiveGroup)
+            }
+
             Divider()
             Button("在关系图谱中查看", action: onFocusGraph)
+            Button("查看操作记录", action: onViewActivityLog)
             Button("新建节点", action: onCreateNode)
             Button("编辑\(projectNoun)信息", action: onEdit)
             Button("归档\(projectNoun)", action: onToggleArchive)
@@ -2183,7 +2556,9 @@ private struct SidebarArchivedCaseRow: View {
     let isSelected: Bool
     let projectNoun: String
     let onSelect: () -> Void
+    let onOpenDossier: () -> Void
     let onFocusGraph: () -> Void
+    let onViewActivityLog: () -> Void
     let onToggleArchive: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -2227,11 +2602,203 @@ private struct SidebarArchivedCaseRow: View {
         .onTapGesture(perform: onSelect)
         .onHover { isHovered = $0 }
         .contextMenu {
+            Button("查看\(projectNoun)卷宗概览", action: onOpenDossier)
+            Divider()
             Button("在关系图谱中查看", action: onFocusGraph)
+            Button("查看操作记录", action: onViewActivityLog)
             Button("取消归档", action: onToggleArchive)
             Button("编辑\(projectNoun)信息", action: onEdit)
             Divider()
             Button("删除\(projectNoun)", role: .destructive, action: onDelete)
         }
+    }
+}
+
+/// 案件集成员管理 Sheet：支持按名称/案号/档案号搜索并批量勾选组内案件。
+private struct CaseGroupMembersSheet: View {
+    let store: AppStore
+    let group: SavedCaseGroup
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+    @State private var selectedIDs: Set<UUID>
+
+    init(store: AppStore, group: SavedCaseGroup) {
+        self.store = store
+        self.group = group
+        _selectedIDs = State(initialValue: Set(group.projectIDs))
+    }
+
+    private var candidateProjects: [Project] {
+        let memberSet = Set(group.projectIDs)
+        let pool = store.data.projects.filter { !$0.isArchived || memberSet.contains($0.id) }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return pool }
+        return pool.filter { project in
+            if project.name.localizedCaseInsensitiveContains(query) { return true }
+            if let archive = project.archiveNumber, archive.localizedCaseInsensitiveContains(query) { return true }
+            if let ledgerArchive = project.ledgerArchiveNumber, ledgerArchive.localizedCaseInsensitiveContains(query) { return true }
+            if project.allCaseNumbers.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+            if project.allCourts.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+            if let biz = project.businessProject, biz.localizedCaseInsensitiveContains(query) { return true }
+            return false
+        }
+    }
+
+    var body: some View {
+        let candidates = candidateProjects
+        ModalSheetChrome {
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
+                    Text("管理「\(group.name)」成员")
+                        .font(NetlasTheme.TypeScale.title)
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                    Text("已选 \(selectedIDs.count) 个\(store.vocabulary.projectNoun)")
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .netlasNumeric()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+        } content: {
+            VStack(spacing: 0) {
+                HStack(spacing: NetlasTheme.Space.s6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                    TextField(
+                        "搜索\(store.vocabulary.projectNoun)名称、档案号或案号…",
+                        text: $searchText
+                    )
+                    .textFieldStyle(.plain)
+                    .font(NetlasTheme.TypeScale.body)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                        }
+                        .buttonStyle(NetlasInteractiveButtonStyle(
+                            role: .ghost,
+                            shape: .circle,
+                            horizontalPadding: 4,
+                            verticalPadding: 4
+                        ))
+                    }
+                }
+                .padding(.horizontal, NetlasTheme.Space.s12)
+                .padding(.vertical, NetlasTheme.Space.s6)
+                .background(NetlasTheme.Surface.input, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                }
+                .padding(.horizontal, NetlasTheme.Space.s16)
+                .padding(.vertical, NetlasTheme.Space.s12)
+
+                Divider()
+
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
+                        if candidates.isEmpty {
+                            Text("未找到匹配的\(store.vocabulary.projectNoun)")
+                                .font(NetlasTheme.TypeScale.bodySmall)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, NetlasTheme.Space.s24)
+                        } else {
+                            ForEach(candidates) { project in
+                                memberRow(project)
+                            }
+                        }
+                    }
+                    .padding(NetlasTheme.Space.s12)
+                }
+                .frame(minHeight: 260, maxHeight: 380)
+            }
+            .background(NetlasTheme.Surface.surfaceSubtle)
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: "保存",
+                onCancel: { dismiss() },
+                onPrimary: {
+                    let kept = group.projectIDs.filter { selectedIDs.contains($0) }
+                    let keptSet = Set(kept)
+                    let added = store.data.projects
+                        .filter { selectedIDs.contains($0.id) && !keptSet.contains($0.id) }
+                        .map(\.id)
+                    store.updateCaseGroupMembers(group.id, projectIDs: kept + added)
+                    dismiss()
+                }
+            )
+        }
+        .frame(width: 440)
+    }
+
+    private func memberRow(_ project: Project) -> some View {
+        let isSelected = selectedIDs.contains(project.id)
+        let subtitle = [
+            project.archiveNumber.trimmedNonEmpty ?? project.ledgerArchiveNumber.trimmedNonEmpty,
+            project.effectiveCaseNumber,
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        return Button {
+            if isSelected {
+                selectedIDs.remove(project.id)
+            } else {
+                selectedIDs.insert(project.id)
+            }
+        } label: {
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : NetlasTheme.Text.tertiary)
+
+                NetlasCaseMonogramBadge(
+                    name: project.name,
+                    color: project.displayColor
+                )
+
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
+                    HStack(spacing: NetlasTheme.Space.s6) {
+                        Text(project.name)
+                            .font(NetlasTheme.TypeScale.bodyMedium)
+                            .foregroundStyle(NetlasTheme.Text.primary)
+                            .lineLimit(1)
+                        if project.isArchived {
+                            NetlasPill(text: "已归档", style: .subtle, size: .compact)
+                        }
+                    }
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .netlasNumeric()
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, NetlasTheme.Space.s6)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.10) : NetlasTheme.Surface.surface,
+                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? NetlasTheme.Stroke.accent(Color.accentColor) : NetlasTheme.Stroke.subtle,
+                        lineWidth: 0.75
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }

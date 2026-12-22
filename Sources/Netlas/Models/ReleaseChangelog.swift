@@ -18,6 +18,31 @@ struct ReleaseChangelogEntry: Identifiable, Equatable {
 enum ReleaseChangelog {
     static let entries: [ReleaseChangelogEntry] = [
         ReleaseChangelogEntry(
+            version: "0.7.1",
+            date: "2026-12-22",
+            headline: "节点与案件就地操作记录 Tab、顶栏第 5 视图实时联动与卷宗快捷直达",
+            highlights: [
+                ReleaseHighlight(
+                    id: "0.7.1-contextual-tabs",
+                    category: "就地溯源",
+                    title: "节点详情与案件卷宗顶部双 Tab 切换",
+                    detail: "节点 Inspector（详情 | 操作记录）、案件卷宗抽屉（卷宗概览 | 操作记录）与案件编辑弹窗（基本信息 | 操作记录）统一升级顶部胶囊分段 Tab；支持按天分组对比字段新旧值、内联补充变更事由与原地三路还原，连续点选多节点/多案件时自动保持在操作记录 Tab。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.1-workspace-tab",
+                    category: "视图联动",
+                    title: "顶部工具栏新增「操作记录」主视图 Tab",
+                    detail: "将操作记录从侧栏移入顶部居中第 5 主视图 Tab（⌘7），释放侧栏纵向空间，并与侧栏单案聚焦、案件集及多维筛选 100% 实时联动（点中哪件案子即只看哪件案子的完整记录）。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.1-dossier-entry",
+                    category: "快捷入口",
+                    title: "画布聚焦胶囊一键直达本案卷宗与记录",
+                    detail: "单案聚焦态的顶部胶囊新增卷宗快捷按钮，无需离开网络图或时间轴即可一键滑出本案卷宗概览与操作记录。"
+                ),
+            ]
+        ),
+        ReleaseChangelogEntry(
             version: "0.7.0",
             date: "2026-12-21",
             headline: "操作留痕与多身份署名、案件卷宗概览、全站可搜索选择器与明暗对比度重构",

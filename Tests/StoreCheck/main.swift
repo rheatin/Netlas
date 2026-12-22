@@ -9425,11 +9425,11 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
               commitOK && undoClean)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据",
               inspectorOpensOnDraft && inspectorClosesOnCancel && draftOnlyDidNotMutate && inspectorStaysOpenOnCommit)
-        check("43.6 ReleaseChangelog 最新版本为 0.7.0 且包含亮点，保留 0.6.0 记录，且 0.7.0 > 0.6.0",
-              ReleaseChangelog.latest.version == "0.7.0"
+        check("43.6 ReleaseChangelog 最新版本为 0.7.1 且包含亮点，保留 0.7.0 记录，且 0.7.1 > 0.7.0",
+              ReleaseChangelog.latest.version == "0.7.1"
               && !ReleaseChangelog.latest.highlights.isEmpty
-              && ReleaseChangelog.entry(for: "0.6.0") != nil
-              && UpdateService.isNewerVersion("0.7.0", than: "0.6.0"))
+              && ReleaseChangelog.entry(for: "0.7.0") != nil
+              && UpdateService.isNewerVersion("0.7.1", than: "0.7.0"))
 
         // 43.7 Wave B: 新建节点默认全天不出生即逾期 + 法定死线自动四级防线与显式预设
         let noonToday = calendar.date(
@@ -9520,7 +9520,7 @@ private func runSection42PartySideSyncChecks(tmp: URL, calendar: Calendar, ancho
         check("43.3 commitNewNodeDraft 拒绝空白标题且不写入节点", false)
         check("43.4 commitNewNodeDraft 创建法定死线节点、先决依赖、选中与可撤销反馈，undo 完整回退", false)
         check("43.5 isInspectorOpen 在草稿打开/取消/提交间无缝切换且不污染数据", false)
-        check("43.6 ReleaseChangelog 最新版本为 0.7.0 且包含亮点，保留 0.6.0 记录，且 0.7.0 > 0.6.0", false)
+        check("43.6 ReleaseChangelog 最新版本为 0.7.1 且包含亮点，保留 0.7.0 记录，且 0.7.1 > 0.7.0", false)
         check("43.7 Wave B：requestNewNode 默认 includesTime==false 不出生即逾期，commitNewNodeDraft 挂载四级防线或显式预设", false)
         check("43.8 Wave B：focusSingleCase 维护最多 8 条 MRU recentProjectIDs，并在删除/清空工作区时剪枝", false)
     }

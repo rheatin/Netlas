@@ -54,7 +54,8 @@ final class AIFloatingPanelController: NSObject, NSWindowDelegate {
         floating.isFloatingPanel = true
         floating.level = .floating
         floating.hidesOnDeactivate = false
-        floating.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .moveToActiveSpace]
+        // .canJoinAllSpaces 与 .moveToActiveSpace 在 AppKit 中互斥，同设会触发 -[NSWindow _validateCollectionBehavior:] 异常闪退。
+        floating.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         floating.titleVisibility = .hidden
         floating.titlebarAppearsTransparent = true
         floating.titlebarSeparatorStyle = .none
@@ -108,13 +109,16 @@ final class AIFloatingPanelController: NSObject, NSWindowDelegate {
         let targetSize = expanded ? Self.expandedSize : Self.compactSize
         panel.minSize = expanded ? Self.expandedMinSize : Self.compactMinSize
 
-        let oldFrame = panel.frame
-        let newOriginX = oldFrame.midX - targetSize.width * 0.5
-        let newOriginY = oldFrame.maxY - targetSize.height
-        let candidate = NSRect(origin: NSPoint(x: newOriginX, y: newOriginY), size: targetSize)
-        let clamped = Self.clampedFrame(candidate, on: panel.screen ?? NSScreen.main)
-
-        panel.setFrame(clamped, display: true, animate: animated)
+        // 避免在 SwiftUI NSHostingView.layout / NSDisplayCycleFlush 周期内同步重入 NSWindow.setFrame。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.currentIsExpanded == expanded, let panel = self.panel else { return }
+            let oldFrame = panel.frame
+            let newOriginX = oldFrame.midX - targetSize.width * 0.5
+            let newOriginY = oldFrame.maxY - targetSize.height
+            let candidate = NSRect(origin: NSPoint(x: newOriginX, y: newOriginY), size: targetSize)
+            let clamped = Self.clampedFrame(candidate, on: panel.screen ?? NSScreen.main)
+            panel.setFrame(clamped, display: true, animate: animated)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -285,7 +285,7 @@ struct ContentView: View {
             }
             consumeRequestedView()
             if store.isAIWorkbenchPresented {
-                aiFloatingPanel.present(store: store, updater: updater, anchorWindow: hostWindow)
+                syncAIFloatingPanelVisibility()
             }
             if store.didFallbackToSeed { showSeedAlert = true }
         }
@@ -308,12 +308,8 @@ struct ContentView: View {
         .sheet(item: $bindableStore.pendingLedgerImport) { payload in
             CaseLedgerImportSheet(store: store, payload: payload)
         }
-        .onChange(of: store.isAIWorkbenchPresented) { _, presented in
-            if presented {
-                aiFloatingPanel.present(store: store, updater: updater, anchorWindow: hostWindow)
-            } else {
-                aiFloatingPanel.dismiss()
-            }
+        .onChange(of: store.isAIWorkbenchPresented) { _, _ in
+            syncAIFloatingPanelVisibility()
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
@@ -436,6 +432,18 @@ struct ContentView: View {
         )
     }
 
+    private func syncAIFloatingPanelVisibility() {
+        // 避免在 SwiftUI NSHostingView.layout / NSDisplayCycleFlush 期间同步创建或置顶 NSPanel。
+        DispatchQueue.main.async {
+            if store.isAIWorkbenchPresented {
+                let anchor = hostWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible })
+                aiFloatingPanel.present(store: store, updater: updater, anchorWindow: anchor)
+            } else {
+                aiFloatingPanel.dismiss()
+            }
+        }
+    }
+
     private func consumeRequestedView() {
         if store.requestReturnToWorkspace {
             currentView = lastWorkspaceView
@@ -556,6 +564,9 @@ struct ContentView: View {
             store.showWorkspaceSettings = true
         }
         let args = ProcessInfo.processInfo.arguments
+        if args.contains("-openAIWorkbench") {
+            store.openAIWorkbench(lockingProjectID: store.focusedProjectID)
+        }
         if args.contains("-useSeed"), Self.argValue("-demoUpdateTab") == "YES" {
             store.workspaceSettingsTab = 3
             store.showWorkspaceSettings = true
@@ -717,7 +728,9 @@ private struct WindowConfigurator: NSViewRepresentable {
 
     private func configureIfNeeded(_ window: NSWindow?) {
         guard let window else { return }
-        onResolveWindow?(window)
+        if let onResolveWindow {
+            DispatchQueue.main.async { onResolveWindow(window) }
+        }
         if !window.titlebarAppearsTransparent {
             window.titlebarAppearsTransparent = true
         }

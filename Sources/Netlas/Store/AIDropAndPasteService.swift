@@ -119,11 +119,51 @@ extension AppStore {
 
         let effectiveLock = lockingProjectID
         let existingProjectIDs = Set(data.projects.map(\.id))
-        let collector = AIDropPayloadCollector()
-        let group = DispatchGroup()
         let timestamp = Self.captureTimestampString()
 
-        for provider in matching {
+        Self.loadDroppedPayloads(
+            from: matching,
+            existingProjectIDs: existingProjectIDs,
+            timestamp: timestamp
+        ) { [weak self] urls, images, texts in
+            guard let self else { return }
+            guard !urls.isEmpty || !images.isEmpty || !texts.isEmpty else { return }
+            self.openAIWorkbench(lockingProjectID: effectiveLock)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !urls.isEmpty {
+                    await self.aiController.ingestFiles(urls: urls, lockedProjectID: effectiveLock)
+                }
+                for image in images {
+                    await self.aiController.ingestImageData(
+                        image.data,
+                        suggestedName: image.name,
+                        lockedProjectID: effectiveLock
+                    )
+                }
+                for item in texts {
+                    await self.aiController.ingestPastedText(
+                        item.text,
+                        suggestedName: item.name,
+                        lockedProjectID: effectiveLock
+                    )
+                }
+            }
+        }
+        return true
+    }
+
+    /// 在 nonisolated 上下文中注册 NSItemProvider 后台 XPC 回调，确保不会隐式继承 @MainActor 隔离检查而触发队列断言闪退。
+    nonisolated private static func loadDroppedPayloads(
+        from providers: [NSItemProvider],
+        existingProjectIDs: Set<UUID>,
+        timestamp: String,
+        onComplete: @escaping @MainActor ([URL], [(data: Data, name: String)], [(text: String, name: String)]) -> Void
+    ) {
+        let collector = AIDropPayloadCollector()
+        let group = DispatchGroup()
+
+        for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 group.enter()
                 provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
@@ -166,32 +206,12 @@ extension AppStore {
             }
         }
 
-        group.notify(queue: .main) { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let (urls, images, texts) = collector.snapshot()
-                guard !urls.isEmpty || !images.isEmpty || !texts.isEmpty else { return }
-                self.openAIWorkbench(lockingProjectID: effectiveLock)
-                if !urls.isEmpty {
-                    await self.aiController.ingestFiles(urls: urls, lockedProjectID: effectiveLock)
-                }
-                for image in images {
-                    await self.aiController.ingestImageData(
-                        image.data,
-                        suggestedName: image.name,
-                        lockedProjectID: effectiveLock
-                    )
-                }
-                for item in texts {
-                    await self.aiController.ingestPastedText(
-                        item.text,
-                        suggestedName: item.name,
-                        lockedProjectID: effectiveLock
-                    )
-                }
+        group.notify(queue: .main) {
+            let (urls, images, texts) = collector.snapshot()
+            Task { @MainActor in
+                onComplete(urls, images, texts)
             }
         }
-        return true
     }
 
     private static func extractPasteboardPNGData(from pasteboard: NSPasteboard) -> Data? {

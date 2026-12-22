@@ -4628,6 +4628,9 @@ runSection48AIModelsAndDualAuditChecks(tmp: tmp, calendar: calendar, anchorNow: 
 // 49. AI 多协议适配器、Keychain/角色持久化、本地 PII 脱敏、PDF/Vision/Excel/Docx 预处理与 5 工具运行时
 runSection49AIProvidersAndIngestionChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
+// 50. AI 5 类消歧引擎、跨文档日期锚点/金额冲突合成、幂等门禁与双署名原子入库/撤销/选择性还原
+runSection50AIIngestionEngineAndDisambiguationChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
@@ -13667,6 +13670,822 @@ private func runSection49AIProvidersAndIngestionChecks(tmp: URL, calendar: Calen
 
     check("49.6 AIProviderClient 自动探测（Ollama/OpenAI/Anthropic）、多轮工具循环、云端 PII 脱敏/回填与断图保护、校验失败自动重试",
           probesOK && toolLoopOK && cloudPIIOK && localOllamaVisionOK && retryRecoveryOK && exhaustedOK)
+}
+
+// MARK: - Section 50: AI 5-Class Disambiguation Engine, Cross-Doc Synthesis & Atomic Dual-Attribution Commit
+
+@MainActor
+private func runMainActorAsync(_ operation: @escaping @MainActor () async -> Void) {
+    var finished = false
+    Task { @MainActor in
+        await operation()
+        finished = true
+    }
+    let deadline = Date().addingTimeInterval(30)
+    while !finished && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+    }
+}
+
+private func makeSyntheticPNGData(lines: [String], width: Int = 900, height: Int = 420) -> Data {
+    guard let cg = makeSyntheticTextCGImage(lines: lines, width: width, height: height) else {
+        return Data()
+    }
+    let rep = NSBitmapImageRep(cgImage: cg)
+    return rep.representation(using: .png, properties: [:]) ?? Data()
+}
+
+private func makeOpenAIJSONResponse(_ wireJSON: String) -> Data {
+    let payload: AIJSONValue = .object([
+        "choices": .array([
+            .object([
+                "message": .object([
+                    "role": .string("assistant"),
+                    "content": .string(wireJSON),
+                ]),
+            ]),
+        ]),
+        "usage": .object([
+            "prompt_tokens": .int(220),
+            "completion_tokens": .int(95),
+        ]),
+    ])
+    return (try? JSONEncoder().encode(payload)) ?? Data()
+}
+
+@MainActor
+private func runSection50AIIngestionEngineAndDisambiguationChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    let s50Dir = tmp.appendingPathComponent("section50-ai-engine", isDirectory: true)
+    try? FileManager.default.createDirectory(at: s50Dir, withIntermediateDirectories: true)
+
+    func makeDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min)) ?? anchorNow
+    }
+
+    func makeTestEndpointStore(at dir: URL) -> AIProfileStore {
+        let profilesURL = dir.appendingPathComponent("ai-profiles.json")
+        let kc = AIKeychainStore(inMemory: true)
+        let ps = AIProfileStore(fileURL: profilesURL, keychainStore: kc, inMemoryOnly: false)
+        var ep = ps.upsertEndpointFromURL("https://api.openai.com/v1", name: "Mock OpenAI", apiKey: "sk-test-50")
+        ep.selectedModel = "gpt-4o"
+        ep.supportsVision = false
+        ep.supportsStructuredOutputs = true
+        ep.privacyMode = .cloudRawTextOnly
+        ps.updateEndpoint(ep)
+        ps.activeEndpointID = ep.id
+        return ps
+    }
+
+    // -------------------------------------------------------------------------
+    // 50.1 Class 1 & 2: ERP Multi-Row Screenshot + Ambiguous Multi-Case Client
+    //                   + Alias Learning + Persisted Screenshot Attachment
+    // -------------------------------------------------------------------------
+    let dir1 = s50Dir.appendingPathComponent("case1-erp", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+    let now1 = makeDate(2026, 12, 22, 10, 0)
+
+    let suanPerson = Person(
+        name: "苏州工业设备安装集团有限公司",
+        kind: .legalEntity,
+        aliases: []
+    )
+    let caseMonitoring = Project(
+        name: "苏安集团厂房安装尾款执行案",
+        color: .orange,
+        caseNumber: "(2026)苏05执101号",
+        parties: [PartyReference(personId: suanPerson.id, role: .enforcementDebtor, side: .opposing)],
+        court: "苏州市工业园区人民法院",
+        caseStatus: .monitoring,
+        financials: CaseFinancials(claimAmount: 500_000, direction: .receivable, fulfilledAmount: 150_000)
+    )
+    let caseActive = Project(
+        name: "苏安集团二期机电合同纠纷",
+        color: .blue,
+        caseNumber: "(2026)苏05民初202号",
+        parties: [PartyReference(personId: suanPerson.id, role: .defendant, side: .opposing)],
+        court: "苏州市工业园区人民法院",
+        caseStatus: .active,
+        financials: CaseFinancials(claimAmount: 600_000, direction: .receivable, fulfilledAmount: 0)
+    )
+    let seed1 = AppData(
+        projects: [caseMonitoring, caseActive],
+        nodes: [],
+        persons: [suanPerson]
+    )
+    let storeFile1 = JSONFileStore(fileURL: dir1.appendingPathComponent("data.json"))
+    try? storeFile1.save(seed1)
+
+    let erpWireJSON = """
+    {
+      "items": [
+        {
+          "title": "ERP回款单 #1（苏安集团 ¥350,000）",
+          "documentKind": "erpScreenshot",
+          "recommendedIntent": "recordFulfilledVoucher",
+          "confidence": "high",
+          "parties": [{"name": "苏安集团", "role": "enforcementDebtor", "side": "opposing"}],
+          "vouchers": [
+            {
+              "kind": "erpApproval",
+              "voucherNumber": "ERP-2026-001",
+              "issueDateISO": "2026-12-20",
+              "amount": 350000,
+              "direction": "receivable",
+              "counterpartyName": "苏安集团",
+              "countsTowardFulfilled": true,
+              "note": "一期安装尾款回款"
+            }
+          ]
+        },
+        {
+          "title": "ERP回款单 #2（苏安集团 ¥80,000）",
+          "documentKind": "erpScreenshot",
+          "recommendedIntent": "recordFulfilledVoucher",
+          "confidence": "medium",
+          "parties": [{"name": "苏安集团", "role": "defendant", "side": "opposing"}],
+          "vouchers": [
+            {
+              "kind": "erpApproval",
+              "voucherNumber": "ERP-2026-002",
+              "issueDateISO": "2026-12-21",
+              "amount": 80000,
+              "direction": "receivable",
+              "counterpartyName": "苏安集团",
+              "countsTowardFulfilled": true,
+              "note": "二期进度款"
+            }
+          ]
+        }
+      ]
+    }
+    """
+    let transport1 = MockAIHTTPTransport { _, _ in
+        (200, makeOpenAIJSONResponse(erpWireJSON))
+    }
+    let profileStore1 = makeTestEndpointStore(at: dir1)
+    let appStore1 = AppStore(
+        store: storeFile1,
+        useSeedOnly: false,
+        aiProfileStore: profileStore1,
+        aiTransport: transport1,
+        nowProvider: { now1 }
+    )
+    let controller1 = appStore1.aiController!
+    let erpPNG = makeSyntheticPNGData(lines: [
+        "ERP 付款审批汇总",
+        "苏安集团  ERP-2026-001  ¥350,000  已支付",
+        "苏安集团  ERP-2026-002  ¥80,000   已支付",
+    ])
+
+    runMainActorAsync {
+        await controller1.ingestImageData(erpPNG, suggestedName: "ERP付款审批截图.png")
+    }
+
+    let erpTwoProposalsOK = controller1.proposals.count == 2
+    let row350 = controller1.proposals.first { $0.proposedVouchers.first?.amount == 350_000 }
+    let row80 = controller1.proposals.first { $0.proposedVouchers.first?.amount == 80_000 }
+    let ambiguityGateOK = row350?.targetChoice == .needsUserSelection
+        && row80?.targetChoice == .needsUserSelection
+        && row350?.caseCandidates.count == 2
+        && row350?.caseCandidates.first?.id == caseMonitoring.id
+        && (row350?.caseCandidates.first?.matchReasons.contains(where: { $0.contains("未履行余额匹配") }) ?? false)
+        && (row350?.caseCandidates.first?.matchReasons.contains(where: { $0.contains("简称") }) ?? false)
+        && controller1.proposalClusters.first?.kind == .needsDisambiguation
+
+    let aliasSuggestionOK = row350?.parties.first?.matchedPersonID == suanPerson.id
+        && row350?.parties.first?.rememberAsAlias == true
+        && row350?.parties.first?.rawAliasInDoc == "苏安集团"
+
+    let blockedBeforeDisambigOK: Bool = {
+        if case .failure(.unresolvedDisambiguation) = controller1.commitApprovedProposals() {
+            return true
+        }
+        return false
+    }()
+
+    // 人工消歧：为两行 ERP 记录分别选择目标案件、确认记住别名并确认「登记已履行财务票据」
+    if let r1 = row350, let r2 = row80 {
+        controller1.selectTargetCase(.existingCase(caseMonitoring.id), for: r1.id)
+        controller1.selectIntent(.recordFulfilledVoucher, for: r1.id)
+        if let partyID = r1.parties.first?.id {
+            controller1.toggleRememberAlias(true, partyItemID: partyID, in: r1.id)
+        }
+        controller1.selectTargetCase(.existingCase(caseActive.id), for: r2.id)
+        controller1.selectIntent(.recordFulfilledVoucher, for: r2.id)
+    }
+
+    let commitResult1 = controller1.commitApprovedProposals()
+    let commit1OK: Bool = {
+        guard case .success(let report) = commitResult1 else { return false }
+        let updatedPerson = appStore1.data.persons.first { $0.id == suanPerson.id }
+        let updatedMonitoring = appStore1.data.projects.first { $0.id == caseMonitoring.id }
+        let updatedActive = appStore1.data.projects.first { $0.id == caseActive.id }
+        let aliasLearned = updatedPerson?.aliases.contains("苏安集团") == true
+        let vouchersRecorded = updatedMonitoring?.vouchers.count == 1
+            && abs((updatedMonitoring?.vouchers.first?.amount ?? 0) - 350_000) < 0.01
+            && abs((updatedMonitoring?.financials?.fulfilledAmount ?? 0) - 500_000) < 0.01
+            && updatedActive?.vouchers.count == 1
+            && abs((updatedActive?.vouchers.first?.amount ?? 0) - 80_000) < 0.01
+            && abs((updatedActive?.financials?.fulfilledAmount ?? 0) - 80_000) < 0.01
+        let attID = updatedMonitoring?.vouchers.first?.attachmentID
+        let persistedAttachment = appStore1.data.nodes
+            .filter { $0.projectID == caseMonitoring.id }
+            .flatMap(\.attachments)
+            .first { $0.id == attID }
+        let attachmentResolvedOK: Bool = {
+            guard let att = persistedAttachment else { return false }
+            if case .available(let url) = DocumentStoreService.resolve(att) {
+                return FileManager.default.fileExists(atPath: url.path)
+            }
+            return false
+        }()
+        return report.auditEntryID != nil
+            && report.createdVoucherIDs.count == 2
+            && report.updatedPersonAliasIDs == [suanPerson.id]
+            && aliasLearned
+            && vouchersRecorded
+            && attachmentResolvedOK
+            && appStore1.transientFeedback != nil
+    }()
+
+    check("50.1 Class 1 & 2：多行 ERP 截图拆分提案、多案简称歧义门禁、别名自学习、票据/已履行累加与剪贴板截图持久化附件",
+          erpTwoProposalsOK && ambiguityGateOK && aliasSuggestionOK && blockedBeforeDisambigOK && commit1OK)
+
+    // -------------------------------------------------------------------------
+    // 50.2 Class 3: Postponement Notice -> Reschedule Existing Node (No Dup)
+    // -------------------------------------------------------------------------
+    let dir2 = s50Dir.appendingPathComponent("case2-reschedule", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+
+    let caseHearing = Project(
+        name: "星河机电承揽合同案",
+        color: .purple,
+        caseNumber: "(2026)苏05民初308号",
+        court: "苏州市虎丘区人民法院"
+    )
+    let existingHearingNode = Node(
+        title: "一审开庭",
+        projectID: caseHearing.id,
+        kind: .milestone,
+        status: .notStarted,
+        start: makeDate(2026, 12, 20, 9, 0),
+        end: makeDate(2026, 12, 20, 9, 0),
+        includesTime: true,
+        deadlineKind: .statutory
+    )
+    let storeFile2 = JSONFileStore(fileURL: dir2.appendingPathComponent("data.json"))
+    try? storeFile2.save(AppData(projects: [caseHearing], nodes: [existingHearingNode]))
+
+    let noticeURL = dir2.appendingPathComponent("延期开庭通知.txt")
+    try? "延期开庭通知书：（2026）苏05民初308号，原定一审开庭时间变更为2026-12-28 09:30。".write(
+        to: noticeURL,
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let rescheduleWireJSON = """
+    {
+      "items": [
+        {
+          "title": "开庭改期通知",
+          "documentKind": "courtSummons",
+          "recommendedIntent": "createOrUpdateCaseAndNodes",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初308号",
+          "nodes": [
+            {
+              "title": "一审开庭",
+              "kind": "milestone",
+              "status": "notStarted",
+              "endDateISO": "2026-12-28 09:30",
+              "includesTime": true,
+              "deadlineKind": "statutory",
+              "notes": "法院通知延期改期至2026年12月28日09:30"
+            }
+          ]
+        }
+      ]
+    }
+    """
+    let transport2 = MockAIHTTPTransport { _, _ in
+        (200, makeOpenAIJSONResponse(rescheduleWireJSON))
+    }
+    let appStore2 = AppStore(
+        store: storeFile2,
+        useSeedOnly: false,
+        aiProfileStore: makeTestEndpointStore(at: dir2),
+        aiTransport: transport2,
+        nowProvider: { now1 }
+    )
+    let controller2 = appStore2.aiController!
+    runMainActorAsync {
+        await controller2.ingestFiles(urls: [noticeURL])
+    }
+
+    let rescheduleProposal = controller2.proposals.first
+    let strategyMatchedOK: Bool = {
+        guard let p = rescheduleProposal,
+              case .existingCase(let pid) = p.targetChoice,
+              pid == caseHearing.id,
+              let nodeItem = p.proposedNodes.first,
+              case .rescheduleExisting(let targetID, _, _) = nodeItem.mutationStrategy else {
+            return false
+        }
+        return targetID == existingHearingNode.id && p.selectedIntent == .rescheduleExistingNode
+    }()
+
+    let commit2 = controller2.commitApprovedProposals()
+    let commit2OK: Bool = {
+        guard case .success(let report) = commit2 else { return false }
+        let nodes = appStore2.data.nodes.filter { $0.projectID == caseHearing.id }
+        guard nodes.count == 1, let updated = nodes.first else { return false }
+        let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: updated.end)
+        let dateUpdated = comps.year == 2026 && comps.month == 12 && comps.day == 28 && comps.hour == 9 && comps.minute == 30
+        let attOK = updated.attachments.count == 1
+            && updated.attachments.first?.originalFileName == "延期开庭通知.txt"
+        return report.rescheduledNodeIDs == [existingHearingNode.id]
+            && report.createdNodeIDs.isEmpty
+            && dateUpdated
+            && attOK
+    }()
+
+    check("50.2 Class 3：延期开庭通知自动匹配既有节点改期策略（不重复新建）、更新截止时分并挂接通知原件",
+          strategyMatchedOK && commit2OK)
+
+    // -------------------------------------------------------------------------
+    // 50.3 Class 4: Cross-Document Statutory Anchor Synthesis (Judgment + EMS)
+    // -------------------------------------------------------------------------
+    let dir3 = s50Dir.appendingPathComponent("case3-statutory", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir3, withIntermediateDirectories: true)
+
+    let caseAppeal = Project(
+        name: "宏远建设工程施工合同案",
+        color: .teal,
+        caseNumber: "(2026)苏05民初512号",
+        court: "苏州市姑苏区人民法院"
+    )
+    let storeFile3 = JSONFileStore(fileURL: dir3.appendingPathComponent("data.json"))
+    try? storeFile3.save(AppData(projects: [caseAppeal], nodes: []))
+
+    let judgmentPDFURL = dir3.appendingPathComponent("民事判决书-512号.pdf")
+    let judgmentPDFData = makeTextPDFPageData(pages: [
+        "苏州市姑苏区人民法院民事判决书\n案号：（2026）苏05民初512号\n判决如下：如不服本判决，可在判决书送达之日起十五日内向本院递交上诉状。",
+    ])
+    try? judgmentPDFData.write(to: judgmentPDFURL)
+
+    let emsPNGURL = dir3.appendingPathComponent("EMS送达回证截图.png")
+    let emsPNGData = makeSyntheticPNGData(lines: [
+        "EMS 司法专邮送达回证",
+        "案号：(2026)苏05民初512号",
+        "签收日期：2026-12-05",
+    ])
+    try? emsPNGData.write(to: emsPNGURL)
+
+    let judgmentWireJSON = """
+    {
+      "items": [
+        {
+          "title": "一审判决上诉期限",
+          "documentKind": "courtRulingOrJudgment",
+          "recommendedIntent": "createOrUpdateCaseAndNodes",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初512号",
+          "nodes": [
+            {
+              "title": "判决上诉期届满",
+              "kind": "milestone",
+              "status": "notStarted",
+              "endDateISO": "2026-12-18",
+              "deadlineKind": "statutory",
+              "statutoryTrigger": {
+                "triggerEvent": "民事判决书送达",
+                "anchorDateISO": null,
+                "periodDays": 15,
+                "excludeAnchorDay": true,
+                "rollWeekendEndToWorkday": true,
+                "statutoryBasis": "《民事诉讼法》第171条"
+              }
+            }
+          ]
+        }
+      ]
+    }
+    """
+    let emsWireJSON = """
+    {
+      "items": [
+        {
+          "title": "EMS 送达回证",
+          "documentKind": "deliveryReceipt",
+          "recommendedIntent": "attachArchiveOnly",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初512号",
+          "deliveryDateISO": "2026-12-05",
+          "deliveryDateLabel": "EMS 邮寄送达签收日"
+        }
+      ]
+    }
+    """
+    let transport3 = MockAIHTTPTransport { request, _ in
+        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        if body.contains("EMS送达回证截图.png") {
+            return (200, makeOpenAIJSONResponse(emsWireJSON))
+        }
+        return (200, makeOpenAIJSONResponse(judgmentWireJSON))
+    }
+    let appStore3 = AppStore(
+        store: storeFile3,
+        useSeedOnly: false,
+        aiProfileStore: makeTestEndpointStore(at: dir3),
+        aiTransport: transport3,
+        nowProvider: { now1 }
+    )
+    let controller3 = appStore3.aiController!
+
+    // Step 1: 单独导入判决书（缺少送达基准日）必须阻断入库且绝不采信模型臆造的 2026-12-18
+    runMainActorAsync {
+        await controller3.ingestFiles(urls: [judgmentPDFURL])
+    }
+    let judgmentMissingAnchorOK = controller3.proposals.count == 1
+        && controller3.proposals[0].hasMissingStatutoryAnchor == true
+        && controller3.proposals[0].proposedNodes.first?.end == nil
+    let blockedMissingAnchorOK: Bool = {
+        if case .failure(.missingStatutoryAnchors(let titles)) = controller3.commitApprovedProposals() {
+            return titles.contains("判决上诉期届满")
+        }
+        return false
+    }()
+
+    // Step 2: 导入 EMS 送达回证截图（2026-12-05 签收 -> +15 天 = 2026-12-20 周日 -> 顺延周一 2026-12-21）
+    runMainActorAsync {
+        await controller3.ingestFiles(urls: [emsPNGURL])
+    }
+    let judgmentAfterSynthesis = controller3.proposals.first { $0.documentKind == .courtRulingOrJudgment }
+    let appealNodeDraft = judgmentAfterSynthesis?.proposedNodes.first
+    let synthesizedDateOK: Bool = {
+        guard let end = appealNodeDraft?.end else { return false }
+        let comps = calendar.dateComponents([.year, .month, .day], from: end)
+        return comps.year == 2026 && comps.month == 12 && comps.day == 21
+    }()
+    let synthesisResolvedOK = judgmentAfterSynthesis?.hasMissingStatutoryAnchor == false
+        && (appealNodeDraft?.dateAnchorCandidates.contains(where: { $0.isRecommended && $0.sourceDocumentName.contains("EMS") }) ?? false)
+        && synthesizedDateOK
+        && (appealNodeDraft?.reminders.count == 4)
+        && (appealNodeDraft?.reminders.filter { $0.urgency == .alarm }.count == 2)
+
+    let commit3 = controller3.commitApprovedProposals()
+    let commit3OK: Bool = {
+        guard case .success = commit3 else { return false }
+        guard let appealNode = appStore3.data.nodes.first(where: { $0.title == "判决上诉期届满" }) else {
+            return false
+        }
+        let comps = calendar.dateComponents([.year, .month, .day], from: appealNode.end)
+        return appealNode.deadlineKind == .statutory
+            && comps.year == 2026 && comps.month == 12 && comps.day == 21
+            && appealNode.reminders.count == 4
+            && !appealNode.attachments.isEmpty
+    }()
+
+    check("50.3 Class 4：缺送达日判决书阻断入库（拒绝 LLM 心算）→ 跨文档合成 EMS 送达日（12-05+15日逢周日顺延至12-21）与四级闹钟提醒",
+          judgmentMissingAnchorOK && blockedMissingAnchorOK && synthesisResolvedOK && commit3OK)
+
+    // -------------------------------------------------------------------------
+    // 50.4 Class 5: Cross-Doc Amount Conflict + Relative Fuzzy Time ("下周三")
+    // -------------------------------------------------------------------------
+    let dir4 = s50Dir.appendingPathComponent("case4-conflict", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir4, withIntermediateDirectories: true)
+
+    // 2026-12-22 为周二，下周三确定为 2026-12-30
+    let tuesdayNow = makeDate(2026, 12, 22, 11, 0)
+    let huashengPerson = Person(name: "华盛建工有限公司", kind: .legalEntity)
+    let caseConflict = Project(
+        name: "华盛建工设备采购结算案",
+        color: .green,
+        caseNumber: "(2026)苏05民初888号",
+        parties: [PartyReference(personId: huashengPerson.id, role: .defendant, side: .opposing)],
+        financials: CaseFinancials(claimAmount: 120_000, direction: .receivable, fulfilledAmount: 0)
+    )
+    let storeFile4 = JSONFileStore(fileURL: dir4.appendingPathComponent("data.json"))
+    try? storeFile4.save(AppData(projects: [caseConflict], nodes: [], persons: [huashengPerson]))
+
+    let invoiceFileURL = dir4.appendingPathComponent("增值税发票-12万.txt")
+    try? "增值税专用发票 发票号码：INV-2026-888 案号：（2026）苏05民初888号 购买方：华盛建工有限公司 价税合计：¥120,000.00 开票日期：2026-12-22".write(
+        to: invoiceFileURL,
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let invoiceWireJSON = """
+    {
+      "items": [
+        {
+          "title": "增值税发票 INV-2026-888",
+          "documentKind": "invoiceOrReceipt",
+          "recommendedIntent": "recordFulfilledVoucher",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初888号",
+          "parties": [{"name": "华盛建工有限公司"}],
+          "vouchers": [
+            {
+              "kind": "invoice",
+              "voucherNumber": "INV-2026-888",
+              "issueDateISO": "2026-12-22",
+              "amount": 120000,
+              "direction": "receivable",
+              "counterpartyName": "华盛建工有限公司",
+              "countsTowardFulfilled": true
+            }
+          ]
+        }
+      ]
+    }
+    """
+    let chatWireJSON = """
+    {
+      "items": [
+        {
+          "title": "客户付款沟通纪要",
+          "documentKind": "chatScreenshot",
+          "recommendedIntent": "createPaymentTodoNode",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初888号",
+          "parties": [{"name": "华盛建工有限公司"}],
+          "nodes": [
+            {
+              "title": "实付首笔款",
+              "kind": "milestone",
+              "status": "done",
+              "endDateISO": "2026-12-22",
+              "amount": 100000,
+              "paymentDirection": "receivable"
+            },
+            {
+              "title": "尾款结清待办",
+              "kind": "task",
+              "status": "notStarted",
+              "amount": 20000,
+              "paymentDirection": "receivable",
+              "relativeDatePhrase": "下周三",
+              "notes": "客户承诺下周三结清剩余2万尾款"
+            }
+          ]
+        }
+      ]
+    }
+    """
+    let transport4 = MockAIHTTPTransport { request, _ in
+        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        if body.contains("先付10万") || body.contains("粘贴文本") {
+            return (200, makeOpenAIJSONResponse(chatWireJSON))
+        }
+        return (200, makeOpenAIJSONResponse(invoiceWireJSON))
+    }
+    let appStore4 = AppStore(
+        store: storeFile4,
+        useSeedOnly: false,
+        aiProfileStore: makeTestEndpointStore(at: dir4),
+        aiTransport: transport4,
+        nowProvider: { tuesdayNow }
+    )
+    let controller4 = appStore4.aiController!
+    runMainActorAsync {
+        await controller4.ingestFiles(urls: [invoiceFileURL])
+        await controller4.ingestPastedText("（2026）苏05民初888号 华盛建工有限公司：先付10万，余2万下周三结", suggestedName: "微信付款确认.txt")
+    }
+
+    let invoiceProposal4 = controller4.proposals.first { $0.documentKind == .invoiceOrReceipt }
+    let conflict4 = invoiceProposal4?.fieldConflicts.first
+    let splitOption4 = conflict4?.options.first { ($0.followUpTodoAmount ?? 0) > 0 }
+    let conflictGeneratedOK: Bool = {
+        guard let inv = invoiceProposal4,
+              let conf = conflict4,
+              let opt = splitOption4,
+              let resolvedDue = opt.resolvedDate else {
+            return false
+        }
+        let comps = calendar.dateComponents([.year, .month, .day], from: resolvedDue)
+        return inv.hasUnresolvedDisambiguation
+            && conf.options.count == 2
+            && abs((opt.resolvedAmount ?? 0) - 100_000) < 0.01
+            && abs((opt.followUpTodoAmount ?? 0) - 20_000) < 0.01
+            && comps.year == 2026 && comps.month == 12 && comps.day == 30
+    }()
+
+    let conflictBlockedBeforeChoiceOK: Bool = {
+        if case .failure(.unresolvedDisambiguation) = controller4.commitApprovedProposals() {
+            return true
+        }
+        return false
+    }()
+
+    if let inv = invoiceProposal4, let conf = conflict4, let opt = splitOption4 {
+        controller4.selectFieldConflictOption(opt.id, conflictID: conf.id, in: inv.id)
+    }
+    let commit4 = controller4.commitApprovedProposals()
+    let commit4OK: Bool = {
+        guard case .success = commit4 else { return false }
+        let proj = appStore4.data.projects.first { $0.id == caseConflict.id }
+        let voucherOK = proj?.vouchers.count == 1
+            && abs((proj?.vouchers.first?.amount ?? 0) - 100_000) < 0.01
+            && abs((proj?.financials?.fulfilledAmount ?? 0) - 100_000) < 0.01
+        let openTodos = appStore4.data.nodes.filter {
+            $0.projectID == caseConflict.id && !$0.status.isTerminal && abs(($0.amount ?? 0) - 20_000) < 0.01
+        }
+        guard openTodos.count == 1, let todo = openTodos.first else { return false }
+        let comps = calendar.dateComponents([.year, .month, .day], from: todo.end)
+        return voucherOK && comps.year == 2026 && comps.month == 12 && comps.day == 30
+    }()
+
+    check("50.4 Class 5：跨文档金额冲突（12万发票 vs 先付10万余2万下周三结）裁决后精确入账10万票据并生成12-30的2万尾款待办",
+          conflictGeneratedOK && conflictBlockedBeforeChoiceOK && commit4OK)
+
+    // -------------------------------------------------------------------------
+    // 50.5 Idempotency + Dual-Attribution Audit + Undo & Selective Revert + Offline Fallback
+    // -------------------------------------------------------------------------
+    // 50.5a Re-ingesting identical ERP PNG bytes into appStore1 must skip with 0 new HTTP requests
+    let httpCallsBeforeDup = transport1.recordedRequests.count
+    runMainActorAsync {
+        await controller1.ingestImageData(erpPNG, suggestedName: "重复粘贴的ERP截图.png")
+    }
+    let skippedDupOK: Bool = {
+        guard transport1.recordedRequests.count == httpCallsBeforeDup,
+              let lastItem = controller1.sourceItems.last,
+              case .skippedDuplicate(let rec) = lastItem.state else {
+            return false
+        }
+        return rec.sourceSHA256 == ContentFingerprint.sha256Hex(erpPNG)
+    }()
+
+    // 50.5b Dual-attribution audit entry + integrity verification
+    let aiAuditEntry1 = appStore1.auditStore.entries.first { $0.source == .aiDocumentIngest }
+    let dualAuditOK = aiAuditEntry1 != nil
+        && !(aiAuditEntry1?.actor.displayName.isEmpty ?? true)
+        && aiAuditEntry1?.delegatedActor?.displayName == AIRoleBuiltInKind.voucherFinance.label
+        && aiAuditEntry1?.delegatedActor?.modelIdentifier == "gpt-4o"
+        && appStore1.auditStore.verifyIntegrity().isValid
+
+    // 50.5c Single-step store.undo() cleanly reverts the entire multi-entity AI commit
+    appStore1.undo()
+    let undoCleanOK = appStore1.data.persons.first(where: { $0.id == suanPerson.id })?.aliases.isEmpty == true
+        && appStore1.data.projects.first(where: { $0.id == caseMonitoring.id })?.vouchers.isEmpty == true
+        && abs((appStore1.data.projects.first(where: { $0.id == caseMonitoring.id })?.financials?.fulfilledAmount ?? 0) - 150_000) < 0.01
+        && appStore1.data.projects.first(where: { $0.id == caseActive.id })?.vouchers.isEmpty == true
+        && appStore1.data.nodes.isEmpty
+        && appStore1.data.ingestedDocuments.isEmpty
+
+    // 50.5d store.redo() restores commit, then store.revertAuditEntry(entryID) selectively reverts ALL AI entities + clears fingerprint
+    appStore1.redo()
+    let redoRestoredOK = appStore1.data.persons.first(where: { $0.id == suanPerson.id })?.aliases.contains("苏安集团") == true
+        && appStore1.data.projects.first(where: { $0.id == caseMonitoring.id })?.vouchers.count == 1
+        && appStore1.data.ingestedDocuments.count == 1
+
+    let revertRes: Result<[String], AuditRevertError> = aiAuditEntry1.map {
+        appStore1.revertAuditEntry($0.id, reasonNote: "测试选择性还原 AI 入库")
+    } ?? .failure(.missingRevertPayload)
+    let selectiveRevertOK: Bool = {
+        guard case .success = revertRes else { return false }
+        return appStore1.data.persons.first(where: { $0.id == suanPerson.id })?.aliases.isEmpty == true
+            && appStore1.data.projects.first(where: { $0.id == caseMonitoring.id })?.vouchers.isEmpty == true
+            && abs((appStore1.data.projects.first(where: { $0.id == caseMonitoring.id })?.financials?.fulfilledAmount ?? 0) - 150_000) < 0.01
+            && appStore1.data.projects.first(where: { $0.id == caseActive.id })?.vouchers.isEmpty == true
+            && appStore1.data.nodes.isEmpty
+            && appStore1.data.ingestedDocuments.isEmpty
+            && appStore1.auditStore.verifyIntegrity().isValid
+    }()
+
+    // 50.5e Offline heuristic fallback mode + AppStore workbench open helper
+    let offlineStore = AppStore(useSeedOnly: true, nowProvider: { tuesdayNow })
+    offlineStore.openAIWorkbench(lockingProjectID: offlineStore.data.projects.first?.id)
+    let workbenchPresentedOK = offlineStore.isAIWorkbenchPresented
+        && offlineStore.aiController.lockedProjectID == offlineStore.data.projects.first?.id
+    offlineStore.aiController.useOfflineHeuristicOnly = true
+    let erpMarkdownTable = """
+    | 单据编号 | 对方单位 | 金额 | 日期 | 审批状态 |
+    | --- | --- | --- | --- | --- |
+    | OA-001 | 华盛建工 | ¥60,000 | 2026-12-20 | 已支付 |
+    | OA-002 | 宏远科技 | ¥45,000 | 2026-12-21 | 待审批 |
+    """
+    runMainActorAsync {
+        await offlineStore.aiController.ingestPastedText(erpMarkdownTable, suggestedName: "离线ERP表格.md")
+    }
+    let offlineFallbackOK = offlineStore.aiController.proposals.count == 2
+        && offlineStore.aiController.sourceItems.first?.usedOfflineFallback == true
+        && offlineStore.aiController.statusBanner != nil
+        && offlineStore.aiController.proposals.allSatisfy { $0.targetChoice == .existingCase(offlineStore.data.projects[0].id) }
+
+    check("50.5 SHA-256 零 Token 重复拦截、双署名加密审计链、一键 Undo/Redo、选择性审计还原（含指纹清理）与离线规则兜底引擎",
+          skippedDupOK && dualAuditOK && undoCleanOK && redoRestoredOK && selectiveRevertOK && workbenchPresentedOK && offlineFallbackOK)
+
+    // -------------------------------------------------------------------------
+    // 50.6 Follow-up linked strategy, semantic duplicate warning, manual anchor & role rerun
+    // -------------------------------------------------------------------------
+    let isolatedProject6 = Project(
+        name: "独立测试案件-50.6",
+        color: .blue,
+        caseNumber: "(2026)苏05民初906号",
+        vouchers: [
+            FinancialVoucher(
+                kind: .invoice,
+                voucherNumber: "DUP-INV-900",
+                issueDate: makeDate(2026, 12, 10),
+                amount: 50_000
+            ),
+        ]
+    )
+    let existingJudgmentNode6 = Node(
+        title: "一审宣判",
+        projectID: isolatedProject6.id,
+        kind: .milestone,
+        status: .done,
+        start: makeDate(2026, 12, 1),
+        end: makeDate(2026, 12, 1),
+        deadlineKind: .planned
+    )
+    let appData6 = AppData(projects: [isolatedProject6], nodes: [existingJudgmentNode6])
+
+    let appealProposalNode = AIProposedNodeItem(
+        title: "二审上诉期届满",
+        kind: .milestone,
+        deadlineKind: .statutory,
+        statutorySpec: StatutoryTriggerSpec(triggerEvent: "判决送达", anchorDate: nil, periodDays: 15)
+    )
+    let followUpSuggestion = AIEntityResolutionEngine.matchExistingNodes(
+        for: appealProposalNode,
+        documentText: "判决书上诉期15日",
+        targetProjectID: isolatedProject6.id,
+        appData: appData6
+    )
+    let followUpOK: Bool = {
+        if case .createFollowUpLinked(let predID, _, let kind) = followUpSuggestion.recommendedStrategy {
+            return predID == existingJudgmentNode6.id && kind == .dependency
+        }
+        return false
+    }()
+
+    let dupVoucherProposal = AIExtractionProposal(
+        sourceDisplayTitle: "重复发票.pdf",
+        documentKind: .invoiceOrReceipt,
+        selectedIntent: .recordFulfilledVoucher,
+        targetChoice: .existingCase(isolatedProject6.id),
+        proposedVouchers: [
+            AIProposedVoucherItem(
+                kind: .invoice,
+                voucherNumber: "DUP-INV-900",
+                issueDate: makeDate(2026, 12, 10),
+                amount: 50_000
+            ),
+        ]
+    )
+    let dupWarning = AIEntityResolutionEngine.detectSemanticDuplicateWarning(
+        for: dupVoucherProposal,
+        targetProjectID: isolatedProject6.id,
+        appData: appData6,
+        auditEntries: [],
+        calendar: calendar
+    )
+    let semanticDupOK = dupWarning?.contains("DUP-INV-900") == true
+
+    // Manual statutory anchor + rerunSourceItem with different role + clearCompleted + resetAll
+    let rerunCtrl = offlineStore.aiController!
+    let firstSourceID = rerunCtrl.sourceItems.first?.id
+    let targetRoleID = AIRoleBuiltInKind.caseIntake.fixedProfileID
+    if let sid = firstSourceID {
+        runMainActorAsync {
+            await rerunCtrl.rerunSourceItem(sid, withRoleID: targetRoleID)
+        }
+    }
+    let rerunOK = rerunCtrl.sourceItems.first?.assignedRoleID == targetRoleID
+        && rerunCtrl.proposals.allSatisfy { $0.assignedRoleID == targetRoleID }
+
+    var manualProposal = AIExtractionProposal(
+        sourceDisplayTitle: "手录基准日测试.pdf",
+        documentKind: .courtRulingOrJudgment,
+        targetChoice: .existingCase(offlineStore.data.projects[0].id),
+        proposedNodes: [appealProposalNode]
+    )
+    rerunCtrl.proposals.append(manualProposal)
+    // 2026-12-04 (周五) + 15 日 = 2026-12-19 (周六) -> 顺延至周一 2026-12-21
+    rerunCtrl.setManualStatutoryAnchorDate(
+        makeDate(2026, 12, 4),
+        nodeItemID: appealProposalNode.id,
+        in: manualProposal.id
+    )
+    manualProposal = rerunCtrl.proposals.first { $0.id == manualProposal.id } ?? manualProposal
+    let manualAnchorOK: Bool = {
+        guard let end = manualProposal.proposedNodes.first?.end else { return false }
+        let comps = calendar.dateComponents([.year, .month, .day], from: end)
+        return !manualProposal.hasMissingStatutoryAnchor
+            && comps.year == 2026 && comps.month == 12 && comps.day == 21
+            && manualProposal.proposedNodes.first?.reminders.count == 4
+    }()
+
+    rerunCtrl.clearCompleted()
+    let clearCompletedOK = rerunCtrl.sourceItems.isEmpty
+    rerunCtrl.resetAll()
+    let resetAllOK = rerunCtrl.proposals.isEmpty && rerunCtrl.lockedProjectID == nil && rerunCtrl.statusBanner == nil
+
+    check("50.6 后续依赖节点匹配(.createFollowUpLinked)、语义重复票据告警、手动基准日重算、换角色重跑与队列清理",
+          followUpOK && semanticDupOK && rerunOK && manualAnchorOK && clearCompletedOK && resetAllOK)
 }
 
 MainActor.assumeIsolated {

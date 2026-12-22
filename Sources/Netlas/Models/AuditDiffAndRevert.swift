@@ -1684,6 +1684,10 @@ enum AuditRevertEngine {
             return .failure(.corruptPayload(error.localizedDescription))
         }
 
+        if entry.source == .aiDocumentIngest {
+            updatedData.ingestedDocuments.removeAll { $0.auditEntryID == entry.id }
+        }
+
         updatedData = updatedData.sanitized()
 
         guard AppDataDiffEngine.diff(

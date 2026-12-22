@@ -221,6 +221,10 @@ final class AppStore {
     /// 本地操作人身份与链式审计日志（Phase 3 审计流水线）。
     let operatorStore: OperatorProfileStore
     let auditStore: AuditLogStore
+    /// AI 端点/多角色档案存储与文档智能识别工作台控制器。
+    let aiProfileStore: AIProfileStore
+    private(set) var aiController: AIIngestionController! = nil
+    var isAIWorkbenchPresented: Bool = false
     var activityFilterProjectID: UUID?
     var activityFilterEntityID: UUID?
     var activityHighlightEntryID: UUID?
@@ -378,6 +382,8 @@ final class AppStore {
         useSeedOnly: Bool = false,
         initialDataOverride: AppData? = nil,
         operatorStore: OperatorProfileStore? = nil,
+        aiProfileStore: AIProfileStore? = nil,
+        aiTransport: (any AIHTTPTransport)? = nil,
         nowProvider: @escaping () -> Date = Date.init
     ) {
         let persistQueue = DispatchQueue(
@@ -397,6 +403,33 @@ final class AppStore {
             ioQueue: persistQueue,
             inMemoryOnly: effectiveUseSeedOnly
         )
+        let resolvedAIProfileStore: AIProfileStore
+        if let aiProfileStore {
+            resolvedAIProfileStore = aiProfileStore
+        } else if effectiveUseSeedOnly {
+            resolvedAIProfileStore = AIProfileStore(
+                fileURL: nil,
+                keychainStore: AIKeychainStore(inMemory: true),
+                inMemoryOnly: true
+            )
+        } else if store.isCustomLocation {
+            resolvedAIProfileStore = AIProfileStore(
+                fileURL: store.fileURL.deletingLastPathComponent().appendingPathComponent("ai-profiles.json"),
+                keychainStore: AIKeychainStore(inMemory: true),
+                inMemoryOnly: false
+            )
+        } else {
+            resolvedAIProfileStore = AIProfileStore(
+                fileURL: store.fileURL.deletingLastPathComponent().appendingPathComponent("ai-profiles.json"),
+                keychainStore: AIKeychainStore(inMemory: false),
+                inMemoryOnly: false
+            )
+        }
+        let resolvedCapturesDir: URL = effectiveUseSeedOnly
+            ? FileManager.default.temporaryDirectory
+                .appendingPathComponent("netlas-seed-ai-captures-\(UUID().uuidString)", isDirectory: true)
+            : store.fileURL.deletingLastPathComponent()
+                .appendingPathComponent("AI-Captures", isDirectory: true)
 
         self.store = store
         self.saveQueue = persistQueue
@@ -404,6 +437,7 @@ final class AppStore {
         self.useSeedOnly = effectiveUseSeedOnly
         self.operatorStore = resolvedOperatorStore
         self.auditStore = resolvedAuditStore
+        self.aiProfileStore = resolvedAIProfileStore
 
         var pendingMigrationAudit: (fromVersion: Int, backupURL: URL?)? = nil
 
@@ -446,6 +480,13 @@ final class AppStore {
             }
         }
 
+        self.aiController = AIIngestionController(
+            store: self,
+            profileStore: resolvedAIProfileStore,
+            transport: aiTransport,
+            capturesDirectoryURL: resolvedCapturesDir,
+            nowProvider: nowProvider
+        )
         self.operatorStore.onWillSwitchOperator = { [weak self] in
             self?.sealPendingAuditTransaction()
         }
@@ -710,6 +751,33 @@ final class AppStore {
         if redoStack.count > 40 { redoStack.removeFirst(redoStack.count - 40) }
     }
 
+    /// 打开 AI 文书/截图识别工作台（可选锁定目标案件）。
+    func openAIWorkbench(lockingProjectID: UUID? = nil) {
+        aiController.lockedProjectID = lockingProjectID
+        isAIWorkbenchPresented = true
+    }
+
+    /// 接收拖放的文件 URL，打开 AI 识别工作台并启动批量识别流水线。
+    func ingestDroppedURLsWithAI(_ urls: [URL], lockingProjectID: UUID? = nil) {
+        guard !urls.isEmpty else { return }
+        aiController.lockedProjectID = lockingProjectID
+        isAIWorkbenchPresented = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.aiController.ingestFiles(urls: urls, lockedProjectID: lockingProjectID)
+        }
+    }
+
+    func showAIIngestFeedback(message: String, canUndo: Bool) {
+        showFeedback(
+            icon: "sparkles",
+            tint: Color.accentColor,
+            message: message,
+            canUndo: canUndo,
+            duration: 4.5
+        )
+    }
+
     /// 执行由 AI 角色协助、经当前人工操作人确认入库的审计事务（写入双署名哈希链）。
     @discardableResult
     func performAIAuditedMutation<R>(
@@ -731,6 +799,31 @@ final class AppStore {
             }
             return result
         }
+    }
+
+    /// 在单一双署名审计事务内原子化变更 `AppData`（自动执行边界清洗、索引失效与选中态校验，并返回新建审计条目 ID）。
+    @discardableResult
+    func performAIAuditedDataMutation<R>(
+        delegatedActor: AuditDelegatedActorSnapshot,
+        summaryHint: String? = nil,
+        detailNote: String? = nil,
+        mutate: @MainActor (inout AppData) -> R
+    ) -> (result: R, auditEntryID: UUID?) {
+        let previousTopEntryID = auditStore.entries.first?.id
+        let result = performAIAuditedMutation(
+            delegatedActor: delegatedActor,
+            summaryHint: summaryHint,
+            detailNote: detailNote
+        ) {
+            var working = data
+            let out = mutate(&working)
+            data = working.sanitized()
+            validateSelections()
+            return out
+        }
+        let newestEntryID = auditStore.entries.first?.id
+        let createdEntryID = (newestEntryID != previousTopEntryID) ? newestEntryID : nil
+        return (result, createdEntryID)
     }
 
     /// 向指定案件追加结构化财务票据（支持独立审计或参与 `performAIAuditedMutation` 事务合并）。

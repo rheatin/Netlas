@@ -86,8 +86,15 @@ struct ProjectEditorSheet: View {
         case proceedingClosed(UUID)
     }
 
+    private enum EditorTab: String, CaseIterable, Identifiable {
+        case info
+        case activity
+
+        var id: String { rawValue }
+    }
+
+    @State private var activeTab: EditorTab = .info
     @State private var showDeleteConfirm = false
-    @State private var showActivityHistory = false
     @State private var showDiscardBeforeActivityConfirm = false
     @State private var showAddPartyPicker = false
     @State private var showAddHandlerPicker = false
@@ -479,72 +486,85 @@ struct ProjectEditorSheet: View {
         ModalSheetChrome {
             headerBar
         } content: {
-            Form {
-                coreIdentitySection
+            if activeTab == .activity, let existing = project {
+                ContextualActivityTimelineView(
+                    store: store,
+                    scope: .project(projectID: existing.id),
+                    onOpenFullLog: {
+                        if hasUnsavedChanges {
+                            showDiscardBeforeActivityConfirm = true
+                        } else {
+                            dismiss()
+                            store.openActivityLog(projectID: existing.id)
+                        }
+                    }
+                )
+            } else {
+                Form {
+                    coreIdentitySection
 
-                if isLegal {
-                    proceedingsSection
-                }
+                    if isLegal {
+                        proceedingsSection
+                    }
 
-                partiesSection
+                    partiesSection
 
-                if isLegal || !handlerDrafts.isEmpty {
-                    handlersSection
-                }
+                    if isLegal || !handlerDrafts.isEmpty {
+                        handlersSection
+                    }
 
-                if isLegal {
-                    financialsSection
-                    detailsAndRisksSection
-                }
+                    if isLegal {
+                        financialsSection
+                        detailsAndRisksSection
+                    }
 
-                if !isEditing {
-                    blueprintSection
-                }
+                    if !isEditing {
+                        blueprintSection
+                    }
 
-                colorSection
-                folderSection
+                    colorSection
+                    folderSection
 
-                if let existing = project {
-                    if !isLegal {
-                        Section("状态") {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Toggle("归档此\(vocabulary.projectNoun)", isOn: $isArchived)
-                                Text("归档后默认从网络图与时间轴隐藏，仍可随时展开复盘")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    if let existing = project {
+                        if !isLegal {
+                            Section("状态") {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Toggle("归档此\(vocabulary.projectNoun)", isOn: $isArchived)
+                                    Text("归档后默认从网络图与时间轴隐藏，仍可随时展开复盘")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
+                        Section("危险区") {
+                            Button("删除\(vocabulary.projectNoun)", role: .destructive) {
+                                showDeleteConfirm = true
+                            }
+                            .confirmationDialog(
+                                "删除「\(existing.name)」？",
+                                isPresented: $showDeleteConfirm,
+                                titleVisibility: .visible
+                            ) {
+                                Button("删除\(vocabulary.projectNoun)（保留操作记录，可还原）", role: .destructive) {
+                                    store.deleteProject(existing.id)
+                                    dismiss()
+                                }
+                                Button("删除并脱敏抹除历史记录", role: .destructive) {
+                                    store.deleteProject(existing.id)
+                                    _ = store.redactProjectAuditHistory(projectID: existing.id)
+                                    dismiss()
+                                }
+                                Button("取消", role: .cancel) {}
+                            } message: {
+                                Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联；若保留操作记录，可随时在「操作记录」中定向还原。")
                             }
                         }
                     }
-
-                    activityHistorySection(for: existing)
-
-                    Section("危险区") {
-                        Button("删除\(vocabulary.projectNoun)", role: .destructive) {
-                            showDeleteConfirm = true
-                        }
-                        .confirmationDialog(
-                            "删除「\(existing.name)」？",
-                            isPresented: $showDeleteConfirm,
-                            titleVisibility: .visible
-                        ) {
-                            Button("删除\(vocabulary.projectNoun)（保留操作记录，可还原）", role: .destructive) {
-                                store.deleteProject(existing.id)
-                                dismiss()
-                            }
-                            Button("删除并脱敏抹除历史记录", role: .destructive) {
-                                store.deleteProject(existing.id)
-                                _ = store.redactProjectAuditHistory(projectID: existing.id)
-                                dismiss()
-                            }
-                            Button("取消", role: .cancel) {}
-                        } message: {
-                            Text("将同时删除该\(vocabulary.projectNoun)下所有节点与关联；若保留操作记录，可随时在「操作记录」中定向还原。")
-                        }
-                    }
                 }
+                .formStyle(.grouped)
+                .animation(.easeInOut(duration: 0.22), value: color == .custom)
             }
-            .formStyle(.grouped)
-            .animation(.easeInOut(duration: 0.22), value: color == .custom)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: isEditing ? "保存" : "创建",
@@ -556,6 +576,29 @@ struct ProjectEditorSheet: View {
         // 高度只给上限不给理想值：内容过高时 Form 内部滚动，页脚始终钉在 sheet 底部。
         .frame(width: isLegal ? 620 : 480)
         .frame(minHeight: isLegal ? 540 : nil, maxHeight: isLegal ? 780 : 740)
+        .confirmationDialog(
+            "放弃未保存的\(vocabulary.projectNoun)修改？",
+            isPresented: $showDiscardBeforeActivityConfirm,
+            titleVisibility: .visible
+        ) {
+            if let existing = project {
+                if canSave {
+                    Button("保存并查看完整记录") {
+                        if performSave() {
+                            dismiss()
+                            store.openActivityLog(projectID: existing.id)
+                        }
+                    }
+                }
+                Button("放弃修改并打开操作记录", role: .destructive) {
+                    dismiss()
+                    store.openActivityLog(projectID: existing.id)
+                }
+            }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("当前表单中有未保存的修改。若现在前往「操作记录」，未保存的内容将会丢失。")
+        }
         .onAppear {
             store.sealPendingAuditTransaction()
             if initialEditSnapshot == nil {
@@ -1740,139 +1783,6 @@ struct ProjectEditorSheet: View {
 
     // MARK: - Financials & Details Disclosures
 
-    private func activityHistorySection(for existing: Project) -> some View {
-        let _ = store.auditStore.auditRevision
-        let allEntries = store.auditStore.entries(forProjectID: existing.id)
-        let recentEntries = Array(allEntries.prefix(8))
-
-        return Section {
-            DisclosureGroup(isExpanded: $showActivityHistory) {
-                VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
-                    if recentEntries.isEmpty {
-                        Text("暂无该\(vocabulary.projectNoun)的变动记录")
-                            .font(NetlasTheme.TypeScale.caption)
-                            .foregroundStyle(NetlasTheme.Text.secondary)
-                    } else {
-                        ForEach(recentEntries) { entry in
-                            let actor = resolvedAuditActor(for: entry.actor, in: store.operatorStore)
-                            VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
-                                HStack(spacing: NetlasTheme.Space.s6) {
-                                    OperatorAvatarBadge(
-                                        initials: actor.initials,
-                                        colorHex: actor.avatarColorHex,
-                                        isSystem: entry.actor.isSystem,
-                                        size: 16
-                                    )
-                                    if let orig = actor.historicalNameIfRenamed {
-                                        Text(actor.displayName)
-                                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                                            .help("记录时原始署名：\(orig)")
-                                    } else {
-                                        Text(actor.displayName)
-                                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text(Self.activityDateFormatter.string(from: entry.recordedAt))
-                                        .font(NetlasTheme.TypeScale.captionRegular)
-                                        .monospacedDigit()
-                                        .foregroundStyle(NetlasTheme.Text.secondary)
-                                }
-                                Text(entry.summary)
-                                    .font(NetlasTheme.TypeScale.bodySmallMedium)
-                                    .foregroundStyle(NetlasTheme.Text.primary)
-                                if !entry.isRedacted {
-                                    let topFields = entry.primaryChanges
-                                        .flatMap(\.fieldChanges)
-                                        .filter { !$0.isSecondarySystemDetail }
-                                        .prefix(2)
-                                    ForEach(Array(topFields.enumerated()), id: \.offset) { _, field in
-                                        HStack(spacing: NetlasTheme.Space.s4) {
-                                            Text(field.fieldLabel)
-                                                .font(NetlasTheme.TypeScale.captionRegular)
-                                                .foregroundStyle(NetlasTheme.Text.secondary)
-                                            Text("\(field.oldValue ?? "未设置") → \(field.newValue ?? "已清空")")
-                                                .font(NetlasTheme.TypeScale.captionRegular)
-                                                .monospacedDigit()
-                                                .foregroundStyle(NetlasTheme.Text.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(NetlasTheme.Space.s8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                NetlasTheme.Surface.surfaceSubtle,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                        }
-                    }
-
-                    HStack(spacing: NetlasTheme.Space.s8) {
-                        if hasUnsavedChanges {
-                            if canSave {
-                                Button("保存并查看完整记录 →") {
-                                    if performSave() {
-                                        dismiss()
-                                        store.openActivityLog(projectID: existing.id)
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                            }
-                            Button("放弃修改并查看 →") {
-                                showDiscardBeforeActivityConfirm = true
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        } else {
-                            Button("打开完整记录 →") {
-                                dismiss()
-                                store.openActivityLog(projectID: existing.id)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 2)
-                }
-                .padding(.vertical, 2)
-            } label: {
-                HStack(spacing: NetlasTheme.Space.s8) {
-                    Label("操作记录", systemImage: "clock.arrow.circlepath")
-                    NetlasPill(
-                        text: "\(allEntries.count)",
-                        style: .subtle,
-                        size: .compact,
-                        numeric: true
-                    )
-                    Spacer()
-                }
-            }
-            .confirmationDialog(
-                "放弃未保存的\(vocabulary.projectNoun)修改？",
-                isPresented: $showDiscardBeforeActivityConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("放弃修改并打开操作记录", role: .destructive) {
-                    dismiss()
-                    store.openActivityLog(projectID: existing.id)
-                }
-                Button("继续编辑", role: .cancel) {}
-            } message: {
-                Text("当前表单中有未保存的修改。若现在前往「操作记录」，未保存的内容将会丢失。")
-            }
-        }
-    }
-
-    private static let activityDateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M/d HH:mm"
-        return f
-    }()
-
     private var financialsSection: some View {
         Section {
             DisclosureGroup(isExpanded: $showFinancials) {
@@ -2283,29 +2193,54 @@ struct ProjectEditorSheet: View {
     }
 
     private var headerBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(isEditing ? "编辑\(vocabulary.projectNoun)" : vocabulary.newProjectTitle)
-                    .font(.headline)
-                Text(isEditing
-                     ? (isLegal ? "更新档案信息、审级历程、当事人、代理律师与标的摘要" : "更新\(vocabulary.codeLabel)、\(vocabulary.organizationLabel)与标识颜色")
-                     : "创建一个独立\(vocabulary.projectNoun)泳道，管理期限与关联")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isEditing ? "编辑\(vocabulary.projectNoun)" : vocabulary.newProjectTitle)
+                        .font(.headline)
+                    Text(isEditing
+                         ? (isLegal ? "更新档案信息、审级历程、当事人、代理律师与标的摘要" : "更新\(vocabulary.codeLabel)、\(vocabulary.organizationLabel)与标识颜色")
+                         : "创建一个独立\(vocabulary.projectNoun)泳道，管理期限与关联")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(capsuleColor)
+                        .frame(width: 10, height: 10)
+                    Text(color.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+                .accessibilityLabel("标识颜色：\(color == .custom ? "自定义 \(workingCustomHex)" : color.label)")
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(capsuleColor)
-                    .frame(width: 10, height: 10)
-                Text(color.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
+            if let existing = project {
+                let _ = store.auditStore.auditRevision
+                let caseAuditCount = store.auditStore.entries(forProjectID: existing.id).count
+                HStack {
+                    CapsuleSegmentedPicker(
+                        items: [
+                            .init(value: EditorTab.info, title: "基本信息"),
+                            .init(
+                                value: EditorTab.activity,
+                                title: caseAuditCount > 0 ? "操作记录 (\(caseAuditCount))" : "操作记录"
+                            ),
+                        ],
+                        selection: $activeTab
+                    )
+                    .padding(2)
+                    .background(NetlasTheme.Control.fill, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.05), in: Capsule())
-            .accessibilityLabel("标识颜色：\(color == .custom ? "自定义 \(workingCustomHex)" : color.label)")
         }
     }
 

@@ -483,23 +483,51 @@ struct ScopeStatusCapsule: View {
             switch style {
             case .floatingGlass, .toolbarChip:
                 let isGlass = if case .floatingGlass = style { true } else { false }
-                Button(action: desc.action) {
-                    HStack(spacing: isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4) {
-                        leadingBadge(desc, dotSize: isGlass ? 7 : 6, iconSize: 11, iconWeight: isGlass ? .semibold : .regular)
-                        Text(desc.title)
-                            .font(NetlasTheme.TypeScale.bodySmallMedium)
-                            .foregroundStyle(NetlasTheme.Text.primary)
-                            .lineLimit(1)
-                        Image(systemName: "xmark")
-                            .font(.system(size: isGlass ? 10 : 9, weight: .semibold))
-                            .foregroundStyle(NetlasTheme.Text.secondary)
+                let focusedID = store.focusedProjectID.flatMap { store.project(with: $0) != nil ? $0 : nil }
+                HStack(spacing: isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4) {
+                    Button(action: desc.action) {
+                        HStack(spacing: isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4) {
+                            leadingBadge(desc, dotSize: isGlass ? 7 : 6, iconSize: 11, iconWeight: isGlass ? .semibold : .regular)
+                            Text(desc.title)
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                                .foregroundStyle(NetlasTheme.Text.primary)
+                                .lineLimit(1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: isGlass ? 10 : 9, weight: .semibold))
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                        }
+                        .contentShape(Capsule())
                     }
-                    .padding(.horizontal, NetlasTheme.Space.s12)
-                    .padding(.vertical, isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4)
-                    .modifier(ScopeChipChrome(isGlass: isGlass, tint: desc.tint))
+                    .buttonStyle(.plain)
+                    .help(desc.help)
+
+                    if let focusedID {
+                        Rectangle()
+                            .fill(NetlasTheme.Stroke.subtle)
+                            .frame(width: 1, height: isGlass ? 12 : 11)
+
+                        Button {
+                            store.openCaseDossier(focusedID)
+                        } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: isGlass ? 11 : 10, weight: .semibold))
+                                .foregroundStyle(desc.tint)
+                                .frame(width: isGlass ? 20 : 18, height: isGlass ? 20 : 18)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(NetlasInteractiveButtonStyle(
+                            role: .ghost,
+                            shape: .circle,
+                            horizontalPadding: 0,
+                            verticalPadding: 0
+                        ))
+                        .help("打开本案卷宗与操作记录（⌘⌥I）")
+                    }
                 }
-                .buttonStyle(.plain)
-                .help(desc.help)
+                .padding(.leading, NetlasTheme.Space.s12)
+                .padding(.trailing, focusedID != nil ? NetlasTheme.Space.s6 : NetlasTheme.Space.s12)
+                .padding(.vertical, focusedID != nil ? (isGlass ? NetlasTheme.Space.s4 : 3) : (isGlass ? NetlasTheme.Space.s6 : NetlasTheme.Space.s4))
+                .modifier(ScopeChipChrome(isGlass: isGlass, tint: desc.tint))
 
             case .banner:
                 HStack(spacing: NetlasTheme.Space.s8) {
@@ -515,6 +543,21 @@ struct ScopeStatusCapsule: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: NetlasTheme.Space.s8)
+                    if let focusedID = store.focusedProjectID, store.project(with: focusedID) != nil {
+                        Button {
+                            store.openCaseDossier(focusedID)
+                        } label: {
+                            Image(systemName: "doc.text.magnifyingglass")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .buttonStyle(NetlasInteractiveButtonStyle(
+                            role: .subtle,
+                            shape: .circle,
+                            horizontalPadding: 5,
+                            verticalPadding: 5
+                        ))
+                        .help("打开本案卷宗与操作记录（⌘⌥I）")
+                    }
                     Button(desc.actionTitle, action: desc.action)
                         .font(NetlasTheme.TypeScale.bodySmallMedium)
                         .buttonStyle(.bordered)

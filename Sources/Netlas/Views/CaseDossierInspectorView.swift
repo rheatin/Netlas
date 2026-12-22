@@ -1,11 +1,20 @@
 import AppKit
 import SwiftUI
 
+private enum DossierTab: String, CaseIterable, Identifiable {
+    case overview
+    case activity
+
+    var id: String { rawValue }
+}
+
 /// 右侧案件卷宗概览抽屉：展示案件风险提示、标的与履行进度、审级程序与案号、
 /// 当事人与办案团队、案情摘要与登记信息、本地卷宗入口及快捷操作。
 struct CaseDossierInspectorView: View {
     let store: AppStore
     let projectID: UUID?
+
+    @State private var activeTab: DossierTab = .overview
 
     var body: some View {
         Group {
@@ -13,6 +22,11 @@ struct CaseDossierInspectorView: View {
                 dossier(project: project)
             } else {
                 unavailableState
+            }
+        }
+        .onChange(of: store.isInspectorOpen) { _, isOpen in
+            if !isOpen {
+                activeTab = .overview
             }
         }
     }
@@ -27,45 +41,77 @@ struct CaseDossierInspectorView: View {
     }
 
     private func dossier(project: Project) -> some View {
+        let _ = store.auditStore.auditRevision
         let auditCount = store.auditStore.entries(forProjectID: project.id).count
         return VStack(spacing: 0) {
-            CaseDossierHeaderBar(
-                project: project,
-                projectNoun: store.vocabulary.projectNoun,
-                onEdit: { store.editingProjectID = project.id },
-                onClose: { store.closeInspector() }
-            )
-            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+            VStack(spacing: 0) {
+                CaseDossierHeaderBar(
+                    project: project,
+                    projectNoun: store.vocabulary.projectNoun,
+                    onEdit: { store.editingProjectID = project.id },
+                    onClose: { store.closeInspector() }
+                )
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+
+                HStack {
+                    CapsuleSegmentedPicker(
+                        items: [
+                            .init(value: DossierTab.overview, title: "卷宗概览"),
+                            .init(
+                                value: DossierTab.activity,
+                                title: auditCount > 0 ? "操作记录 (\(auditCount))" : "操作记录"
+                            ),
+                        ],
+                        selection: $activeTab
+                    )
+                    .padding(2)
+                    .background(NetlasTheme.Control.fill, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, NetlasTheme.Space.s12)
+                .padding(.bottom, NetlasTheme.Space.s8)
+                .background(NetlasTheme.Surface.headerBar)
+            }
             Divider().opacity(0.45)
 
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
-                    if !project.riskHighlights.isEmpty {
-                        DossierRiskHighlightsCard(highlights: project.riskHighlights)
-                    }
+            if activeTab == .overview {
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
+                        if !project.riskHighlights.isEmpty {
+                            DossierRiskHighlightsCard(highlights: project.riskHighlights)
+                        }
 
-                    if let financials = project.financials, !financials.isEmpty {
-                        DossierFinancialsCard(
-                            financials: financials,
-                            accentColor: project.displayColor
+                        if let financials = project.financials, !financials.isEmpty {
+                            DossierFinancialsCard(
+                                financials: financials,
+                                accentColor: project.displayColor
+                            )
+                        }
+
+                        DossierProceedingsCard(store: store, project: project)
+
+                        DossierPartiesAndHandlersCard(store: store, project: project)
+
+                        if hasSummaryOrRegistrationInfo(project) {
+                            DossierSummaryAndRegistrationCard(project: project)
+                        }
+
+                        DossierFolderAndActionsCard(
+                            store: store,
+                            project: project,
+                            auditCount: auditCount
                         )
                     }
-
-                    DossierProceedingsCard(store: store, project: project)
-
-                    DossierPartiesAndHandlersCard(store: store, project: project)
-
-                    if hasSummaryOrRegistrationInfo(project) {
-                        DossierSummaryAndRegistrationCard(project: project)
-                    }
-
-                    DossierFolderAndActionsCard(
-                        store: store,
-                        project: project,
-                        auditCount: auditCount
-                    )
+                    .padding(NetlasTheme.Space.s12)
                 }
-                .padding(NetlasTheme.Space.s12)
+            } else {
+                ContextualActivityTimelineView(
+                    store: store,
+                    scope: .project(projectID: project.id)
+                )
             }
         }
         .background(WarmCanvasBackground())

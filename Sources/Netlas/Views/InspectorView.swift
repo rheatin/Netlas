@@ -19,6 +19,13 @@ private enum ReminderComposerMode: String, CaseIterable, Identifiable {
     }
 }
 
+private enum InspectorTab: String, CaseIterable, Identifiable {
+    case details
+    case activity
+
+    var id: String { rawValue }
+}
+
 private enum InspectorDateField: Hashable {
     case start
     case end
@@ -40,6 +47,7 @@ struct InspectorView: View {
     @State private var notesDraft = ""
     @State private var isSyncingDrafts = false
     @State private var openDateField: InspectorDateField?
+    @State private var activeTab: InspectorTab = .details
 
     @MainActor
     init(store: AppStore, nodeID: UUID?) {
@@ -59,6 +67,11 @@ struct InspectorView: View {
                 unavailableState
             }
         }
+        .onChange(of: store.isInspectorOpen) { _, isOpen in
+            if !isOpen {
+                activeTab = .details
+            }
+        }
     }
 
     private var unavailableState: some View {
@@ -71,6 +84,8 @@ struct InspectorView: View {
     }
 
     private func editor(node: Node, nodeID: UUID) -> some View {
+        let _ = store.auditStore.auditRevision
+        let nodeAuditCount = store.auditStore.entries(forEntityID: nodeID).count
         let now = Date()
         let isOverdue = node.isOverdue(relativeTo: now)
         let isStatutoryActive = node.deadlineKind == .statutory && !node.status.isTerminal
@@ -82,59 +97,89 @@ struct InspectorView: View {
             || currentProject?.financials != nil
 
         return VStack(spacing: 0) {
-            InspectorHeaderBar(
-                project: currentProject,
-                projectNoun: store.vocabulary.projectNoun,
-                onOpenDossier: {
-                    if let currentProject {
-                        store.openCaseDossier(currentProject.id)
+            VStack(spacing: 0) {
+                InspectorHeaderBar(
+                    project: currentProject,
+                    projectNoun: store.vocabulary.projectNoun,
+                    onOpenDossier: {
+                        if let currentProject {
+                            store.openCaseDossier(currentProject.id)
+                        }
+                    },
+                    onClose: {
+                        store.selectedNodeID = nil
                     }
-                },
-                onClose: {
-                    store.selectedNodeID = nil
+                )
+                .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+
+                HStack {
+                    CapsuleSegmentedPicker(
+                        items: [
+                            .init(value: InspectorTab.details, title: "详情"),
+                            .init(
+                                value: InspectorTab.activity,
+                                title: nodeAuditCount > 0 ? "操作记录 (\(nodeAuditCount))" : "操作记录"
+                            ),
+                        ],
+                        selection: $activeTab
+                    )
+                    .padding(2)
+                    .background(NetlasTheme.Control.fill, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                    }
+                    Spacer(minLength: 0)
                 }
-            )
-            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+                .padding(.horizontal, NetlasTheme.Space.s12)
+                .padding(.bottom, NetlasTheme.Space.s8)
+                .background(NetlasTheme.Surface.headerBar)
+            }
             Divider().opacity(0.45)
 
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if isOverdue || isStatutoryActive {
-                        InspectorDeadlineBanner(store: store, node: node, isOverdue: isOverdue, now: now)
-                    }
-                    InspectorBasicInfoCard(
-                        store: store,
-                        node: node,
-                        nodeID: nodeID,
-                        titleDraft: $titleDraft,
-                        scopeDraft: $scopeDraft,
-                        notesDraft: $notesDraft
-                    )
-                    InspectorTimingCard(
-                        store: store,
-                        node: node,
-                        nodeID: nodeID,
-                        openDateField: $openDateField
-                    )
-                    if showPaymentCard {
-                        InspectorPaymentCard(
+            if activeTab == .details {
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if isOverdue || isStatutoryActive {
+                            InspectorDeadlineBanner(store: store, node: node, isOverdue: isOverdue, now: now)
+                        }
+                        InspectorBasicInfoCard(
                             store: store,
                             node: node,
                             nodeID: nodeID,
-                            currentProject: currentProject
+                            titleDraft: $titleDraft,
+                            scopeDraft: $scopeDraft,
+                            notesDraft: $notesDraft
                         )
+                        InspectorTimingCard(
+                            store: store,
+                            node: node,
+                            nodeID: nodeID,
+                            openDateField: $openDateField
+                        )
+                        if showPaymentCard {
+                            InspectorPaymentCard(
+                                store: store,
+                                node: node,
+                                nodeID: nodeID,
+                                currentProject: currentProject
+                            )
+                        }
+                        Group {
+                            InspectorChecklistCard(store: store, node: node, nodeID: nodeID)
+                            InspectorRemindersCard(store: store, node: node, nodeID: nodeID)
+                            InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
+                            InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
+                            InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
+                            InspectorDangerCard(store: store, node: node, nodeID: nodeID)
+                        }
                     }
-                    Group {
-                        InspectorChecklistCard(store: store, node: node, nodeID: nodeID)
-                        InspectorRemindersCard(store: store, node: node, nodeID: nodeID)
-                        InspectorDocumentsCard(store: store, node: node, nodeID: nodeID)
-                        InspectorOrganizationCard(store: store, node: node, nodeID: nodeID, currentProject: currentProject)
-                        InspectorLinksCard(store: store, node: node, nodeID: nodeID, relatedLinks: relatedLinks)
-                        InspectorActivityCard(store: store, node: node, nodeID: nodeID)
-                        InspectorDangerCard(store: store, node: node, nodeID: nodeID)
-                    }
+                    .padding(NetlasTheme.Space.s12)
                 }
-                .padding(NetlasTheme.Space.s12)
+            } else {
+                ContextualActivityTimelineView(
+                    store: store,
+                    scope: .node(nodeID: nodeID, projectID: node.projectID)
+                )
             }
         }
         .background(WarmCanvasBackground())
@@ -2713,242 +2758,6 @@ private struct InspectorLinkRow: View {
             .help("点击跳转至「\(otherNode?.title ?? "关联节点")」")
         }
         .padding(NetlasTheme.Space.s8)
-        .background(
-            NetlasTheme.Surface.surfaceSubtle,
-            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-        }
-    }
-}
-
-private struct InspectorActivityCard: View {
-    let store: AppStore
-    let node: Node
-    let nodeID: UUID
-
-    @State private var isExpanded = false
-
-    private static let shortTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M/d HH:mm"
-        return f
-    }()
-
-    var body: some View {
-        let _ = store.auditStore.auditRevision
-        let allEntityEntries = store.auditStore.entries(forEntityID: nodeID)
-        let totalCount = allEntityEntries.count
-        let recentEntries = Array(allEntityEntries.prefix(5))
-
-        InspectorCard(
-            "变动记录",
-            trailing: totalCount > 0 ? AnyView(
-                Button("全部 (\(totalCount))") {
-                    store.openActivityLog(projectID: node.projectID, entityID: nodeID)
-                }
-                .buttonStyle(.plain)
-                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(Color.accentColor)
-            ) : nil
-        ) {
-            if let latest = recentEntries.first {
-                let latestActor = resolvedAuditActor(for: latest.actor, in: store.operatorStore)
-                let firstEntryFields: [AuditFieldChange] = latest.isRedacted
-                    ? []
-                    : (latest.changes
-                        .first(where: { $0.entityID == nodeID })?
-                        .fieldChanges
-                        .filter { !$0.isSecondarySystemDetail } ?? [])
-                let canShowExpandHint = recentEntries.count > 1 || !firstEntryFields.isEmpty
-
-                if !isExpanded {
-                    Button {
-                        withAnimation(NetlasTheme.Motion.snap) {
-                            isExpanded = true
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(spacing: NetlasTheme.Space.s6) {
-                                OperatorAvatarBadge(
-                                    initials: latestActor.initials,
-                                    colorHex: latestActor.avatarColorHex,
-                                    isSystem: latest.actor.isSystem,
-                                    size: 16
-                                )
-                                Text(latestActor.displayName)
-                                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                                    .foregroundStyle(NetlasTheme.Text.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(Self.shortTimeFormatter.string(from: latest.recordedAt))
-                                    .font(NetlasTheme.TypeScale.captionRegular)
-                                    .monospacedDigit()
-                                    .foregroundStyle(NetlasTheme.Text.tertiary)
-                                if canShowExpandHint {
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(NetlasTheme.Text.secondary)
-                                }
-                            }
-
-                            Text(latest.summary)
-                                .font(NetlasTheme.TypeScale.bodySmall)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(canShowExpandHint ? "展开最近 \(recentEntries.count) 条变动" : "查看详情与还原入口")
-                } else {
-                    Button {
-                        withAnimation(NetlasTheme.Motion.snap) {
-                            isExpanded = false
-                        }
-                    } label: {
-                        HStack(spacing: NetlasTheme.Space.s4) {
-                            Text("收起最近变动 ▴")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Spacer()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
-                        ForEach(recentEntries) { entry in
-                            activityEntryRow(entry)
-                        }
-                    }
-                    .padding(.top, 2)
-                }
-            } else {
-                Text("暂无变动记录")
-                    .font(NetlasTheme.TypeScale.bodySmall)
-                    .foregroundStyle(NetlasTheme.Text.tertiary)
-            }
-        }
-        .onChange(of: nodeID) { _, _ in
-            isExpanded = false
-        }
-    }
-
-    private func activityEntryRow(_ entry: AuditLogEntry) -> some View {
-        let actor = resolvedAuditActor(for: entry.actor, in: store.operatorStore)
-        let entityFields = entry.changes
-            .first(where: { $0.entityID == nodeID })?
-            .fieldChanges
-            .filter { !$0.isSecondarySystemDetail } ?? []
-
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: NetlasTheme.Space.s6) {
-                OperatorAvatarBadge(
-                    initials: actor.initials,
-                    colorHex: actor.avatarColorHex,
-                    isSystem: entry.actor.isSystem,
-                    size: 16
-                )
-                if let orig = actor.historicalNameIfRenamed {
-                    Text(actor.displayName)
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                        .foregroundStyle(NetlasTheme.Text.primary)
-                        .lineLimit(1)
-                        .help("记录时原始署名：\(orig)")
-                } else {
-                    Text(actor.displayName)
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                        .foregroundStyle(NetlasTheme.Text.primary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text(Self.shortTimeFormatter.string(from: entry.recordedAt))
-                    .font(NetlasTheme.TypeScale.captionCompactRegular)
-                    .monospacedDigit()
-                    .foregroundStyle(NetlasTheme.Text.tertiary)
-            }
-
-            Text(entry.summary)
-                .font(NetlasTheme.TypeScale.bodySmallMedium)
-                .foregroundStyle(NetlasTheme.Text.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !entry.isRedacted && !entityFields.isEmpty {
-                VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
-                    ForEach(Array(entityFields.prefix(3).enumerated()), id: \.offset) { _, field in
-                        let oldText = field.oldValue ?? "未设置"
-                        let newText = field.newValue ?? "已清空"
-                        if oldText.count > 20 || newText.count > 20 {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(field.fieldLabel)
-                                    .font(NetlasTheme.TypeScale.caption)
-                                    .foregroundStyle(NetlasTheme.Text.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                HStack(spacing: NetlasTheme.Space.s4) {
-                                    Text(oldText)
-                                        .font(NetlasTheme.TypeScale.captionRegular)
-                                        .monospacedDigit()
-                                        .foregroundStyle(NetlasTheme.Text.tertiary)
-                                        .lineLimit(2)
-                                    Image(systemName: "arrow.right")
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(NetlasTheme.Text.tertiary)
-                                    Text(newText)
-                                        .font(NetlasTheme.TypeScale.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(NetlasTheme.Text.primary)
-                                        .lineLimit(2)
-                                }
-                            }
-                        } else {
-                            HStack(spacing: NetlasTheme.Space.s4) {
-                                Text(field.fieldLabel)
-                                    .font(NetlasTheme.TypeScale.captionRegular)
-                                    .foregroundStyle(NetlasTheme.Text.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Text(oldText)
-                                    .font(NetlasTheme.TypeScale.captionRegular)
-                                    .monospacedDigit()
-                                    .foregroundStyle(NetlasTheme.Text.tertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Image(systemName: "arrow.right")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(NetlasTheme.Text.tertiary)
-                                Text(newText)
-                                    .font(NetlasTheme.TypeScale.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(NetlasTheme.Text.primary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                            }
-                        }
-                    }
-                }
-            }
-
-            Button {
-                store.openActivityLog(
-                    projectID: node.projectID,
-                    entityID: nodeID,
-                    highlightEntryID: entry.id
-                )
-            } label: {
-                Text("在操作记录中查看 / 还原 →")
-                    .font(NetlasTheme.TypeScale.caption)
-                    .foregroundStyle(Color.accentColor)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(NetlasTheme.Space.s8)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             NetlasTheme.Surface.surfaceSubtle,
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)

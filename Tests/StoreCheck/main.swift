@@ -1,7 +1,10 @@
 // Netlas v2 Models & Store 综合自检（不进 app 包）：
 // 覆盖空存储、法律种子数据、持久化往返、损坏回退、v0/v1→v2 迁移、有向无环校验、
 // 跨案完成联动告警幂等性、逾期与倒计时、案件归档过滤与删除级联清理、提醒触发时间计算。
+import AppKit
+import CoreGraphics
 import Foundation
+import PDFKit
 
 @MainActor
 var failures = 0
@@ -4621,6 +4624,9 @@ runSection44AuditLogAndOperatorChecks(tmp: tmp, calendar: calendar, anchorNow: a
 
 // 48. AI 文档/截图识别领域模型、端点探测、法定期限确定性算子、财务票据与双署名加密审计链
 runSection48AIModelsAndDualAuditChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
+// 49. AI 多协议适配器、Keychain/角色持久化、本地 PII 脱敏、PDF/Vision/Excel/Docx 预处理与 5 工具运行时
+runSection49AIProvidersAndIngestionChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
@@ -12645,6 +12651,1022 @@ private func runSection48AIModelsAndDualAuditChecks(tmp: URL, calendar: Calendar
 
     check("48.7 双署名审计链：performAIAuditedMutation、磁盘重载、涉密脱敏保链、篡改 delegatedActor 检出与选择性还原票据/节点",
           inMemoryDualOK && diskReloadOK && redactChainOK && tamperDetectedOK && revertOK)
+}
+
+// MARK: - Section 49: AI Providers, Keychain/Profiles, PII Guard, Local Ingestion & Read-Only Tools
+
+private final class MockAIHTTPTransport: AIHTTPTransport, @unchecked Sendable {
+    struct RecordedRequest {
+        let method: String
+        let url: String
+        let headers: [String: String]
+        let bodyString: String
+    }
+
+    private let lock = NSLock()
+    private var _recordedRequests: [RecordedRequest] = []
+    private let handler: @Sendable (URLRequest, Int) throws -> (Int, Data)
+
+    init(handler: @escaping @Sendable (URLRequest, Int) throws -> (Int, Data)) {
+        self.handler = handler
+    }
+
+    var recordedRequests: [RecordedRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedRequests
+    }
+
+    func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let bodyStr = request.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let callIndex: Int = {
+            lock.lock()
+            defer { lock.unlock() }
+            let idx = _recordedRequests.count
+            _recordedRequests.append(RecordedRequest(
+                method: request.httpMethod ?? "GET",
+                url: request.url?.absoluteString ?? "",
+                headers: request.allHTTPHeaderFields ?? [:],
+                bodyString: bodyStr
+            ))
+            return idx
+        }()
+
+        let (status, data) = try handler(request, callIndex)
+        let url = request.url ?? URL(string: "http://localhost")!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        return (data, response)
+    }
+}
+
+private struct UncheckedSendableBox<T>: @unchecked Sendable {
+    let value: T
+}
+
+private final class AsyncResultHolder<T>: @unchecked Sendable {
+    var result: Result<T, Error>?
+}
+
+private func runAsyncSync<T: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> T
+) -> Result<T, Error> {
+    let holder = AsyncResultHolder<T>()
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        do {
+            holder.result = .success(try await operation())
+        } catch {
+            holder.result = .failure(error)
+        }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    return holder.result!
+}
+
+private func makeSyntheticTextCGImage(lines: [String], width: Int = 1200, height: Int = 600) -> CGImage? {
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: width,
+        pixelsHigh: height,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )
+    guard let rep, let ctx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = ctx
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 34, weight: .semibold),
+        .foregroundColor: NSColor.black,
+    ]
+    var y = CGFloat(height) - 90
+    for line in lines {
+        NSAttributedString(string: line, attributes: attrs)
+            .draw(at: NSPoint(x: 60, y: y))
+        y -= 72
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.cgImage
+}
+
+private func makeTextPDFPageData(pages: [String]) -> Data {
+    let data = NSMutableData()
+    var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+    guard let consumer = CGDataConsumer(data: data as CFMutableData),
+          let pdfCtx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+        return Data()
+    }
+    let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont(name: "PingFang SC", size: 16) ?? NSFont.systemFont(ofSize: 16),
+        .foregroundColor: NSColor.black,
+    ]
+    for pageText in pages {
+        pdfCtx.beginPDFPage(nil)
+        let nsCtx = NSGraphicsContext(cgContext: pdfCtx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsCtx
+        let rect = NSRect(x: 48, y: 60, width: 516, height: 672)
+        NSAttributedString(string: pageText, attributes: attrs).draw(in: rect)
+        NSGraphicsContext.restoreGraphicsState()
+        pdfCtx.endPDFPage()
+    }
+    pdfCtx.closePDF()
+    return data as Data
+}
+
+private func makeStoredZipArchive(entries: [(name: String, data: Data)]) -> Data {
+    func appendLE16(_ buf: inout Data, _ v: UInt16) {
+        buf.append(UInt8(v & 0xFF))
+        buf.append(UInt8((v >> 8) & 0xFF))
+    }
+    func appendLE32(_ buf: inout Data, _ v: UInt32) {
+        buf.append(UInt8(v & 0xFF))
+        buf.append(UInt8((v >> 8) & 0xFF))
+        buf.append(UInt8((v >> 16) & 0xFF))
+        buf.append(UInt8((v >> 24) & 0xFF))
+    }
+    func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? ((crc >> 1) ^ 0xEDB8_8320) : (crc >> 1)
+            }
+        }
+        return ~crc
+    }
+
+    var body = Data()
+    var central = Data()
+    for (name, payload) in entries {
+        let nameBytes = Data(name.utf8)
+        let checksum = crc32(payload)
+        let localOffset = UInt32(body.count)
+
+        appendLE32(&body, 0x0403_4B50)
+        appendLE16(&body, 20)
+        appendLE16(&body, 0)
+        appendLE16(&body, 0) // Stored
+        appendLE16(&body, 0)
+        appendLE16(&body, 0)
+        appendLE32(&body, checksum)
+        appendLE32(&body, UInt32(payload.count))
+        appendLE32(&body, UInt32(payload.count))
+        appendLE16(&body, UInt16(nameBytes.count))
+        appendLE16(&body, 0)
+        body.append(nameBytes)
+        body.append(payload)
+
+        appendLE32(&central, 0x0201_4B50)
+        appendLE16(&central, 20)
+        appendLE16(&central, 20)
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE32(&central, checksum)
+        appendLE32(&central, UInt32(payload.count))
+        appendLE32(&central, UInt32(payload.count))
+        appendLE16(&central, UInt16(nameBytes.count))
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE16(&central, 0)
+        appendLE32(&central, 0)
+        appendLE32(&central, localOffset)
+        central.append(nameBytes)
+    }
+
+    let centralOffset = UInt32(body.count)
+    body.append(central)
+    appendLE32(&body, 0x0605_4B50)
+    appendLE16(&body, 0)
+    appendLE16(&body, 0)
+    appendLE16(&body, UInt16(entries.count))
+    appendLE16(&body, UInt16(entries.count))
+    appendLE32(&body, UInt32(central.count))
+    appendLE32(&body, centralOffset)
+    appendLE16(&body, 0)
+    return body
+}
+
+private struct MockExtractedCasePayload: Codable, Equatable, Sendable {
+    var caseNumber: String
+    var summary: String
+    var partyID: String?
+    var contactPhone: String?
+    var amount: Double?
+}
+
+@MainActor
+private func runSection49AIProvidersAndIngestionChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    let s49Dir = tmp.appendingPathComponent("section49-ai-services", isDirectory: true)
+    try? FileManager.default.createDirectory(at: s49Dir, withIntermediateDirectories: true)
+
+    // 49.1 AIKeychainStore(inMemory: true) + AIProfileStore persistence, URL upsert, built-in role protection, custom CRUD & routing
+    let memKeychain = AIKeychainStore(inMemory: true)
+    let probeKeyID = UUID()
+    memKeychain.saveKey("  sk-demo-001  ", for: probeKeyID)
+    let kcRead1 = memKeychain.readKey(for: probeKeyID) == "sk-demo-001"
+    memKeychain.saveKey("sk-demo-002", for: probeKeyID)
+    let kcRead2 = memKeychain.readKey(for: probeKeyID) == "sk-demo-002"
+    memKeychain.saveKey("   ", for: probeKeyID)
+    let kcClearedByBlank = memKeychain.readKey(for: probeKeyID) == nil
+    memKeychain.saveKey("sk-demo-003", for: probeKeyID)
+    memKeychain.deleteKey(for: probeKeyID)
+    let kcDeleted = memKeychain.readKey(for: probeKeyID) == nil
+
+    let profilesURL = s49Dir.appendingPathComponent("ai-profiles.json")
+    let profileStore = AIProfileStore(fileURL: profilesURL, keychainStore: memKeychain)
+    let seededOllamaOK = profileStore.endpoints.count == 1
+        && profileStore.endpoints[0].baseURL == "http://localhost:11434"
+        && profileStore.endpoints[0].protocolKind == .ollamaNative
+        && profileStore.endpoints[0].privacyMode == .localOffline
+        && profileStore.roleProfiles.count == 4
+
+    let openAIEndpoint = profileStore.upsertEndpointFromURL(
+        "https://api.openai.com/v1/chat/completions/",
+        apiKey: "sk-live-secret-999"
+    )
+    let claudeEndpoint = profileStore.upsertEndpointFromURL(
+        "https://proxy.firm.example/claude/",
+        name: "律所 Claude 代理",
+        apiKey: "sk-ant-secret-888"
+    )
+    let rawProfileJSON = (try? String(contentsOf: profilesURL, encoding: .utf8)) ?? ""
+    let endpointUpsertOK = openAIEndpoint.protocolKind == .openAICompatible
+        && openAIEndpoint.baseURL == "https://api.openai.com/v1"
+        && openAIEndpoint.privacyMode == .cloudRedactedPII
+        && profileStore.apiKey(for: openAIEndpoint.id) == "sk-live-secret-999"
+        && claudeEndpoint.protocolKind == .anthropicMessages
+        && claudeEndpoint.name == "律所 Claude 代理"
+        && profileStore.apiKey(for: claudeEndpoint.id) == "sk-ant-secret-888"
+        && !rawProfileJSON.contains("sk-live-secret-999")
+        && !rawProfileJSON.contains("sk-ant-secret-888")
+
+    // Built-in role customization, deletion protection, preferred endpoint routing & reset
+    let deadlineRoleID = AIRoleBuiltInKind.deadlineGuard.fixedProfileID
+    var customDeadlineRole = profileStore.roleProfiles.first { $0.id == deadlineRoleID }!
+    customDeadlineRole.systemPrompt = "自定义期限风控提示词"
+    customDeadlineRole.preferredEndpointID = openAIEndpoint.id
+    profileStore.upsertRoleProfile(customDeadlineRole)
+    let builtInDeleteBlocked = !profileStore.deleteCustomRoleProfile(id: deadlineRoleID)
+
+    // Custom role CRUD
+    let customRole = AIRoleProfile(
+        name: "破产管理人助理",
+        roleTitle: "债权申报核查",
+        systemPrompt: "核查破产债权申报表与利息计算",
+        allowedEntityTypes: [.project, .node, .person],
+        preferredEndpointID: claudeEndpoint.id
+    )
+    profileStore.upsertRoleProfile(customRole)
+
+    // Reload from disk and verify everything survived
+    let reloadedProfiles = AIProfileStore(fileURL: profilesURL, keychainStore: memKeychain)
+    let persistedDeadline = reloadedProfiles.roleProfiles.first { $0.id == deadlineRoleID }
+    let persistedCustom = reloadedProfiles.roleProfiles.first { $0.id == customRole.id }
+    let reloadAndRouteOK = reloadedProfiles.endpoints.count == 3
+        && reloadedProfiles.roleProfiles.count == 5
+        && persistedDeadline?.systemPrompt == "自定义期限风控提示词"
+        && persistedDeadline?.builtInKind == .deadlineGuard
+        && reloadedProfiles.resolvedEndpoint(for: persistedDeadline)?.id == openAIEndpoint.id
+        && reloadedProfiles.resolvedEndpoint(for: persistedCustom)?.id == claudeEndpoint.id
+        && reloadedProfiles.roleProfile(for: .courtSummons).id == deadlineRoleID
+        && reloadedProfiles.roleProfile(for: .invoiceOrReceipt).id == AIRoleBuiltInKind.voucherFinance.fixedProfileID
+        && reloadedProfiles.roleProfile(for: .chatScreenshot).id == AIRoleBuiltInKind.chatTriage.fixedProfileID
+        && reloadedProfiles.roleProfile(for: .pleadingOrEvidence).id == AIRoleBuiltInKind.caseIntake.fixedProfileID
+
+    reloadedProfiles.autoRouteRoles = false
+    reloadedProfiles.selectedRoleID = customRole.id
+    let manualRoleOK = reloadedProfiles.roleProfile(for: .courtSummons).id == customRole.id
+        && reloadedProfiles.roleProfile(for: .invoiceOrReceipt).id == customRole.id
+
+    let resetBuiltInOK = reloadedProfiles.resetBuiltInRoleProfile(id: deadlineRoleID)
+        && reloadedProfiles.roleProfiles.first { $0.id == deadlineRoleID }?.systemPrompt
+            == AIRoleProfile.builtInPresets.first { $0.id == deadlineRoleID }?.systemPrompt
+    let deleteCustomOK = reloadedProfiles.deleteCustomRoleProfile(id: customRole.id)
+        && reloadedProfiles.roleProfiles.count == 4
+
+    reloadedProfiles.removeEndpoint(id: openAIEndpoint.id)
+    let removeEndpointCleansKeychainOK = reloadedProfiles.apiKey(for: openAIEndpoint.id) == nil
+        && !reloadedProfiles.endpoints.contains { $0.id == openAIEndpoint.id }
+
+    check("49.1 AIKeychainStore(inMemory) 与 AIProfileStore 持久化、URL自动探测建档、内置角色保护/重置、自定义角色与路由",
+          kcRead1 && kcRead2 && kcClearedByBlank && kcDeleted
+          && seededOllamaOK && endpointUpsertOK && builtInDeleteBlocked
+          && reloadAndRouteOK && manualRoleOK && resetBuiltInOK && deleteCustomOK && removeEndpointCleansKeychainOK)
+
+    // 49.2 PIIRedactor & PIIRedactionMap deterministic masking, legal/financial preservation, & full rehydration
+    let redactor = PIIRedactor(knownSensitiveTerms: ["星湖绝密地块A9"])
+    let samplePII = """
+    案件案号：(2026)苏05民初128号，关联执行案号（2025）京0105执12345号。
+    开庭日期：2026-12-22（2026年12月22日），标的金额：¥350,000.00。
+    原告法定代表人身份证32050119900101123X，复核身份证：32050119900101123X。
+    企业统一社会信用代码：91320500MA1X23456K。
+    收款银行账号：6222021001123456789，备用卡号：6222 0210 0112 3456。
+    联系电话：13800138000，座机：0512-65234567，邮箱：partner@netlas-law.cn。
+    项目秘密代号：星湖绝密地块A9。
+    """
+    let secondBatchText = "补充通知：请联系 13800138000 核对 32050119900101123X 与 (2026)苏05民初128号。"
+    let (redactedTexts, piiMap) = redactor.redactBatch([samplePII, secondBatchText])
+    let redacted1 = redactedTexts[0]
+    let redacted2 = redactedTexts[1]
+
+    let sensitiveStrippedOK = !redacted1.contains("32050119900101123X")
+        && !redacted1.contains("91320500MA1X23456K")
+        && !redacted1.contains("6222021001123456789")
+        && !redacted1.contains("6222 0210 0112 3456")
+        && !redacted1.contains("13800138000")
+        && !redacted1.contains("0512-65234567")
+        && !redacted1.contains("partner@netlas-law.cn")
+        && !redacted1.contains("星湖绝密地块A9")
+    let legalPreservedOK = redacted1.contains("(2026)苏05民初128号")
+        && redacted1.contains("（2025）京0105执12345号")
+        && redacted1.contains("2026-12-22")
+        && redacted1.contains("2026年12月22日")
+        && redacted1.contains("¥350,000.00")
+    let tokenReuseOK = redacted1.contains("[身份证_1]")
+        && !redacted1.contains("[身份证_2]")
+        && redacted1.contains("[信用代码_1]")
+        && redacted1.contains("[银行账号_1]")
+        && redacted1.contains("[银行账号_2]")
+        && redacted1.contains("[电话_1]")
+        && redacted1.contains("[电话_2]")
+        && redacted1.contains("[邮箱_1]")
+        && redacted1.contains("[敏感词_1]")
+        && redacted2.contains("[电话_1]")
+        && redacted2.contains("[身份证_1]")
+    let roundTripTextOK = piiMap.rehydrate(redacted1) == samplePII
+        && piiMap.rehydrate(redacted2) == secondBatchText
+
+    let redactedProposal = AIExtractionProposal(
+        sourceDisplayTitle: "案卷-[敏感词_1].pdf",
+        documentKind: .pleadingOrEvidence,
+        proposedProject: AIProposedProjectFields(
+            name: "华盛[敏感词_1]纠纷",
+            caseNumber: "(2026)苏05民初128号",
+            extraNote: "信用代码 [信用代码_1]，银行账号 [银行账号_1]"
+        ),
+        parties: [
+            AIPartyResolutionItem(
+                extractedName: "张三（[身份证_1]）",
+                rawAliasInDoc: "[电话_1]",
+                grounding: AIGroundedSpan(quote: "联系邮箱 [邮箱_1]")
+            ),
+        ],
+        proposedNodes: [
+            AIProposedNodeItem(
+                title: "联系[电话_1]确认签收",
+                notes: "座机 [电话_2]",
+                reminders: [ReminderRule(daysBefore: 1, message: "拨打 [电话_1] 复核")]
+            ),
+        ],
+        proposedVouchers: [
+            AIProposedVoucherItem(amount: 350_000, counterpartyName: "收款方([银行账号_1])"),
+        ],
+        noticeDraft: AINoticeDraft(title: "函告", recipientSuggestion: "[邮箱_1]", body: "涉案地块：[敏感词_1]")
+    )
+    let rehydratedProposal = piiMap.rehydrateProposal(redactedProposal)
+    let proposalRehydrateOK = rehydratedProposal.sourceDisplayTitle == "案卷-星湖绝密地块A9.pdf"
+        && rehydratedProposal.proposedProject?.extraNote == "信用代码 91320500MA1X23456K，银行账号 6222021001123456789"
+        && rehydratedProposal.parties.first?.extractedName == "张三（32050119900101123X）"
+        && rehydratedProposal.parties.first?.grounding?.quote == "联系邮箱 partner@netlas-law.cn"
+        && rehydratedProposal.proposedNodes.first?.reminders.first?.message == "拨打 13800138000 复核"
+        && rehydratedProposal.proposedVouchers.first?.counterpartyName == "收款方(6222021001123456789)"
+        && rehydratedProposal.noticeDraft?.recipientSuggestion == "partner@netlas-law.cn"
+
+    check("49.2 PIIRedactor 脱敏与可逆回填（身份证/信用代码/银行卡/手机座机/邮箱/自定义词脱敏，案号/日期/金额无损保留）",
+          sensitiveStrippedOK && legalPreservedOK && tokenReuseOK && roundTripTextOK && proposalRehydrateOK)
+
+    // 49.3 VisionLayoutReconstructor + Real CoreGraphics/Vision OCR + Multi-page PDFKit (native text + scanned OCR page)
+    let convertedBox = VisionLayoutReconstructor.convertVisionBoundingBox(
+        CGRect(x: 0.1, y: 0.7, width: 0.4, height: 0.1)
+    )
+    let coordOK = abs(convertedBox.x - 0.1) < 1e-9
+        && abs(convertedBox.y - 0.2) < 1e-9
+        && abs(convertedBox.width - 0.4) < 1e-9
+        && abs(convertedBox.height - 0.1) < 1e-9
+
+    // Synthetic ERP table regions
+    let erpRegions: [OCRTextRegion] = [
+        OCRTextRegion(text: "付款审批台账", topLeftBoundingBox: CGRectCodable(x: 0.05, y: 0.04, width: 0.25, height: 0.03)),
+        OCRTextRegion(text: "单据号", topLeftBoundingBox: CGRectCodable(x: 0.05, y: 0.14, width: 0.12, height: 0.03)),
+        OCRTextRegion(text: "供应商", topLeftBoundingBox: CGRectCodable(x: 0.28, y: 0.145, width: 0.14, height: 0.03)),
+        OCRTextRegion(text: "金额(元)", topLeftBoundingBox: CGRectCodable(x: 0.56, y: 0.14, width: 0.14, height: 0.03)),
+        OCRTextRegion(text: "审批状态", topLeftBoundingBox: CGRectCodable(x: 0.80, y: 0.142, width: 0.14, height: 0.03)),
+        OCRTextRegion(text: "FK-2026-001", topLeftBoundingBox: CGRectCodable(x: 0.05, y: 0.22, width: 0.15, height: 0.03)),
+        OCRTextRegion(text: "华盛建工", topLeftBoundingBox: CGRectCodable(x: 0.28, y: 0.223, width: 0.14, height: 0.03)),
+        OCRTextRegion(text: "¥120,000.00", topLeftBoundingBox: CGRectCodable(x: 0.56, y: 0.221, width: 0.16, height: 0.03)),
+        OCRTextRegion(text: "已打款", topLeftBoundingBox: CGRectCodable(x: 0.80, y: 0.22, width: 0.12, height: 0.03)),
+        OCRTextRegion(text: "FK-2026-002", topLeftBoundingBox: CGRectCodable(x: 0.05, y: 0.30, width: 0.15, height: 0.03)),
+        OCRTextRegion(text: "鼎泰实业", topLeftBoundingBox: CGRectCodable(x: 0.28, y: 0.302, width: 0.14, height: 0.03)),
+        OCRTextRegion(text: "¥85,000.00", topLeftBoundingBox: CGRectCodable(x: 0.56, y: 0.30, width: 0.15, height: 0.03)),
+        OCRTextRegion(text: "待审批", topLeftBoundingBox: CGRectCodable(x: 0.80, y: 0.301, width: 0.12, height: 0.03)),
+    ]
+    let erpLayout = VisionLayoutReconstructor.reconstruct(regions: erpRegions)
+    let erpOK = erpLayout.isTabularERP
+        && !erpLayout.isChatTranscript
+        && erpLayout.text.contains("| 单据号 | 供应商 | 金额(元) | 审批状态 |")
+        && erpLayout.text.contains("| --- | --- | --- | --- |")
+        && erpLayout.text.contains("| FK-2026-001 | 华盛建工 | ¥120,000.00 | 已打款 |")
+
+    // Synthetic chat transcript regions
+    let chatRegions: [OCRTextRegion] = [
+        OCRTextRegion(text: "华盛案沟通群(5)", topLeftBoundingBox: CGRectCodable(x: 0.34, y: 0.02, width: 0.32, height: 0.03)),
+        OCRTextRegion(text: "昨天 14:20", topLeftBoundingBox: CGRectCodable(x: 0.41, y: 0.10, width: 0.18, height: 0.025)),
+        OCRTextRegion(text: "张律，法院通知开庭改期到下周三上午9:30", topLeftBoundingBox: CGRectCodable(x: 0.12, y: 0.18, width: 0.50, height: 0.035)),
+        OCRTextRegion(text: "收到，我立即调整排期并告知委托人", topLeftBoundingBox: CGRectCodable(x: 0.38, y: 0.28, width: 0.48, height: 0.035)),
+        OCRTextRegion(text: "另外首期5万元银行回单已发邮箱", topLeftBoundingBox: CGRectCodable(x: 0.12, y: 0.38, width: 0.46, height: 0.035)),
+    ]
+    let chatLayout = VisionLayoutReconstructor.reconstruct(regions: chatRegions)
+    let chatOK = chatLayout.isChatTranscript
+        && !chatLayout.isTabularERP
+        && chatLayout.text.contains("[对方/群消息] 张律，法院通知开庭改期到下周三上午9:30")
+        && chatLayout.text.contains("[我方消息] 收到，我立即调整排期并告知委托人")
+        && chatLayout.text.contains("[时间] 昨天 14:20")
+
+    // Normal court pleading should NOT be misclassified as chat
+    let letterRegions: [OCRTextRegion] = [
+        OCRTextRegion(text: "尊敬的审判长：", topLeftBoundingBox: CGRectCodable(x: 0.08, y: 0.10, width: 0.20, height: 0.03)),
+        OCRTextRegion(text: "关于本案工程款结算事实说明第一段全文内容如下请查收", topLeftBoundingBox: CGRectCodable(x: 0.08, y: 0.18, width: 0.84, height: 0.03)),
+        OCRTextRegion(text: "关于本案工程款结算事实说明第二段全文内容如下请查收", topLeftBoundingBox: CGRectCodable(x: 0.08, y: 0.25, width: 0.84, height: 0.03)),
+        OCRTextRegion(text: "关于本案工程款结算事实说明第三段全文内容如下请查收", topLeftBoundingBox: CGRectCodable(x: 0.08, y: 0.32, width: 0.84, height: 0.03)),
+        OCRTextRegion(text: "关于本案工程款结算事实说明第四段全文内容如下请查收", topLeftBoundingBox: CGRectCodable(x: 0.08, y: 0.39, width: 0.84, height: 0.03)),
+        OCRTextRegion(text: "具状人：华盛建工", topLeftBoundingBox: CGRectCodable(x: 0.65, y: 0.72, width: 0.25, height: 0.03)),
+    ]
+    let letterLayout = VisionLayoutReconstructor.reconstruct(regions: letterRegions)
+    let letterNotChatOK = !letterLayout.isChatTranscript && !letterLayout.isTabularERP
+
+    // Real CoreGraphics CGImage -> Vision OCR via DocumentIngestionService.prepareCGImage
+    let renderedImageOK: Bool = {
+        guard let cgImg = makeSyntheticTextCGImage(lines: [
+            "COURT SUMMONS 2026-12-28",
+            "CASE NO (2026) 12800",
+            "AMOUNT RMB 350000.00",
+        ]),
+        let prepared = try? DocumentIngestionService.prepareCGImage(
+            cgImg,
+            fileName: "summons-scan.jpg"
+        ) else {
+            return false
+        }
+        let jpeg = prepared.previewJPEGDataByPage[1]
+        let isValidJPEG = (jpeg?.count ?? 0) > 100
+            && jpeg?[0] == 0xFF
+            && jpeg?[1] == 0xD8
+        let text = prepared.pages.first?.reconstructedText ?? ""
+        let regionsValid = !(prepared.pages.first?.ocrRegions.isEmpty ?? true)
+            && (prepared.pages.first?.ocrRegions.allSatisfy {
+                $0.topLeftBoundingBox.x >= 0 && $0.topLeftBoundingBox.x <= 1
+                    && $0.topLeftBoundingBox.y >= 0 && $0.topLeftBoundingBox.y <= 1
+            } ?? false)
+        return isValidJPEG
+            && regionsValid
+            && (text.contains("2026") || text.contains("SUMMONS") || text.contains("350000"))
+    }()
+
+    // Real 6-page PDFKit document (pages 1..4 native text, page 5 scanned image-only, page 6 native ruling)
+    let multiPagePDFOK: Bool = {
+        let nativeData = makeTextPDFPageData(pages: [
+            "苏州市中级人民法院 民事判决书\n案号：(2026)苏05民初128号\n立案日期：2026-06-01",
+            "第二页普通正文说明，无特殊关键标记，仅陈述双方前期沟通背景情况与日常履约过程。",
+            "第三页普通正文说明，继续陈述现场施工进度记录与常规会议备忘内容。",
+            "第四页普通正文说明，汇总历史往来函件清单与附件目录索引。",
+            "判决如下：被告于本判决生效之日起十日内支付工程款人民币350,000.00元。\n如不服本判决，可在判决书送达之日起十五日内上诉。\n2026年12月20日",
+        ])
+        guard let pdfDoc = PDFDocument(data: nativeData),
+              let scanCG = makeSyntheticTextCGImage(lines: [
+                  "BANK SLIP 2026-12-22",
+                  "PAID RMB 120000.00",
+                  "REF BK-2026-888",
+              ]) else {
+            return false
+        }
+        let scanNSImage = NSImage(cgImage: scanCG, size: NSSize(width: scanCG.width, height: scanCG.height))
+        guard let scannedPage = PDFPage(image: scanNSImage) else { return false }
+        pdfDoc.insert(scannedPage, at: 4) // 1-based page 5 is scanned image-only!
+        guard let combinedPDFData = pdfDoc.dataRepresentation(),
+              let preparedPDF = try? DocumentIngestionService.preparePDFData(
+                  combinedPDFData,
+                  fileName: "一审判决书及回单.pdf"
+              ) else {
+            return false
+        }
+        let hotspots = Set(preparedPDF.hotspotPageNumbers)
+        let scannedPage5 = preparedPDF.pages[4]
+        return preparedPDF.pages.count == 6
+            && preparedPDF.detectedKindHint == .courtRulingOrJudgment
+            && hotspots.contains(1)
+            && hotspots.contains(6)
+            && !hotspots.contains(2)
+            && !hotspots.contains(3)
+            && !hotspots.contains(4)
+            && !scannedPage5.ocrRegions.isEmpty
+            && !scannedPage5.reconstructedText.isEmpty
+            && preparedPDF.allDetectedCaseNumbers.contains("(2026)苏05民初128号")
+            && preparedPDF.pages[0].reconstructedText.contains("人民法院")
+            && preparedPDF.pages[5].detectedAmounts.contains(where: { $0.contains("350,000.00") })
+            && preparedPDF.previewJPEGDataByPage[1] != nil
+    }()
+
+    check("49.3 VisionLayoutReconstructor（ERP Markdown表/微信气泡/坐标系转换）+ 真实 Vision OCR 与多页含扫描页 PDF 解析",
+          coordOK && erpOK && chatOK && letterNotChatOK && renderedImageOK && multiPagePDFOK)
+
+    // 49.4 Excel (.xlsx) Standard Ledger Fast Path + 500-Row Custom Sampling/Expansion + Word (.docx)
+    let seedAppData = AppData.seed()
+    let standardLedgerBytes = CaseLedgerCodec.exportXLSX(data: seedAppData)
+    let standardPrepared = try? DocumentIngestionService.prepareXlsxData(
+        standardLedgerBytes,
+        fileName: "标准16列台账.xlsx"
+    )
+    let standardFastPathOK = standardPrepared?.isStandardLedgerFastPath == true
+        && standardPrepared?.detectedKindHint == .excelLedger
+        && (standardPrepared?.excelPreview?.totalRowCount ?? 0) >= seedAppData.projects.count
+
+    let customHeaders = ["单据编号", "案件简称", "法院案号", "对方单位", "应收金额", "截止日", "备注"]
+    var customRows500: [[String]] = []
+    customRows500.reserveCapacity(500)
+    for i in 1...500 {
+        customRows500.append([
+            String(format: "ERP-%03d", i),
+            "自定义工程款案-\(i)",
+            "(2026)苏05民初\(1000 + i)号",
+            "对方建工公司\(i)",
+            "¥\(i * 1000).50",
+            "2026-12-\(String(format: "%02d", (i % 28) + 1))",
+            "批次备注\(i)",
+        ])
+    }
+    let customXlsx500 = XlsxWriter.makeXLSX(
+        sheetName: "ERP导出明细",
+        headers: customHeaders,
+        rows: customRows500,
+        columnWidths: [14, 24, 26, 22, 16, 14, 20]
+    )
+    let customPrepared = try? DocumentIngestionService.prepareXlsxData(
+        customXlsx500,
+        fileName: "自定义500行ERP导出.xlsx"
+    )
+    let sampleCappedOK = customPrepared?.isStandardLedgerFastPath == false
+        && customPrepared?.excelPreview?.primarySheet?.totalRowCount == 500
+        && customPrepared?.excelPreview?.primarySheet?.sampleRows.count == 5
+        && (customPrepared?.pages.first?.reconstructedText.count ?? Int.max) < 2000
+
+    let colMapping = AIExcelColumnMapping(
+        sheetName: "ERP导出明细",
+        caseNameColumn: "B",
+        caseNumberColumn: "法院案号",
+        defendantColumn: "对方单位",
+        claimAmountColumn: "应收金额",
+        deadlineDateColumn: "F",
+        noteColumn: "备注",
+        extraColumnMappings: ["erpCode": "单据编号"]
+    )
+    let expanded500 = (try? DocumentIngestionService.expandExcelRows(xlsxData: customXlsx500, mapping: colMapping)) ?? []
+    let expand500OK = expanded500.count == 500
+        && expanded500.first?.caseName == "自定义工程款案-1"
+        && expanded500.first?.caseNumber == "(2026)苏05民初1001号"
+        && abs((expanded500.first?.claimAmount ?? 0) - 1000.50) < 0.001
+        && expanded500.first?.extraFields["erpCode"] == "ERP-001"
+        && expanded500.last?.caseName == "自定义工程款案-500"
+        && expanded500.last?.caseNumber == "(2026)苏05民初1500号"
+        && abs((expanded500.last?.claimAmount ?? 0) - 500_000.50) < 0.001
+
+    let docxXML = """
+    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>民事起诉状 （2026）苏05民初128号</w:t></w:r></w:p>
+        <w:tbl>
+          <w:tr><w:tc><w:p><w:r><w:t>项目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金额</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:tc><w:p><w:r><w:t>工程尾款</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>¥350,000.00</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>
+        <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+        <w:p><w:r><w:t>第二页：诉讼请求与事实理由</w:t></w:r></w:p>
+      </w:body>
+    </w:document>
+    """
+    let docxBytes = makeStoredZipArchive(entries: [("word/document.xml", Data(docxXML.utf8))])
+    let docxPrepared = try? DocumentIngestionService.prepareDocxData(docxBytes, fileName: "起诉状.docx")
+    let docxOK = docxPrepared?.pages.count == 2
+        && docxPrepared?.detectedKindHint == .pleadingOrEvidence
+        && (docxPrepared?.pages[0].reconstructedText.contains("| 项目 | 金额 |") ?? false)
+        && (docxPrepared?.pages[0].reconstructedText.contains("| 工程尾款 | ¥350,000.00 |") ?? false)
+        && (docxPrepared?.pages[1].reconstructedText.contains("第二页：诉讼请求与事实理由") ?? false)
+        && (docxPrepared?.allDetectedCaseNumbers.contains("（2026）苏05民初128号") ?? false)
+
+    check("49.4 Excel 标准台账快通道、500 行自定义表 5 行抽样与本地列映射全量展开 + Word (.docx) 段落/表格/分页解析",
+          standardFastPathOK && sampleCappedOK && expand500OK && docxOK)
+
+    // 49.5 AILocalToolRuntime: all 5 read-only tools + smart initial context
+    let toolDoc = PreparedIngestDocument(
+        sourceFileName: "长卷宗判决书.pdf",
+        contentSHA256: ContentFingerprint.sha256Hex(Data("long-doc".utf8)),
+        mimeOrUTType: "com.adobe.pdf",
+        detectedKindHint: .courtRulingOrJudgment,
+        pages: [
+            PreparedDocumentPage(
+                pageNumber: 1,
+                reconstructedText: "封面 案号：（2026）苏05民初128号 原告：华盛建工集团",
+                detectedCaseNumbers: ["（2026）苏05民初128号"],
+                isHotspot: true
+            ),
+            PreparedDocumentPage(pageNumber: 2, reconstructedText: "第二页普通事实经过陈述。", isHotspot: false),
+            PreparedDocumentPage(pageNumber: 3, reconstructedText: "第三页举证质证笔录摘要。", isHotspot: false),
+            PreparedDocumentPage(pageNumber: 4, reconstructedText: "第四页庭审发问记录。", isHotspot: false),
+            PreparedDocumentPage(pageNumber: 5, reconstructedText: "第五页法院查明事实部分。", isHotspot: false),
+            PreparedDocumentPage(
+                pageNumber: 6,
+                reconstructedText: "判决如下：被告支付工程款¥350,000.00，上诉期15日。",
+                detectedAmounts: ["¥350,000.00"],
+                isHotspot: true
+            ),
+        ]
+    )
+
+    var toolAppData = AppData.seed()
+    let targetProj = toolAppData.projects[0]
+    let targetPerson = Person(
+        name: "苏州工业设备安装集团有限公司",
+        kind: .legalEntity,
+        lawFirm: nil,
+        aliases: ["苏安", "苏安集团"]
+    )
+    toolAppData.persons.append(targetPerson)
+    toolAppData.projects[0].parties.append(PartyReference(personId: targetPerson.id, role: .plaintiff, side: .ours))
+    toolAppData.projects[0].caseNumber = "（2026）苏05民初128号"
+
+    let sampleActor = AuditActorSnapshot(
+        actorID: UUID(),
+        displayName: "张主办律师",
+        roleTitle: "主办律师",
+        avatarColorHex: "#3B6EA5",
+        isSystem: false
+    )
+    let sampleDelegated = AIRoleProfile.builtInPresets[1].makeDelegatedActorSnapshot(
+        providerKind: AIProviderProtocol.ollamaNative.rawValue,
+        modelIdentifier: "qwen2.5vl:7b",
+        sourceCount: 1
+    )
+    let activeAudit = AuditLogEntry(
+        id: UUID(),
+        sequence: 5,
+        recordedAtEpochMillis: Int64(anchorNow.timeIntervalSince1970 * 1000),
+        actor: sampleActor,
+        delegatedActor: sampleDelegated,
+        source: .aiDocumentIngest,
+        revertedTargetEntryID: nil,
+        relatedProjectIDs: [targetProj.id],
+        isRedacted: false,
+        summary: "AI 识别开庭传票并更新节点",
+        detailNote: nil,
+        changes: [
+            AuditEntityChange(
+                entityType: .node,
+                entityID: UUID(),
+                changeKind: .updated,
+                entityTitleSnapshot: "一审开庭",
+                relatedProjectIDs: [targetProj.id],
+                fieldChanges: [AuditFieldChange(fieldKey: "end", fieldLabel: "截止日期", oldValue: "2026-12-20", newValue: "2026-12-28")]
+            ),
+        ],
+        annotations: [],
+        isRevertedLater: false,
+        recordHash: String(repeating: "a", count: 64),
+        previousHash: String(repeating: "b", count: 64)
+    )
+    let redactedAudit = AuditLogEntry(
+        id: UUID(),
+        sequence: 4,
+        recordedAtEpochMillis: Int64(anchorNow.timeIntervalSince1970 * 1000) - 10_000,
+        actor: sampleActor,
+        delegatedActor: nil,
+        source: .editProject,
+        revertedTargetEntryID: nil,
+        relatedProjectIDs: [targetProj.id],
+        isRedacted: true,
+        summary: "绝密已脱敏",
+        detailNote: nil,
+        changes: [],
+        annotations: [],
+        isRevertedLater: false,
+        recordHash: String(repeating: "c", count: 64),
+        previousHash: String(repeating: "d", count: 64)
+    )
+
+    let toolRuntime = AILocalToolRuntime(
+        documents: [toolDoc],
+        appData: toolAppData,
+        auditEntries: [activeAudit, redactedAudit]
+    )
+
+    let manifestOut = toolRuntime.executeToolCall(
+        name: "get_document_manifest",
+        argumentsJSON: #"{"doc_id":"\#(toolDoc.id.uuidString)"}"#
+    )
+    let readPagesOut = toolRuntime.executeToolCall(
+        name: "read_pages",
+        argumentsJSON: #"{"doc_id":"\#(toolDoc.id.uuidString)","pages":[2,6]}"#
+    )
+    let searchOut = toolRuntime.executeToolCall(
+        name: "search_in_document",
+        argumentsJSON: #"{"doc_id":"\#(toolDoc.id.uuidString)","query":"判决如下"}"#
+    )
+    let lookupOut = toolRuntime.executeToolCall(
+        name: "lookup_workspace_entities",
+        argumentsJSON: #"{"query":"苏安"}"#
+    )
+    let auditOut = toolRuntime.executeToolCall(
+        name: "get_case_recent_audit",
+        argumentsJSON: #"{"project_id":"\#(targetProj.id.uuidString)"}"#
+    )
+
+    let smartContextLong = toolRuntime.buildSmartInitialContext(for: toolDoc, lockedProjectID: targetProj.id)
+    let shortDoc = DocumentIngestionService.preparePlainText("短文书全文：案号（2026）苏05民初128号", fileName: "短通知.txt")
+    let smartContextShort = toolRuntime.buildSmartInitialContext(for: shortDoc, lockedProjectID: nil)
+
+    let toolsOK = manifestOut.contains(#""page_count":6"#)
+        && manifestOut.contains("（2026）苏05民初128号")
+        && readPagesOut.contains("第二页普通事实经过陈述")
+        && readPagesOut.contains("判决如下：被告支付工程款¥350,000.00")
+        && !readPagesOut.contains("第三页举证质证笔录摘要")
+        && searchOut.contains(#""match_count":1"#)
+        && searchOut.contains(#""page_number":6"#)
+        && lookupOut.contains(targetPerson.id.uuidString)
+        && lookupOut.contains(targetProj.id.uuidString)
+        && auditOut.contains("AI 识别开庭传票并更新节点")
+        && auditOut.contains("期限风控助理")
+        && !auditOut.contains("绝密已脱敏")
+        && smartContextLong.contains("长文档目录与热点页")
+        && smartContextLong.contains("当前锁定案件")
+        && smartContextLong.contains("判决如下")
+        && smartContextShort.contains("文档全文")
+
+    check("49.5 AILocalToolRuntime 全部 5 个本地只读工具与长/短文书智能首轮上下文组装", toolsOK)
+
+    // 49.6 AIProviderClient: auto-probe (Ollama/OpenAI/Anthropic), tool loop, PII wire guard & rehydration, validation retry
+    // 49.6a Auto-probe across Ollama, OpenAI (including local LM Studio fallback), and Anthropic (both /v1/models & /v1/messages fallback)
+    let probeTransport = MockAIHTTPTransport { request, _ in
+        let urlStr = request.url?.absoluteString ?? ""
+        if urlStr == "http://localhost:11434/api/tags" {
+            return (200, Data(#"{"models":[{"name":"llama3.2:3b"},{"name":"qwen2.5vl:7b"}]}"#.utf8))
+        }
+        if urlStr == "http://127.0.0.1:1234/api/tags" {
+            return (404, Data(#"{"error":"not ollama"}"#.utf8))
+        }
+        if urlStr == "http://127.0.0.1:1234/v1/models" {
+            return (200, Data(#"{"data":[{"id":"qwen2.5-vl-7b-instruct"}]}"#.utf8))
+        }
+        if urlStr == "https://api.openai.com/v1/models" {
+            return (200, Data(#"{"data":[{"id":"gpt-4o-mini"},{"id":"gpt-4o"}]}"#.utf8))
+        }
+        if urlStr == "https://api.anthropic.com/v1/models" {
+            return (404, Data(#"{"error":"no models endpoint"}"#.utf8))
+        }
+        if urlStr == "https://api.anthropic.com/v1/messages" {
+            return (200, Data(#"{"id":"msg_1","type":"message","model":"claude-sonnet-4-5","content":[{"type":"text","text":"pong"}]}"#.utf8))
+        }
+        return (404, Data(#"{"error":"unexpected"}"#.utf8))
+    }
+    let probeClient = AIProviderClient(transport: probeTransport)
+
+    let ollamaProbe = try? runAsyncSync { try await probeClient.probeAndDiscover(rawURL: "http://localhost:11434/api/chat", apiKey: nil) }.get()
+    let lmStudioProbe = try? runAsyncSync { try await probeClient.probeAndDiscover(rawURL: "127.0.0.1:1234", apiKey: nil) }.get()
+    let openAIProbe = try? runAsyncSync { try await probeClient.probeAndDiscover(rawURL: "https://api.openai.com/v1/chat/completions", apiKey: "sk-test") }.get()
+    let anthropicProbe = try? runAsyncSync { try await probeClient.probeAndDiscover(rawURL: "https://api.anthropic.com/v1/messages", apiKey: "sk-ant-test") }.get()
+
+    let probesOK = ollamaProbe?.protocolKind == .ollamaNative
+        && ollamaProbe?.recommendedModel == "qwen2.5vl:7b"
+        && ollamaProbe?.supportsVision == true
+        && ollamaProbe?.suggestedPrivacyMode == .localOffline
+        && lmStudioProbe?.protocolKind == .openAICompatible
+        && lmStudioProbe?.normalizedBaseURL == "http://127.0.0.1:1234/v1"
+        && lmStudioProbe?.recommendedModel == "qwen2.5-vl-7b-instruct"
+        && openAIProbe?.protocolKind == .openAICompatible
+        && openAIProbe?.recommendedModel == "gpt-4o"
+        && openAIProbe?.supportsVision == true
+        && anthropicProbe?.protocolKind == .anthropicMessages
+        && anthropicProbe?.recommendedModel == "claude-sonnet-4-5"
+        && anthropicProbe?.supportsVision == true
+
+    // 49.6b Multi-round tool call loop (get_document_manifest -> read_pages -> fenced JSON) on OpenAI protocol
+    let toolDocID = toolDoc.id.uuidString
+    let toolLoopTransport = MockAIHTTPTransport { request, idx in
+        let parsedBody = request.httpBody.flatMap { try? JSONDecoder().decode(AIJSONValue.self, from: $0) }
+        let toolMessages = (parsedBody?["messages"]?.arrayValue ?? [])
+            .filter { $0["role"]?.stringValue == "tool" }
+            .compactMap { $0["content"]?.stringValue }
+            .joined(separator: "\n")
+        switch idx {
+        case 0:
+            let resp = """
+            {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_document_manifest","arguments":"{\\"doc_id\\":\\"\(toolDocID)\\"}"}}]}}],"usage":{"prompt_tokens":200,"completion_tokens":30}}
+            """
+            return (200, Data(resp.utf8))
+        case 1:
+            guard toolMessages.contains(#""page_count":6"#) else {
+                return (400, Data(#"{"error":"missing manifest tool result"}"#.utf8))
+            }
+            let resp = """
+            {"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_2","type":"function","function":{"name":"read_pages","arguments":"{\\"doc_id\\":\\"\(toolDocID)\\",\\"pages\\":[6]}"}}]}}],"usage":{"prompt_tokens":320,"completion_tokens":25}}
+            """
+            return (200, Data(resp.utf8))
+        default:
+            guard toolMessages.contains("判决如下：被告支付工程款¥350,000.00") else {
+                return (400, Data(#"{"error":"missing read_pages tool result"}"#.utf8))
+            }
+            let resp = """
+            {"choices":[{"message":{"role":"assistant","content":"```json\\n{\\"caseNumber\\":\\"（2026）苏05民初128号\\",\\"summary\\":\\"判决支付工程款35万元\\",\\"amount\\":350000}\\n```"}}],"usage":{"prompt_tokens":410,"completion_tokens":55}}
+            """
+            return (200, Data(resp.utf8))
+        }
+    }
+    let toolLoopEndpoint = AIProviderEndpointConfig(
+        name: "本地兼容服务",
+        baseURL: "http://127.0.0.1:1234/v1",
+        protocolKind: .openAICompatible,
+        selectedModel: "qwen2.5-vl-7b-instruct",
+        supportsVision: false,
+        privacyMode: .localOffline
+    )
+    let runtimeBox = UncheckedSendableBox(value: toolRuntime)
+    let toolLoopResult = try? runAsyncSync {
+        try await AIProviderClient(transport: toolLoopTransport).extractRawPayload(
+            endpoint: toolLoopEndpoint,
+            apiKey: nil,
+            role: AIRoleProfile.builtInPresets[1],
+            documents: [toolDoc],
+            initialContext: "请先查看目录再读取判决页并提取 JSON",
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string,"amount":number}"#,
+            toolRuntime: runtimeBox.value,
+            payloadType: MockExtractedCasePayload.self
+        )
+    }.get()
+    let toolLoopOK = toolLoopResult?.payload.caseNumber == "（2026）苏05民初128号"
+        && toolLoopResult?.payload.amount == 350_000
+        && toolLoopResult?.usage.toolCallsCount == 2
+        && toolLoopResult?.usage.inputTokens == 930
+        && toolLoopResult?.usage.outputTokens == 110
+        && toolLoopTransport.recordedRequests.count == 3
+
+    // 49.6c Cloud PII redaction on wire + image upload blocked + local rehydration (Anthropic protocol) + local Ollama image send
+    let piiDocWithImage = PreparedIngestDocument(
+        sourceFileName: "涉敏证据.jpg",
+        contentSHA256: ContentFingerprint.sha256Hex(Data("pii-img".utf8)),
+        mimeOrUTType: "public.jpeg",
+        detectedKindHint: .pleadingOrEvidence,
+        pages: [
+            PreparedDocumentPage(
+                pageNumber: 1,
+                reconstructedText: "案号(2026)苏05民初128号，当事人身份证32050119900101123X，手机13800138000。",
+                detectedCaseNumbers: ["(2026)苏05民初128号"],
+                isHotspot: true
+            ),
+        ],
+        previewJPEGDataByPage: [1: Data([0xFF, 0xD8, 0xFF, 0xD9])]
+    )
+    let piiRuntimeBox = UncheckedSendableBox(value: AILocalToolRuntime(documents: [piiDocWithImage], appData: toolAppData))
+
+    let cloudPIITransport = MockAIHTTPTransport { _, _ in
+        let resp = """
+        {"id":"msg_pii","type":"message","content":[{"type":"text","text":"{\\"caseNumber\\":\\"(2026)苏05民初128号\\",\\"summary\\":\\"原告核验完成\\",\\"partyID\\":\\"[身份证_1]\\",\\"contactPhone\\":\\"[电话_1]\\"}"}],"usage":{"input_tokens":180,"output_tokens":45}}
+        """
+        return (200, Data(resp.utf8))
+    }
+    let cloudAnthropicEndpoint = AIProviderEndpointConfig(
+        name: "Anthropic",
+        baseURL: "https://api.anthropic.com",
+        protocolKind: .anthropicMessages,
+        selectedModel: "claude-sonnet-4-5",
+        supportsVision: true,
+        privacyMode: .cloudRedactedPII
+    )
+    let cloudPIIResult = try? runAsyncSync {
+        try await AIProviderClient(transport: cloudPIITransport).extractRawPayload(
+            endpoint: cloudAnthropicEndpoint,
+            apiKey: "sk-ant-key",
+            role: AIRoleProfile.builtInPresets[0],
+            documents: [piiDocWithImage],
+            initialContext: piiDocWithImage.pages[0].reconstructedText,
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string,"partyID":string,"contactPhone":string}"#,
+            toolRuntime: piiRuntimeBox.value,
+            payloadType: MockExtractedCasePayload.self
+        )
+    }.get()
+    let cloudWireBody = cloudPIITransport.recordedRequests.first?.bodyString ?? ""
+    let cloudPIIOK = !cloudWireBody.contains("32050119900101123X")
+        && !cloudWireBody.contains("13800138000")
+        && cloudWireBody.contains("[身份证_1]")
+        && cloudWireBody.contains("[电话_1]")
+        && cloudWireBody.contains("(2026)苏05民初128号")
+        && !cloudWireBody.contains(#""type":"image""#)
+        && cloudPIIResult?.didRedactPII == true
+        && cloudPIIResult?.didSendImages == false
+        && (cloudPIIResult?.piiPlaceholderCount ?? 0) == 2
+        && cloudPIIResult?.payload.partyID == "32050119900101123X"
+        && cloudPIIResult?.payload.contactPhone == "13800138000"
+
+    // Local Ollama offline multimodal DOES send images and does NOT redact PII
+    let ollamaTransport = MockAIHTTPTransport { _, _ in
+        let resp = """
+        {"message":{"role":"assistant","content":"{\\"caseNumber\\":\\"(2026)苏05民初128号\\",\\"summary\\":\\"本地视觉识别\\",\\"partyID\\":\\"32050119900101123X\\",\\"contactPhone\\":\\"13800138000\\"}"},"prompt_eval_count":150,"eval_count":40}
+        """
+        return (200, Data(resp.utf8))
+    }
+    let localOllamaEndpoint = AIProviderEndpointConfig(
+        name: "Ollama",
+        baseURL: "http://localhost:11434",
+        protocolKind: .ollamaNative,
+        selectedModel: "qwen2.5vl:7b",
+        supportsVision: true,
+        privacyMode: .localOffline
+    )
+    let localOllamaResult = try? runAsyncSync {
+        try await AIProviderClient(transport: ollamaTransport).extractRawPayload(
+            endpoint: localOllamaEndpoint,
+            apiKey: nil,
+            role: AIRoleProfile.builtInPresets[0],
+            documents: [piiDocWithImage],
+            initialContext: piiDocWithImage.pages[0].reconstructedText,
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string}"#,
+            toolRuntime: piiRuntimeBox.value,
+            payloadType: MockExtractedCasePayload.self
+        )
+    }.get()
+    let ollamaWireBody = ollamaTransport.recordedRequests.first?.bodyString ?? ""
+    let localOllamaVisionOK = ollamaWireBody.contains(#""images""#)
+        && ollamaWireBody.contains("32050119900101123X")
+        && localOllamaResult?.didSendImages == true
+        && localOllamaResult?.didRedactPII == false
+        && localOllamaResult?.usage.totalTokens == 190
+
+    // 49.6d Automatic validation-error retry (malformed JSON turn 1 -> feedback -> valid JSON turn 2) + exhaustion error
+    let retryTransport = MockAIHTTPTransport { request, idx in
+        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        if idx == 0 {
+            return (200, Data(#"{"choices":[{"message":{"role":"assistant","content":"解析如下：{broken json without closing"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#.utf8))
+        }
+        guard body.contains("校验失败") else {
+            return (400, Data(#"{"error":"missing validation feedback"}"#.utf8))
+        }
+        return (200, Data(#"{"choices":[{"message":{"role":"assistant","content":"{\"caseNumber\":\"(2026)苏05民初128号\",\"summary\":\"重试修正成功\"}"}}],"usage":{"prompt_tokens":140,"completion_tokens":30}}"#.utf8))
+    }
+    let retryResult = try? runAsyncSync {
+        try await AIProviderClient(transport: retryTransport).extractRawPayload(
+            endpoint: toolLoopEndpoint,
+            apiKey: nil,
+            role: AIRoleProfile.builtInPresets[0],
+            documents: [piiDocWithImage],
+            initialContext: "提取案件摘要",
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string}"#,
+            toolRuntime: piiRuntimeBox.value,
+            payloadType: MockExtractedCasePayload.self,
+            maxValidationRetries: 2
+        )
+    }.get()
+    let retryRecoveryOK = retryResult?.payload.summary == "重试修正成功"
+        && retryTransport.recordedRequests.count == 2
+
+    let alwaysBrokenTransport = MockAIHTTPTransport { _, _ in
+        return (200, Data(#"{"choices":[{"message":{"role":"assistant","content":"not json at all"}}],"usage":{"prompt_tokens":50,"completion_tokens":10}}"#.utf8))
+    }
+    let exhaustedOutcome = runAsyncSync {
+        try await AIProviderClient(transport: alwaysBrokenTransport).extractRawPayload(
+            endpoint: toolLoopEndpoint,
+            apiKey: nil,
+            role: AIRoleProfile.builtInPresets[0],
+            documents: [piiDocWithImage],
+            initialContext: "提取案件摘要",
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string}"#,
+            toolRuntime: piiRuntimeBox.value,
+            payloadType: MockExtractedCasePayload.self,
+            maxValidationRetries: 2
+        )
+    }
+    let exhaustedOK: Bool = {
+        if case .failure(let err) = exhaustedOutcome,
+           case .validationRetriesExhausted = err as? AIProviderError {
+            return alwaysBrokenTransport.recordedRequests.count == 3
+        }
+        return false
+    }()
+
+    check("49.6 AIProviderClient 自动探测（Ollama/OpenAI/Anthropic）、多轮工具循环、云端 PII 脱敏/回填与断图保护、校验失败自动重试",
+          probesOK && toolLoopOK && cloudPIIOK && localOllamaVisionOK && retryRecoveryOK && exhaustedOK)
 }
 
 MainActor.assumeIsolated {

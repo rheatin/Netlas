@@ -728,97 +728,112 @@ struct SidebarView: View {
     }
 
     private var floatingBottomDock: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 2) {
-                SidebarOperatorProfileButton(store: store)
-
-                Spacer(minLength: 4)
-
-                Rectangle()
-                    .fill(NetlasTheme.Stroke.subtle)
-                    .frame(width: 1, height: 14)
-                    .padding(.horizontal, 3)
-
-                SidebarDockIconButton(
-                    systemImage: "tablecells",
-                    help: "导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)",
-                    isActive: showLedgerMenu
-                ) {
-                    showLedgerMenu.toggle()
-                }
-                .onboardingTourAnchor(.ledger)
-                .popover(isPresented: $showLedgerMenu, arrowEdge: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        CapsuleMenuOptionRow(
-                            title: "导出标准台账 · 汇报精简版 (.xlsx)…",
-                            systemImage: "doc.text",
-                            isDisabled: store.scopedProjects.isEmpty && store.activeProjects.isEmpty
-                        ) {
-                            showLedgerMenu = false
-                            let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
-                            _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
-                        }
-
-                        CapsuleMenuOptionRow(
-                            title: "导出标准台账 · 当前范围全量版 (4表)…",
-                            systemImage: "tablecells",
-                            isDisabled: store.scopedProjects.isEmpty
-                        ) {
-                            showLedgerMenu = false
-                            _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
-                        }
-
-                        CapsuleMenuOptionRow(
-                            title: "导出标准台账 · 全库归档版 (含已结案)…",
-                            systemImage: "archivebox",
-                            isDisabled: store.data.projects.isEmpty
-                        ) {
-                            showLedgerMenu = false
-                            _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
-                        }
-
-                        Divider().padding(.vertical, 2)
-
-                        CapsuleMenuOptionRow(
-                            title: "从旧版手工台账迁移导入 (.xlsx)…",
-                            systemImage: "square.and.arrow.down"
-                        ) {
-                            showLedgerMenu = false
-                            store.beginLedgerImportFromPanel()
-                        }
-                    }
-                    .padding(NetlasTheme.Space.s6)
-                    .frame(minWidth: 276, maxWidth: 320)
-                }
-
-                SidebarDockIconButton(
-                    systemImage: "plus",
-                    help: "新建\(store.vocabulary.projectNoun)（⌘⇧N）"
-                ) {
-                    showNewProjectSheet = true
-                }
-
-                SidebarDockIconButton(
-                    systemImage: "gearshape",
-                    help: "行业模板、备份与更新设置（⌘,）"
-                ) {
-                    store.workspaceSettingsTab = 0
-                    store.showWorkspaceSettings = true
-                }
-                .onboardingTourAnchor(.settings)
-            }
-            .padding(.horizontal, NetlasTheme.Space.s6)
-            .padding(.vertical, 5)
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [
+                    NetlasTheme.Surface.headerBar.opacity(0),
+                    NetlasTheme.Surface.headerBar.opacity(0.92),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 64)
             .frame(maxWidth: .infinity)
-            .glassEffect(.regular, in: .capsule)
-            .overlay {
-                Capsule()
-                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            .allowsHitTesting(false)
+
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 2) {
+                    SidebarOperatorProfileButton(store: store)
+
+                    Spacer(minLength: 4)
+
+                    Rectangle()
+                        .fill(NetlasTheme.Stroke.subtle)
+                        .frame(width: 1, height: 14)
+                        .padding(.horizontal, 3)
+
+                    SidebarDockIconButton(
+                        systemImage: "tablecells",
+                        help: "导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)",
+                        isActive: showLedgerMenu
+                    ) {
+                        showLedgerMenu.toggle()
+                    }
+                    .onboardingTourAnchor(.ledger)
+                    .popover(isPresented: $showLedgerMenu, arrowEdge: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            CapsuleMenuOptionRow(
+                                title: "导出标准台账 · 汇报精简版 (.xlsx)…",
+                                systemImage: "doc.text",
+                                isDisabled: store.scopedProjects.isEmpty && store.activeProjects.isEmpty
+                            ) {
+                                showLedgerMenu = false
+                                let targets = store.scopedProjects.isEmpty ? store.activeProjects : store.scopedProjects
+                                _ = store.exportStandardLedgerToPanel(preset: .executiveSummary, projects: targets)
+                            }
+
+                            CapsuleMenuOptionRow(
+                                title: "导出标准台账 · 当前范围全量版 (4表)…",
+                                systemImage: "tablecells",
+                                isDisabled: store.scopedProjects.isEmpty
+                            ) {
+                                showLedgerMenu = false
+                                _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.scopedProjects)
+                            }
+
+                            CapsuleMenuOptionRow(
+                                title: "导出标准台账 · 全库归档版 (含已结案)…",
+                                systemImage: "archivebox",
+                                isDisabled: store.data.projects.isEmpty
+                            ) {
+                                showLedgerMenu = false
+                                _ = store.exportStandardLedgerToPanel(preset: .fullArchive, projects: store.data.projects)
+                            }
+
+                            Divider().padding(.vertical, 2)
+
+                            CapsuleMenuOptionRow(
+                                title: "从旧版手工台账迁移导入 (.xlsx)…",
+                                systemImage: "square.and.arrow.down"
+                            ) {
+                                showLedgerMenu = false
+                                store.beginLedgerImportFromPanel()
+                            }
+                        }
+                        .padding(NetlasTheme.Space.s6)
+                        .frame(minWidth: 276, maxWidth: 320)
+                    }
+
+                    SidebarDockIconButton(
+                        systemImage: "plus",
+                        help: "新建\(store.vocabulary.projectNoun)（⌘⇧N）"
+                    ) {
+                        showNewProjectSheet = true
+                    }
+
+                    SidebarDockIconButton(
+                        systemImage: "gearshape",
+                        help: "行业模板、备份与更新设置（⌘,）"
+                    ) {
+                        store.workspaceSettingsTab = 0
+                        store.showWorkspaceSettings = true
+                    }
+                    .onboardingTourAnchor(.settings)
+                }
+                .padding(.horizontal, NetlasTheme.Space.s6)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(NetlasTheme.Surface.surfaceRaised.opacity(0.55), in: Capsule())
+                .glassEffect(.regular, in: .capsule)
+                .overlay {
+                    Capsule()
+                        .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
             }
-            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.bottom, 10)
         }
-        .padding(.horizontal, NetlasTheme.Space.s8)
-        .padding(.bottom, 10)
     }
 
     // MARK: - Section Caption
@@ -2294,14 +2309,6 @@ private struct SidebarActiveCaseRow: View {
         return nil
     }
 
-    private var partyBadgeColor: Color {
-        switch project.effectivePartySide {
-        case .ours: return project.displayColor
-        case .opposing: return NetlasTheme.Semantic.overdue.foreground
-        case .other, nil: return NetlasTheme.Text.secondary
-        }
-    }
-
     private var rowHelpText: String {
         var identity: [String] = []
         if let archive = project.archiveNumber.trimmedNonEmpty {
@@ -2395,7 +2402,7 @@ private struct SidebarActiveCaseRow: View {
                     if let role = project.effectivePartyRole {
                         NetlasPill(
                             text: role.label,
-                            style: .tinted(partyBadgeColor),
+                            style: .tone(role.netlasTone),
                             size: .compact,
                             shrinkable: true
                         )
@@ -2404,8 +2411,8 @@ private struct SidebarActiveCaseRow: View {
                         .layoutPriority(0)
                         .help(
                             project.effectivePartySide.map {
-                                "当事人归属：\($0.label)"
-                            } ?? "当事人诉讼地位"
+                                "诉讼地位：\(role.label) · \($0.label)"
+                            } ?? "诉讼地位：\(role.label)"
                         )
                     }
                 }

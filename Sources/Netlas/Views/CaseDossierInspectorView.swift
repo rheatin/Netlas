@@ -755,7 +755,7 @@ private struct DossierPartiesAndHandlersCard: View {
                 Spacer(minLength: NetlasTheme.Space.s4)
 
                 if let role = party.role {
-                    NetlasPill(text: role.label, style: .tinted(sideTint), size: .compact)
+                    NetlasPill(text: role.label, style: .tone(role.netlasTone), size: .compact)
                 }
             }
 

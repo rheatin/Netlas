@@ -1193,7 +1193,7 @@ struct PersonLibraryView: View {
                         project: entry.project,
                         subtitle: caseMetadataSubtitle(for: entry.project),
                         primaryRoleLabel: entry.reference.role?.label,
-                        primaryRoleTint: chipColor(side: entry.reference.side, project: entry.project),
+                        primaryRoleStyle: entry.reference.role.map { .tone($0.netlasTone) },
                         secondaryLabel: entry.reference.side?.label,
                         onSelect: { jumpToProject(entry.project.id) }
                     )
@@ -1230,7 +1230,7 @@ struct PersonLibraryView: View {
                         project: entry.project,
                         subtitle: caseMetadataSubtitle(for: entry.project),
                         primaryRoleLabel: entry.handler.role.label,
-                        primaryRoleTint: handlerRoleColor(entry.handler.role),
+                        primaryRoleStyle: .tinted(handlerRoleColor(entry.handler.role)),
                         secondaryLabel: entry.handler.note.trimmedNonEmpty,
                         onSelect: { jumpToProject(entry.project.id) }
                     )
@@ -1337,14 +1337,6 @@ struct PersonLibraryView: View {
         case .ourLawyer: return .blue
         case .opposingLawyer: return .orange
         case .internalContact: return .teal
-        }
-    }
-
-    private func chipColor(side: PartySide?, project: Project) -> Color {
-        switch side {
-        case .ours: return project.displayColor
-        case .opposing: return .red
-        case .other, nil: return .secondary
         }
     }
 
@@ -1771,7 +1763,7 @@ private struct PersonCaseRow: View {
     let project: Project
     let subtitle: String?
     let primaryRoleLabel: String?
-    let primaryRoleTint: Color
+    let primaryRoleStyle: NetlasPillStyle?
     let secondaryLabel: String?
     let onSelect: () -> Void
 
@@ -1810,8 +1802,8 @@ private struct PersonCaseRow: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 5) {
-                if let primaryRoleLabel {
-                    NetlasPill(text: primaryRoleLabel, style: .tinted(primaryRoleTint), size: .compact)
+                if let primaryRoleLabel, let primaryRoleStyle {
+                    NetlasPill(text: primaryRoleLabel, style: primaryRoleStyle, size: .compact)
                 }
                 if let secondaryLabel {
                     Text(secondaryLabel)

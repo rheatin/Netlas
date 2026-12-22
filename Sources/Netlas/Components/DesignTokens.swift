@@ -320,6 +320,26 @@ extension NodeStatus {
     }
 }
 
+extension PartyRole {
+    /// 按诉讼身份（而非案件色）统一着色，明暗模式均满足高对比度：
+    /// - 原告 / 申请人 / 上诉人（主张权利方）：湛蓝 info
+    /// - 申请执行人（执行追偿方）：翠绿 success
+    /// - 被告 / 被申请人 / 被上诉人 / 被执行人（被主张/应诉方）：绯红 overdue
+    /// - 第三人（中立/第三方）：琥珀 warning
+    var netlasTone: NetlasTone {
+        switch self {
+        case .plaintiff, .applicant, .appellant:
+            return NetlasTheme.Semantic.info
+        case .enforcementApplicant:
+            return NetlasTheme.Semantic.success
+        case .defendant, .respondent, .appellee, .enforcementDebtor:
+            return NetlasTheme.Semantic.overdue
+        case .thirdParty:
+            return NetlasTheme.Semantic.warning
+        }
+    }
+}
+
 enum NetlasPillSize {
     case compact
     case regular

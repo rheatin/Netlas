@@ -1172,6 +1172,9 @@ final class AppStore {
         highlightEntryID: UUID? = nil
     ) {
         sealPendingAuditTransaction()
+        if let projectID, project(with: projectID) != nil, focusedProjectID != projectID {
+            focusSingleCase(projectID)
+        }
         activityFilterProjectID = projectID
         activityFilterEntityID = entityID
         activityHighlightEntryID = highlightEntryID
@@ -1399,6 +1402,11 @@ final class AppStore {
             focusedCaseGroupID = nil
         }
         focusedProjectID = projectID
+        activityFilterEntityID = nil
+        activityHighlightEntryID = nil
+        if activityFilterProjectID != nil && activityFilterProjectID != projectID {
+            activityFilterProjectID = nil
+        }
         if dossierProjectID != nil {
             dossierProjectID = focusedProjectID
         }
@@ -1465,6 +1473,9 @@ final class AppStore {
     func clearCaseFocus() {
         focusedProjectID = nil
         focusedCaseGroupID = nil
+        activityFilterProjectID = nil
+        activityFilterEntityID = nil
+        activityHighlightEntryID = nil
         clearCaseSelection()
         if dossierProjectID != nil {
             dossierProjectID = focusedProjectID
@@ -1633,6 +1644,9 @@ final class AppStore {
         // 侧栏范围条会显示「0 案」并保留「退出」，比点击无反应更容易理解。
         focusedProjectID = nil
         focusedCaseGroupID = groupID
+        activityFilterProjectID = nil
+        activityFilterEntityID = nil
+        activityHighlightEntryID = nil
         // 进入案件集即重置范围：残留的 relationFocus 会指向组外案件/节点。
         relationFocus = nil
         caseFilter = SidebarCaseFilter()

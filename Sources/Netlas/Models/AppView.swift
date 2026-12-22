@@ -12,9 +12,9 @@ enum AppView: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    /// 顶部视图切换器只展示工作台视图；提醒总览是侧栏的独立目的地。
+    /// 顶部视图切换器展示工作台视图；提醒总览与人员库是侧栏的独立目的地。
     static var workspaceViews: [AppView] {
-        [.network, .gantt, .list, .relation]
+        [.network, .gantt, .list, .relation, .activity]
     }
 
     var title: String {

@@ -82,7 +82,13 @@ struct ActivityLogView: View {
     @State private var highlightClearTask: Task<Void, Never>?
 
     private var effectiveProjectID: UUID? {
-        store.activityFilterProjectID
+        store.activityFilterProjectID ?? store.focusedProjectID
+    }
+
+    private var hasScopedSidebarFilter: Bool {
+        effectiveProjectID == nil
+            && store.activityFilterEntityID == nil
+            && (store.activeCaseGroup != nil || store.caseFilter.isActive)
     }
 
     private var hasActiveFilters: Bool {
@@ -91,6 +97,7 @@ struct ActivityLogView: View {
             || kindFilter != .all
             || store.activityFilterEntityID != nil
             || effectiveProjectID != nil
+            || hasScopedSidebarFilter
     }
 
     private var actorOptions: [ActorFilterOption] {
@@ -130,6 +137,11 @@ struct ActivityLogView: View {
             baseEntries = store.auditStore.entries(forEntityID: entityID)
         } else if let projectID = effectiveProjectID {
             baseEntries = store.auditStore.entries(forProjectID: projectID)
+        } else if hasScopedSidebarFilter {
+            let scopedIDs = Set(store.scopedProjects.map(\.id))
+            baseEntries = store.auditStore.entries.filter { entry in
+                entry.relatedProjectIDs.contains { scopedIDs.contains($0) }
+            }
         } else {
             baseEntries = store.auditStore.entries
         }
@@ -223,7 +235,7 @@ struct ActivityLogView: View {
                             firstTimeNamingCard
                         }
 
-                        if effectiveProjectID != nil || store.activityFilterEntityID != nil {
+                        if effectiveProjectID != nil || store.activityFilterEntityID != nil || hasScopedSidebarFilter {
                             activeScopeChipsRow
                         }
 
@@ -329,12 +341,47 @@ struct ActivityLogView: View {
 
     // MARK: - Header & Integrity Shield
 
+    private var headerTitleAndSubtitle: (title: String, subtitle: String) {
+        if let entityID = store.activityFilterEntityID {
+            let entityLabel = resolveEntityLabel(for: entityID)
+            let subtitle: String
+            if let projectID = effectiveProjectID {
+                subtitle = "所属\(store.vocabulary.projectNoun)：\(resolveProjectName(for: projectID)) · 仅展示当前对象的历史变动"
+            } else {
+                subtitle = "仅展示当前对象的历史变动"
+            }
+            return ("\(entityLabel) · 操作记录", subtitle)
+        }
+        if let projectID = effectiveProjectID {
+            let projectName = resolveProjectName(for: projectID)
+            return (
+                "\(projectName) · 操作记录",
+                "仅展示本\(store.vocabulary.projectNoun)及其节点的历史变动"
+            )
+        }
+        if hasScopedSidebarFilter {
+            let scopeTitle = store.activeCaseGroup?.name
+                ?? "已筛选 \(store.scopedProjects.count) 个\(store.vocabulary.projectNoun)"
+            return (
+                "操作记录 · \(scopeTitle)",
+                "当前范围内的变动自动留痕 · 支持按人按案筛选、补充变更事由与定向还原"
+            )
+        }
+        return (
+            "操作记录",
+            "全库每一次变动自动留痕 · 支持按人按案筛选、补充变更事由与定向还原"
+        )
+    }
+
     private var headerSection: some View {
+        let headerMeta = headerTitleAndSubtitle
         let titleBlock = VStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
-            Text("操作记录")
+            Text(headerMeta.title)
                 .font(.system(size: 24, weight: .bold))
                 .foregroundStyle(NetlasTheme.Text.primary)
-            Text("全库每一次变动自动留痕 · 支持按人按案筛选、补充变更事由与定向还原")
+                .lineLimit(2)
+                .truncationMode(.tail)
+            Text(headerMeta.subtitle)
                 .font(NetlasTheme.TypeScale.body)
                 .foregroundStyle(NetlasTheme.Text.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -700,10 +747,17 @@ struct ActivityLogView: View {
                         title: "所属\(store.vocabulary.projectNoun)：\(projectName)",
                         clearTitle: "× 查看全库"
                     ) {
-                        store.activityFilterProjectID = nil
-                        if store.focusedProjectID != nil {
-                            store.clearCaseFocus()
-                        }
+                        resetToFullRepositoryScope()
+                    }
+                } else if hasScopedSidebarFilter {
+                    let groupName = store.activeCaseGroup?.name
+                    let scopeLabel = groupName ?? "已筛选 \(store.scopedProjects.count) 个\(store.vocabulary.projectNoun)"
+                    scopeChip(
+                        icon: groupName != nil ? "folder.fill" : "line.3.horizontal.decrease.circle.fill",
+                        title: "当前范围：\(scopeLabel)",
+                        clearTitle: "× 查看全库"
+                    ) {
+                        resetToFullRepositoryScope()
                     }
                 }
             }
@@ -1025,14 +1079,7 @@ struct ActivityLogView: View {
         ) { selection in
             switch selection {
             case .all:
-                if store.activityFilterProjectID != nil {
-                    store.activityFilterEntityID = nil
-                    clearHighlight()
-                }
-                store.activityFilterProjectID = nil
-                if store.focusedProjectID != nil {
-                    store.clearCaseFocus()
-                }
+                resetToFullRepositoryScope()
             case .project(let projectID):
                 if store.activityFilterProjectID != projectID {
                     store.activityFilterEntityID = nil
@@ -1047,6 +1094,7 @@ struct ActivityLogView: View {
                 } else if store.focusedProjectID != nil {
                     store.clearCaseFocus()
                 }
+                store.activityFilterProjectID = projectID
             }
         }
     }
@@ -1123,16 +1171,21 @@ struct ActivityLogView: View {
         )
     }
 
+    private func resetToFullRepositoryScope() {
+        store.activityFilterProjectID = nil
+        store.activityFilterEntityID = nil
+        clearHighlight()
+        store.clearCaseFocus()
+        if store.caseFilter.isActive {
+            store.resetCaseFilter()
+        }
+    }
+
     private func clearAllFilters() {
         searchText = ""
         selectedActorID = nil
         kindFilter = .all
-        store.activityFilterEntityID = nil
-        store.activityFilterProjectID = nil
-        clearHighlight()
-        if store.focusedProjectID != nil {
-            store.clearCaseFocus()
-        }
+        resetToFullRepositoryScope()
     }
 
     private func resolveProjectName(for id: UUID) -> String {

@@ -193,22 +193,6 @@ struct SidebarView: View {
                     }
                 )
 
-                SidebarNavRow(
-                    icon: "clock.arrow.circlepath",
-                    iconColor: .secondary,
-                    title: "操作记录",
-                    badgeText: store.auditStore.entries.isEmpty ? nil : "\(store.auditStore.entries.count)",
-                    badgeColor: .secondary,
-                    badgeEmphasis: false,
-                    isSelected: currentView == .activity && store.activityFilterProjectID == nil,
-                    action: {
-                        store.clearCaseFocus()
-                        isMultiSelectMode = false
-                        store.openActivityLog(projectID: nil)
-                        currentView = .activity
-                    }
-                )
-
                 // MARK: 在办案件
                 activeSectionHeader(
                     activeCount: (focusedGroup == nil && !store.caseFilter.hasFilterCriteria)
@@ -240,9 +224,7 @@ struct SidebarView: View {
                             SidebarArchivedCaseRow(
                                 project: project,
                                 partyText: caseRowSubtitle(for: project),
-                                isSelected: currentView == .activity
-                                    ? store.activityFilterProjectID == project.id
-                                    : store.focusedProjectID == project.id,
+                                isSelected: store.focusedProjectID == project.id,
                                 projectNoun: store.vocabulary.projectNoun,
                                 onSelect: {
                                     store.focusSingleCase(project.id)
@@ -340,10 +322,8 @@ struct SidebarView: View {
             }
         }
         .onChange(of: currentView) { _, newValue in
-            if newValue == .persons || newValue == .activity {
-                if newValue == .persons {
-                    store.clearCaseFocus()
-                }
+            if newValue == .persons {
+                store.clearCaseFocus()
                 isMultiSelectMode = false
             }
             if AppView.workspaceViews.contains(newValue) {
@@ -995,9 +975,7 @@ struct SidebarView: View {
             nodeCount: stats.total,
             doneCount: stats.done,
             overdueCount: stats.overdue,
-            isSelected: currentView == .activity
-                ? store.activityFilterProjectID == project.id
-                : store.focusedProjectID == project.id,
+            isSelected: store.focusedProjectID == project.id,
             isMultiSelected: (AppView.workspaceViews.contains(currentView) || currentView == .inbox)
                 && store.caseFilter.selectedProjectIDs.contains(project.id),
             isMultiSelectMode: isMultiSelectMode,

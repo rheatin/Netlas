@@ -606,6 +606,7 @@ struct OperatorIdentityPopover: View {
 struct OperatorSettingsCard: View {
     let store: AppStore
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var nameDraft = ""
     @State private var roleDraft = ""
     @State private var colorHexDraft = OperatorIdentity.presetColorHexes[0]
@@ -831,12 +832,22 @@ struct OperatorSettingsCard: View {
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            NetlasTheme.Surface.surface,
+            NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
         )
         .overlay {
             RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.14 : 0.80),
+                            NetlasTheme.Stroke.subtle,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
         }
         .onAppear { syncDrafts() }
         .onDisappear { autoSaveIfDirty() }

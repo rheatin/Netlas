@@ -92,7 +92,10 @@ struct NetlasSettingsGroupCard<Content: View>: View {
             }
             .padding(contentPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(NetlasTheme.Surface.surfaceRaised, in: shape)
+            .background(
+                NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
+                in: shape
+            )
             .overlay {
                 shape.strokeBorder(
                     LinearGradient(
@@ -213,6 +216,7 @@ struct WorkspaceSettingsSheet: View {
     @EnvironmentObject var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var selectedTab = 0
     @State private var showDemoConfirm = false
@@ -249,14 +253,14 @@ struct WorkspaceSettingsSheet: View {
                 .frame(width: 204)
 
             Rectangle()
-                .fill(NetlasTheme.Stroke.subtle)
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
                 .frame(width: 0.75)
 
             rightDetailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 780, height: 620)
-        .background(WarmCanvasBackground())
+        .netlasLiquidGlassSheet()
         .workspaceResetDialogs(
             store: store,
             showDemo: $showDemoConfirm,
@@ -382,7 +386,9 @@ struct WorkspaceSettingsSheet: View {
             .padding(.bottom, 14)
         }
         .frame(maxHeight: .infinity)
-        .background(NetlasTheme.Surface.headerBar)
+        .background(
+            NetlasTheme.Surface.headerBar.opacity(colorScheme == .dark ? 0.42 : 0.48)
+        )
     }
 
     // MARK: - Right Detail Pane
@@ -420,8 +426,11 @@ struct WorkspaceSettingsSheet: View {
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
+            .background(NetlasTheme.Surface.headerBar.opacity(0.24))
 
-            Divider().opacity(0.45)
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
 
             Group {
                 switch selectedTab {

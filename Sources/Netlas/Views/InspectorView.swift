@@ -2498,6 +2498,7 @@ private struct InstallmentGeneratorSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: parsedPeriodCount.map { "生成 \($0) 期节点" } ?? "生成分期节点",

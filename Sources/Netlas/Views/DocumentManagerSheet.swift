@@ -51,25 +51,30 @@ struct DocumentManagerSheet: View {
         } content: {
             filterBar
             if boundFolder != nil {
-                Divider()
+                Rectangle()
+                    .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                    .frame(height: 0.75)
                 moveToggleBar
             }
-            Divider()
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
             documentList
         } footer: {
             HStack(spacing: 8) {
                 Image(systemName: "link")
                     .font(.system(size: 10))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Text("默认原地引用，改名或移动不断链；移除仅解除关联，不删除原件。")
                     .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
                 Spacer()
                 Button("完成") { dismiss() }
+                    .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
-            .foregroundStyle(.secondary)
         }
         .frame(width: 680, height: 520)
-        .background(WarmCanvasBackground())
         .task(id: node?.attachments) {
             await resolveAllAttachments()
         }

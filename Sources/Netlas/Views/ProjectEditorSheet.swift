@@ -563,6 +563,7 @@ struct ProjectEditorSheet: View {
                     }
                 }
                 .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
                 .animation(.easeInOut(duration: 0.22), value: color == .custom)
             }
         } footer: {

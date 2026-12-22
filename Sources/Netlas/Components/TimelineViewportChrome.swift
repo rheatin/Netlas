@@ -1399,15 +1399,28 @@ struct ModalSheetChrome<Header: View, Content: View, Footer: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             header()
-                .padding(.horizontal, NetlasTheme.Space.s20)
-                .padding(.vertical, NetlasTheme.Space.s12)
-            Divider()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 14)
+                .background(NetlasTheme.Surface.headerBar.opacity(0.32))
+
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
+
             content()
-            Divider()
+
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
+
             footer()
-                .padding(.horizontal, NetlasTheme.Space.s20)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 22)
                 .padding(.vertical, footerVerticalPadding)
+                .background(NetlasTheme.Surface.headerBar.opacity(0.28))
         }
+        .netlasLiquidGlassSheet()
     }
 }
 
@@ -1422,17 +1435,28 @@ struct ModalSheetConfirmFooter<Leading: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             leading()
-            Spacer()
+            Spacer(minLength: 8)
             Button("取消", action: onCancel)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .subtle,
+                    shape: .roundedRect(NetlasTheme.Radius.md),
+                    horizontalPadding: 14,
+                    verticalPadding: 6
+                ))
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
                 .keyboardShortcut(.cancelAction)
+
             if primaryDefaultAction {
                 Button(primaryTitle, action: onPrimary)
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                     .keyboardShortcut(.defaultAction)
                     .disabled(primaryDisabled)
             } else {
                 Button(primaryTitle, action: onPrimary)
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                     .disabled(primaryDisabled)
             }
         }

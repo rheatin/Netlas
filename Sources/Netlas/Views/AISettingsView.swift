@@ -12,6 +12,7 @@ struct AISettingsView: View {
 
     let store: AppStore
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showAddEndpointBar = false
     @State private var quickURLDraft = ""
     @State private var quickKeyDraft = ""
@@ -141,7 +142,9 @@ struct AISettingsView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(
-                                    isSelected ? Color.accentColor.opacity(0.14) : NetlasTheme.Surface.surfaceRaised,
+                                    isSelected
+                                        ? Color.accentColor.opacity(0.14)
+                                        : NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
                                     in: Capsule()
                                 )
                                 .overlay {
@@ -757,9 +760,22 @@ struct AISettingsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NetlasTheme.Surface.surfaceRaised, in: shape)
+        .background(
+            NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
+            in: shape
+        )
         .overlay {
-            shape.strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.14 : 0.80),
+                        NetlasTheme.Stroke.subtle,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
         }
         .opacity(role.isEnabled ? 1.0 : 0.72)
     }
@@ -962,7 +978,7 @@ private struct AIRoleProfileEditorSheet: View {
     var body: some View {
         let tint = operatorAvatarColor(hex: draft.avatarColorHex)
 
-        VStack(spacing: 0) {
+        ModalSheetChrome {
             HStack(spacing: NetlasTheme.Space.s12) {
                 NetlasSettingsIconBadge(
                     systemImage: draft.systemImage,
@@ -991,13 +1007,9 @@ private struct AIRoleProfileEditorSheet: View {
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
-                .keyboardShortcut(.cancelAction)
+                .help("关闭 (Esc)")
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-
-            Divider().opacity(0.45)
-
+        } content: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     NetlasSettingsGroupCard(title: "基本档案") {
@@ -1202,12 +1214,19 @@ private struct AIRoleProfileEditorSheet: View {
                         .padding(14)
                     }
                 }
-                .padding(20)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 18)
             }
-
-            Divider().opacity(0.45)
-
-            HStack(spacing: 8) {
+        } footer: {
+            ModalSheetConfirmFooter(
+                primaryTitle: "保存角色",
+                primaryDisabled: draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                onCancel: { dismiss() },
+                onPrimary: {
+                    onSave(draft)
+                    dismiss()
+                }
+            ) {
                 if !isNew {
                     if draft.builtInKind != nil {
                         Button("恢复预设") {
@@ -1225,27 +1244,9 @@ private struct AIRoleProfileEditorSheet: View {
                         .font(NetlasTheme.TypeScale.bodySmallMedium)
                     }
                 }
-
-                Spacer()
-
-                Button("取消") { dismiss() }
-                    .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(8)))
-                    .font(NetlasTheme.TypeScale.bodySmallMedium)
-
-                Button("保存角色") {
-                    onSave(draft)
-                    dismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(NetlasTheme.Surface.headerBar)
         }
         .frame(width: 560, height: 600)
-        .background(WarmCanvasBackground())
     }
 
     private func shortBudgetLabel(_ budget: AIReasoningBudget) -> String {

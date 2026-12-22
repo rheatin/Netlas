@@ -2383,7 +2383,6 @@ struct SelectiveRevertConfirmSheet: View {
         }
         .frame(width: 520)
         .frame(minHeight: 320, maxHeight: 580)
-        .background(WarmCanvasBackground())
         .onAppear {
             preflightResult = computePreflightResult()
         }

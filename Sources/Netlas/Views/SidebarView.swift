@@ -773,25 +773,6 @@ struct SidebarView: View {
                         .frame(width: 1, height: 14)
                         .padding(.horizontal, 3)
 
-                    Button {
-                        store.openAIWorkbench(lockingProjectID: store.focusedProjectID)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("AI")
-                                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(NetlasInteractiveButtonStyle(
-                        role: store.isAIWorkbenchPresented ? .accent : .ghost,
-                        shape: .capsule,
-                        horizontalPadding: 6,
-                        verticalPadding: 4
-                    ))
-                    .help("打开 AI 智能识别工作台（支持拖入 PDF/Excel/发票/截图，⌘⇧I）")
-
                     SidebarDockIconButton(
                         systemImage: "tablecells",
                         help: "导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)",
@@ -2625,6 +2606,7 @@ private struct CaseGroupMembersSheet: View {
     let group: SavedCaseGroup
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
     @State private var selectedIDs: Set<UUID>
 
@@ -2705,7 +2687,9 @@ private struct CaseGroupMembersSheet: View {
                 .padding(.horizontal, NetlasTheme.Space.s16)
                 .padding(.vertical, NetlasTheme.Space.s12)
 
-                Divider()
+                Rectangle()
+                    .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                    .frame(height: 0.75)
 
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
@@ -2725,7 +2709,6 @@ private struct CaseGroupMembersSheet: View {
                 }
                 .frame(minHeight: 260, maxHeight: 380)
             }
-            .background(NetlasTheme.Surface.surfaceSubtle)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: "保存",
@@ -2792,7 +2775,9 @@ private struct CaseGroupMembersSheet: View {
             .padding(.horizontal, NetlasTheme.Space.s8)
             .padding(.vertical, NetlasTheme.Space.s6)
             .background(
-                isSelected ? Color.accentColor.opacity(0.10) : NetlasTheme.Surface.surface,
+                isSelected
+                    ? Color.accentColor.opacity(0.12)
+                    : NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
             )
             .overlay {

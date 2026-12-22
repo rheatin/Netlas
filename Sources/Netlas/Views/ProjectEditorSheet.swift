@@ -1032,7 +1032,8 @@ struct ProjectEditorSheet: View {
                                 SubCardSelectButton(
                                     title: draft.role?.label ?? "未定",
                                     isPlaceholder: draft.role == nil,
-                                    popoverMinWidth: 164
+                                    popoverMinWidth: 164,
+                                    popoverMaxHeight: 360
                                 ) { dismiss in
                                     CapsuleMenuOptionRow(
                                         title: "未定",
@@ -2455,7 +2456,7 @@ private struct SubCardSelectButton<PopoverContent: View>: View {
     var isPlaceholder: Bool = false
     var popoverMinWidth: CGFloat = 176
     var popoverMaxWidth: CGFloat = 300
-    var popoverMaxHeight: CGFloat = 280
+    var popoverMaxHeight: CGFloat = 360
     @ViewBuilder let popoverContent: (@escaping () -> Void) -> PopoverContent
 
     @State private var isPresented = false
@@ -2507,6 +2508,7 @@ private struct SubCardSelectButton<PopoverContent: View>: View {
                     }
                     .padding(6)
                 }
+                .scrollIndicators(.visible)
                 .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
                 .frame(height: popoverMaxHeight)
             }

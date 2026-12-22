@@ -45,6 +45,8 @@ struct NetworkGraphView: View {
     @State private var pendingLinkCommit: PendingCanvasLinkCommit?
     @AppStorage(InspectorLayoutMetrics.widthStorageKey)
     private var inspectorWidth: Double = InspectorLayoutMetrics.defaultWidth
+    @AppStorage("netlas.networkShowsFloatingLaneNames")
+    private var showFloatingLaneNames: Bool = true
 
     private var effectiveInspectorInset: CGFloat {
         InspectorLayoutMetrics.effectiveInset(
@@ -183,6 +185,7 @@ struct NetworkGraphView: View {
                                 scopedProjects: scopedProjects,
                                 nodesByProject: nodesByProject,
                                 focusedProjectID: store.focusedProjectID,
+                                showFloatingLaneNames: showFloatingLaneNames,
                                 now: now,
                                 onEdit: { store.editingProjectID = $0 }
                             )
@@ -251,16 +254,6 @@ struct NetworkGraphView: View {
                                         .zIndex(3)
                                 }
                             }
-
-                            // 横向滚动后原始泳道头移出视口时，在各泳道顶部 32pt 标题带内浮现案件胶囊；
-                            // 放在 ScrollView 同一内容坐标系中，严格位于所有节点卡上方且不受安全区偏移影响。
-                            NetworkFloatingLaneHeaders(
-                                layout: layout,
-                                scrollModel: scrollModel,
-                                projects: scopedProjects,
-                                nodesByProject: nodesByProject
-                            )
-                            .zIndex(4)
                         }
                         .frame(
                             minWidth: max(layout.size.width, proxy.size.width),
@@ -285,9 +278,27 @@ struct NetworkGraphView: View {
                     ))
                     .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
 
+                    if showFloatingLaneNames {
+                        NetworkFloatingLaneHeaders(
+                            scrollModel: scrollModel,
+                            layout: layout,
+                            projects: scopedProjects,
+                            nodesByProject: nodesByProject,
+                            viewport: proxy.size,
+                            onFocusProject: { store.focusSingleCase($0) }
+                        )
+                        .frame(
+                            width: proxy.size.width,
+                            height: max(0, proxy.size.height - NetlasTheme.Layout.floatingToolbarHeight),
+                            alignment: .topLeading
+                        )
+                        .clipped()
+                        .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
+                    }
+
                     LegendView()
                         .padding(12)
-                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen, extra: 176)
+                        .inspectorTrailingPadding(isOpen: store.isInspectorOpen, extra: 276)
                 }
                 .overlay(alignment: .topTrailing) {
                     ScopeStatusCapsule(
@@ -304,33 +315,39 @@ struct NetworkGraphView: View {
                 }
                 .background(WarmCanvasBackground().ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottomTrailing) {
-                    CanvasZoomBar(
-                        zoomPercent: Int((pxPerDay / basePxPerDay * 100).rounded()),
-                        onZoomOut: { zoomBy(1 / 1.25, viewport: proxy.size) },
-                        onZoomIn: { zoomBy(1.25, viewport: proxy.size) },
-                        onFit: {
-                            fitToWindow(
-                                viewport: proxy.size,
-                                layoutWidth: layout.rawContentWidth
+                    GlassEffectContainer(spacing: 0) {
+                        HStack(spacing: NetlasTheme.Space.s8) {
+                            floatingLaneNamesToggle
+
+                            CanvasZoomBar(
+                                zoomPercent: Int((pxPerDay / basePxPerDay * 100).rounded()),
+                                onZoomOut: { zoomBy(1 / 1.25, viewport: proxy.size) },
+                                onZoomIn: { zoomBy(1.25, viewport: proxy.size) },
+                                onFit: {
+                                    fitToWindow(
+                                        viewport: proxy.size,
+                                        layoutWidth: layout.rawContentWidth
+                                    )
+                                },
+                                onResetZoom: {
+                                    zoomBy(basePxPerDay / max(pxPerDay, 0.1), viewport: proxy.size)
+                                },
+                                onCenterFocus: {
+                                    centerOnFocus(
+                                        nodes: scopedNodes,
+                                        links: visibleLinks,
+                                        now: now,
+                                        viewport: proxy.size,
+                                        layout: layout,
+                                        scrollProxy: scrollProxy,
+                                        animated: true
+                                    )
+                                },
+                                canZoomOut: pxPerDay > scaleRange.lowerBound + 0.05,
+                                canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
                             )
-                        },
-                        onResetZoom: {
-                            zoomBy(basePxPerDay / max(pxPerDay, 0.1), viewport: proxy.size)
-                        },
-                        onCenterFocus: {
-                            centerOnFocus(
-                                nodes: scopedNodes,
-                                links: visibleLinks,
-                                now: now,
-                                viewport: proxy.size,
-                                layout: layout,
-                                scrollProxy: scrollProxy,
-                                animated: true
-                            )
-                        },
-                        canZoomOut: pxPerDay > scaleRange.lowerBound + 0.05,
-                        canZoomIn: pxPerDay < scaleRange.upperBound - 0.05
-                    )
+                        }
+                    }
                     .padding(12)
                     .inspectorTrailingPadding(isOpen: store.isInspectorOpen)
                 }
@@ -474,6 +491,49 @@ struct NetworkGraphView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 浮动案名开关
+
+    private var floatingLaneNamesToggle: some View {
+        Button {
+            withAnimation(NetlasTheme.Motion.snap) {
+                showFloatingLaneNames.toggle()
+            }
+        } label: {
+            HStack(spacing: NetlasTheme.Space.s4) {
+                Image(systemName: showFloatingLaneNames ? "tag.fill" : "tag")
+                    .font(.system(size: 11, weight: .medium))
+                Text("浮动案名")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(showFloatingLaneNames ? Color.accentColor : NetlasTheme.Text.secondary)
+            .padding(.horizontal, NetlasTheme.Space.s12)
+            .frame(height: 34)
+            .background(
+                Capsule().fill(
+                    showFloatingLaneNames
+                        ? Color.accentColor.opacity(0.10)
+                        : Color.clear
+                )
+            )
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        showFloatingLaneNames
+                            ? NetlasTheme.Stroke.accent(Color.accentColor)
+                            : NetlasTheme.Stroke.subtle,
+                        lineWidth: 0.75
+                    )
+            }
+            .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(showFloatingLaneNames ? "隐藏左侧浮动案件名" : "滚动时在左侧固定显示浮动案件名")
     }
 
     // MARK: - 交点浮窗
@@ -909,13 +969,14 @@ private struct NetworkVisibleLanesLayer: View {
     let scopedProjects: [Project]
     let nodesByProject: [UUID: [Node]]
     let focusedProjectID: UUID?
+    let showFloatingLaneNames: Bool
     let now: Date
     let onEdit: (UUID) -> Void
 
     var body: some View {
         let virtualize = layout.placed.count > 60
         let (minY, maxY) = scrollModel.verticalRange(virtualize: virtualize)
-        let hideInlineForFloating = scrollModel.isPastInlineHeaderThreshold
+        let hideInlineForFloating = showFloatingLaneNames && scrollModel.isPastInlineHeaderThreshold
 
         ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
             if !virtualize || (rect.maxY >= minY && rect.minY <= maxY),
@@ -942,52 +1003,57 @@ private struct NetworkVisibleLanesLayer: View {
     }
 }
 
-/// 横向滚动后的浮动案件名：与泳道/卡片共享同一 ScrollView 内容坐标系，
-/// 严格落在每条泳道顶部 32pt 标题带内（永远位于节点卡 minY 上方），
-/// 且仅在横向滚动将原始泳道标题推出视口（>160pt）或纵向滚动将泳道头推出顶缘时显现。
+/// 视口固定层的左侧浮动案件名胶囊：挂载在 ScrollView 之外，严格使用视口坐标（x = 10），
+/// 彻底避免随画布横向滚动被裁切出左缘；横向滚动超过阈值（>120pt）或纵向滚动使顶栏泳道标题离屏时显现。
 private struct NetworkFloatingLaneHeaders: View {
-    static let inlineHeaderHideThreshold: CGFloat = 160
+    static let inlineHeaderHideThreshold: CGFloat = 120
 
-    let layout: NetworkLayout.Result
     let scrollModel: TimelineScrollModel
+    let layout: NetworkLayout.Result
     let projects: [Project]
     let nodesByProject: [UUID: [Node]]
+    let viewport: CGSize
+    let onFocusProject: (UUID) -> Void
 
     var body: some View {
-        let visible = scrollModel.visibleRect
-        let scrollX = max(0, visible.minX)
-        let scrollY = max(0, visible.minY)
-        let visibleMaxY = visible.maxY
-        // 视口顶端所在的泳道：当它自己的标题滚出顶部且下方仍有节点卡可见时，钉在顶缘。
+        let scrollX = scrollModel.offsetX
+        let scrollY = scrollModel.offsetY
+        let visH = max(
+            viewport.height - NetlasTheme.Layout.floatingToolbarHeight,
+            scrollModel.visibleRect.height
+        )
         let topLaneIndex = layout.laneRects.indices.first {
             scrollY < layout.laneRects[$0].maxY
         }
-        let pinY = max(scrollY + 6, NetworkLayout.axisHeight + 4)
 
         ZStack(alignment: .topLeading) {
-            if visible.width > 0 {
+            if viewport.width > 0 {
                 ForEach(Array(layout.laneRects.enumerated()), id: \.offset) { index, rect in
                     if let projectIndex = layout.laneProjectIndices[safe: index],
                        let project = projects[safe: projectIndex] {
-                        let headerBandY = rect.minY + 4
                         let headerAbove = index == topLaneIndex
                             && rect.minY < scrollY - 4
                             && rect.maxY > scrollY + NetworkLayout.laneLabelHeight + 28
                         let floatingUnderHorizontalScroll = scrollX > Self.inlineHeaderHideThreshold
                             && rect.minY >= scrollY - 4
-                            && rect.minY < visibleMaxY - NetworkLayout.laneLabelHeight
                         if headerAbove || floatingUnderHorizontalScroll {
-                            pill(project: project)
-                                .offset(
-                                    x: scrollX + 8,
-                                    y: headerAbove ? pinY : headerBandY
-                                )
+                            let y: CGFloat = headerAbove ? 6 : (rect.minY - scrollY + 4)
+                            if y >= -24 && y <= visH - 20 {
+                                Button {
+                                    onFocusProject(project.id)
+                                } label: {
+                                    pill(project: project)
+                                }
+                                .buttonStyle(.plain)
+                                .allowsHitTesting(true)
+                                .help("聚焦案件「\(project.name)」")
+                                .offset(x: 10, y: y)
+                            }
                         }
                     }
                 }
             }
         }
-        .allowsHitTesting(false)
     }
 
     private func pill(project: Project) -> some View {
@@ -999,20 +1065,25 @@ private struct NetworkFloatingLaneHeaders: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 210, alignment: .leading)
+                .truncationMode(.tail)
             Text("\(nodesByProject[project.id]?.count ?? 0)")
                 .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
         .background(
-            NetlasTheme.Surface.surfaceRaised,
+            NetlasTheme.Surface.surfaceRaised.opacity(0.92),
             in: Capsule()
         )
+        .overlay {
+            Capsule()
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
         .shadow(color: .black.opacity(0.14), radius: 4, y: 1.5)
+        .frame(maxWidth: 230, alignment: .leading)
+        .contentShape(Capsule())
     }
 }
 

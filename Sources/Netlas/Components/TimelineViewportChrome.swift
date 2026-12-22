@@ -1190,7 +1190,7 @@ final class TimelineScrollModel {
         if abs(clamped.y - offsetY) > 0.05 { offsetY = clamped.y }
         let nextBucket = Int(floor(clamped.y / 240))
         if nextBucket != verticalBucket { verticalBucket = nextBucket }
-        let nextPastThreshold = clamped.x > 160
+        let nextPastThreshold = clamped.x > 120
         if nextPastThreshold != isPastInlineHeaderThreshold {
             isPastInlineHeaderThreshold = nextPastThreshold
         }
@@ -1212,7 +1212,7 @@ final class TimelineScrollModel {
         let nextHeightBucket = Int(ceil(max(0, rect.height) / 240))
         if nextBucket != verticalBucket { verticalBucket = nextBucket }
         if nextHeightBucket != viewportHeightBucket { viewportHeightBucket = nextHeightBucket }
-        let nextPastThreshold = cx > 160
+        let nextPastThreshold = cx > 120
         if nextPastThreshold != isPastInlineHeaderThreshold {
             isPastInlineHeaderThreshold = nextPastThreshold
         }

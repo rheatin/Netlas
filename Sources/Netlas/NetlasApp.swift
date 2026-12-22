@@ -135,6 +135,16 @@ struct NetlasApp: App {
                     .disabled(store.data.projects.isEmpty)
                 Button(store.vocabulary.newProjectTitle) { store.showNewProjectSheet = true }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                Divider()
+                Button("AI 智能识别工作台…") {
+                    store.openAIWorkbench(lockingProjectID: store.focusedProjectID)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("粘贴截图或文本至 AI 识别") {
+                    store.ingestPasteboardWithAI(lockingProjectID: store.focusedProjectID)
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                Divider()
                 Button("显隐节点详情") { store.requestToggleInspector() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
                 Button("删除选中节点") {

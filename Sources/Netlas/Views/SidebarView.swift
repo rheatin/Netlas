@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SidebarCaseSortOrder: String, CaseIterable, Identifiable {
     case defaultOrder
@@ -772,6 +773,25 @@ struct SidebarView: View {
                         .frame(width: 1, height: 14)
                         .padding(.horizontal, 3)
 
+                    Button {
+                        store.openAIWorkbench(lockingProjectID: store.focusedProjectID)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("AI")
+                                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(
+                        role: store.isAIWorkbenchPresented ? .accent : .ghost,
+                        shape: .capsule,
+                        horizontalPadding: 6,
+                        verticalPadding: 4
+                    ))
+                    .help("打开 AI 智能识别工作台（支持拖入 PDF/Excel/发票/截图，⌘⇧I）")
+
                     SidebarDockIconButton(
                         systemImage: "tablecells",
                         help: "导出标准案件台账或从旧版手工台账迁移导入 (.xlsx)",
@@ -1076,6 +1096,12 @@ struct SidebarView: View {
             },
             onDelete: {
                 pendingDeleteProject = project
+            },
+            onOpenAIWorkbench: {
+                store.openAIWorkbench(lockingProjectID: project.id)
+            },
+            onDropFiles: { providers in
+                store.handleAIDrop(providers: providers, lockingProjectID: project.id)
             }
         )
     }
@@ -2277,8 +2303,11 @@ private struct SidebarActiveCaseRow: View {
     let onViewActivityLog: () -> Void
     let onToggleArchive: () -> Void
     let onDelete: () -> Void
+    let onOpenAIWorkbench: () -> Void
+    let onDropFiles: ([NSItemProvider]) -> Bool
 
     @State private var isHovered = false
+    @State private var isDropTargeted = false
 
     private var ratio: Double {
         nodeCount > 0 ? Double(doneCount) / Double(nodeCount) : 0
@@ -2404,9 +2433,15 @@ private struct SidebarActiveCaseRow: View {
         .background {
             SidebarRowSelectionBackground(
                 isSelected: isSelected || isMultiSelected,
-                isHovered: isHovered,
+                isHovered: isHovered || isDropTargeted,
                 cornerRadius: NetlasTheme.Radius.md
             )
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+            }
         }
         .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture {
@@ -2419,8 +2454,12 @@ private struct SidebarActiveCaseRow: View {
         .onHover { isHovered = $0 }
         .help(rowHelpText)
         .draggable(project.id.uuidString)
+        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isDropTargeted) { providers in
+            onDropFiles(providers)
+        }
         .contextMenu {
             Button("查看\(projectNoun)卷宗概览", action: onOpenDossier)
+            Button("AI 识别文书归入本案…", action: onOpenAIWorkbench)
             Button(isPinned ? "取消置顶" : "置顶此\(projectNoun)", action: onTogglePin)
             Button(
                 isMultiSelected ? "移出多选聚焦" : "加入多选聚焦",

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum DossierTab: String, CaseIterable, Identifiable {
     case overview
@@ -15,6 +16,7 @@ struct CaseDossierInspectorView: View {
     let projectID: UUID?
 
     @State private var activeTab: DossierTab = .overview
+    @State private var isAIDropTargeted = false
 
     var body: some View {
         Group {
@@ -48,6 +50,7 @@ struct CaseDossierInspectorView: View {
                 CaseDossierHeaderBar(
                     project: project,
                     projectNoun: store.vocabulary.projectNoun,
+                    onAIIngest: { store.openAIWorkbench(lockingProjectID: project.id) },
                     onEdit: { store.editingProjectID = project.id },
                     onClose: { store.closeInspector() }
                 )
@@ -84,9 +87,11 @@ struct CaseDossierInspectorView: View {
                             DossierRiskHighlightsCard(highlights: project.riskHighlights)
                         }
 
-                        if let financials = project.financials, !financials.isEmpty {
+                        if (project.financials != nil && !(project.financials?.isEmpty ?? true)) || !project.vouchers.isEmpty {
                             DossierFinancialsCard(
-                                financials: financials,
+                                store: store,
+                                project: project,
+                                financials: project.financials ?? CaseFinancials(),
                                 accentColor: project.displayColor
                             )
                         }
@@ -115,6 +120,26 @@ struct CaseDossierInspectorView: View {
             }
         }
         .background(WarmCanvasBackground())
+        .overlay {
+            if isAIDropTargeted {
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .padding(4)
+                    .overlay(alignment: .bottom) {
+                        NetlasPill(
+                            text: "松开以 AI 识别并归入「\(project.name)」",
+                            style: .solid(Color.accentColor),
+                            size: .regular,
+                            systemImage: "sparkles"
+                        )
+                        .padding(.bottom, 16)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isAIDropTargeted) { providers in
+            store.handleAIDrop(providers: providers, lockingProjectID: project.id)
+        }
     }
 
     private func hasSummaryOrRegistrationInfo(_ project: Project) -> Bool {
@@ -137,6 +162,7 @@ struct CaseDossierInspectorView: View {
 private struct CaseDossierHeaderBar: View {
     let project: Project
     let projectNoun: String
+    let onAIIngest: () -> Void
     let onEdit: () -> Void
     let onClose: () -> Void
 
@@ -180,6 +206,19 @@ private struct CaseDossierHeaderBar: View {
             )
 
             Spacer(minLength: NetlasTheme.Space.s4)
+
+            Button(action: onAIIngest) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(NetlasInteractiveButtonStyle(
+                role: .ghost,
+                shape: .circle,
+                horizontalPadding: 5,
+                verticalPadding: 5
+            ))
+            .help("AI 识别文书或截图归入本\(projectNoun)")
 
             Button(action: onEdit) {
                 Image(systemName: "pencil")
@@ -308,6 +347,8 @@ private struct DossierRiskHighlightsCard: View {
 // MARK: - 2. 标的与履行进度
 
 private struct DossierFinancialsCard: View {
+    let store: AppStore
+    let project: Project
     let financials: CaseFinancials
     let accentColor: Color
 
@@ -318,6 +359,23 @@ private struct DossierFinancialsCard: View {
         formatter.maximumFractionDigits = 2
         return formatter
     }()
+
+    private static let voucherDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private var attachmentByID: [UUID: DocumentAttachment] {
+        var map: [UUID: DocumentAttachment] = [:]
+        for node in store.nodes(in: project.id) {
+            for att in node.attachments where map[att.id] == nil {
+                map[att.id] = att
+            }
+        }
+        return map
+    }
 
     var body: some View {
         let directionBadge: AnyView? = financials.direction.map { dir in
@@ -384,6 +442,132 @@ private struct DossierFinancialsCard: View {
                         .textSelection(.enabled)
                 }
             }
+
+            if !project.vouchers.isEmpty {
+                let attachments = attachmentByID
+                Divider().opacity(0.35)
+                VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
+                    HStack {
+                        Text("关联财务票据（\(project.vouchers.count)）")
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                            .netlasNumeric()
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                        Spacer()
+                    }
+
+                    ForEach(project.vouchers) { voucher in
+                        voucherRow(voucher, attachment: voucher.attachmentID.flatMap { attachments[$0] })
+                    }
+                }
+            }
+        }
+    }
+
+    private func voucherRow(_ voucher: FinancialVoucher, attachment: DocumentAttachment?) -> some View {
+        let directionTone = voucher.direction == .receivable ? NetlasTheme.Semantic.success : NetlasTheme.Semantic.warning
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: NetlasTheme.Space.s6) {
+                NetlasPill(
+                    text: voucher.kind.label,
+                    style: .tone(NetlasTheme.Semantic.info),
+                    size: .compact,
+                    systemImage: voucher.kind.systemImage
+                )
+                NetlasPill(
+                    text: voucher.direction.label,
+                    style: .tone(directionTone),
+                    size: .compact
+                )
+                Spacer(minLength: 4)
+                Text(formatCurrency(voucher.amount))
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .netlasNumeric()
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                    .textSelection(.enabled)
+            }
+
+            HStack(spacing: NetlasTheme.Space.s6) {
+                if let num = voucher.voucherNumber.trimmedNonEmpty {
+                    Text("票号：\(num)")
+                        .font(NetlasTheme.TypeScale.captionCompact)
+                        .netlasNumeric()
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .lineLimit(1)
+                }
+                if let issue = voucher.issueDate {
+                    Text(Self.voucherDateFormatter.string(from: issue))
+                        .font(NetlasTheme.TypeScale.captionCompact)
+                        .netlasNumeric()
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                }
+                if let cp = voucher.counterpartyName.trimmedNonEmpty {
+                    Text(cp)
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if let attachment {
+                HStack(spacing: NetlasTheme.Space.s6) {
+                    Button {
+                        openVoucherAttachment(attachment, revealOnly: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(attachment.displayName)
+                                .font(NetlasTheme.TypeScale.captionCompact)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: 4, verticalPadding: 2))
+                    .help("点击打开关联原件")
+
+                    Button {
+                        openVoucherAttachment(attachment, revealOnly: true)
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
+                    .help("在 Finder 中显示原件")
+                }
+            }
+        }
+        .padding(NetlasTheme.Space.s8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            NetlasTheme.Surface.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
+    }
+
+    private func openVoucherAttachment(_ attachment: DocumentAttachment, revealOnly: Bool) {
+        switch DocumentStoreService.resolve(attachment) {
+        case .available(let url), .stale(let url, _):
+            if revealOnly {
+                DocumentStoreService.revealInFinder(url)
+            } else {
+                DocumentStoreService.open(url)
+            }
+        case .missing:
+            store.showFeedback(
+                icon: "exclamationmark.triangle.fill",
+                tint: NetlasTheme.Semantic.warning.foreground,
+                message: "票据关联原件不存在或已被移动：\(attachment.displayName)",
+                canUndo: false,
+                duration: 3.5
+            )
         }
     }
 
@@ -1070,6 +1254,24 @@ private struct DossierFolderAndActionsCard: View {
 
             VStack(spacing: NetlasTheme.Space.s6) {
                 Button {
+                    store.openAIWorkbench(lockingProjectID: project.id)
+                } label: {
+                    HStack(spacing: NetlasTheme.Space.s6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("AI 识别归入本\(store.vocabulary.projectNoun)")
+                            .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    }
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: .accent,
+                    shape: .roundedRect(NetlasTheme.Radius.md),
+                    horizontalPadding: NetlasTheme.Space.s12,
+                    verticalPadding: NetlasTheme.Space.s6,
+                    fillsWidth: true
+                ))
+
+                Button {
                     _ = store.requestNewNode(projectID: project.id)
                 } label: {
                     HStack(spacing: NetlasTheme.Space.s6) {
@@ -1080,7 +1282,7 @@ private struct DossierFolderAndActionsCard: View {
                     }
                 }
                 .buttonStyle(NetlasInteractiveButtonStyle(
-                    role: .accent,
+                    role: .subtle,
                     shape: .roundedRect(NetlasTheme.Radius.md),
                     horizontalPadding: NetlasTheme.Space.s12,
                     verticalPadding: NetlasTheme.Space.s6,

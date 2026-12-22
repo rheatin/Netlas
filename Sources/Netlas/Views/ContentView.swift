@@ -183,6 +183,13 @@ struct ContentView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    store.openAIWorkbench(lockingProjectID: store.focusedProjectID)
+                } label: {
+                    Label("AI 录入", systemImage: "sparkles")
+                }
+                .help("打开 AI 智能识别工作台（支持拖入 PDF/Excel/发票/截图，⌘⇧I）")
+
+                Button {
                     store.showQuickJump = true
                 } label: {
                     Label("快速定位", systemImage: "magnifyingglass")
@@ -276,6 +283,10 @@ struct ContentView: View {
         }
         .sheet(item: $bindableStore.pendingLedgerImport) { payload in
             CaseLedgerImportSheet(store: store, payload: payload)
+        }
+        .sheet(isPresented: $bindableStore.isAIWorkbenchPresented) {
+            AIWorkbenchSheet(store: store)
+                .environmentObject(updater)
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
@@ -476,7 +487,7 @@ struct ContentView: View {
         if let argAppearance {
             NSApp.appearance = NSAppearance(named: argAppearance == "dark" ? .darkAqua : .aqua)
         }
-        if let rawTab = Self.argValue("-openSettingsTab"), let tab = Int(rawTab), (0...3).contains(tab) {
+        if let rawTab = Self.argValue("-openSettingsTab"), let tab = Int(rawTab), (0...4).contains(tab) {
             store.workspaceSettingsTab = tab
             store.showWorkspaceSettings = true
         }

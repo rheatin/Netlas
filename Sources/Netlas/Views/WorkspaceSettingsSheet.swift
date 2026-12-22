@@ -37,6 +37,7 @@ struct WorkspaceSettingsSheet: View {
                 Text("通知与闹钟").tag(1)
                 Text("数据备份与导出").tag(2)
                 Text("软件更新").tag(3)
+                Label("AI 助手", systemImage: "sparkles").tag(4)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -50,6 +51,8 @@ struct WorkspaceSettingsSheet: View {
                 case 0: templateTab
                 case 1: notificationsTab
                 case 2: backupTab
+                case 3: updateTab
+                case 4: AISettingsView(store: store)
                 default: updateTab
                 }
             }
@@ -61,7 +64,7 @@ struct WorkspaceSettingsSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 560, height: 660)
+        .frame(width: 640, height: 680)
         .background(WarmCanvasBackground())
         .workspaceResetDialogs(
             store: store,

@@ -97,6 +97,53 @@ struct OperatorAvatarBadge: View {
     }
 }
 
+/// 双署名审计与 AI 工作台底栏共用的 AI 代理角色紧凑胶囊徽章。
+struct DelegatedAIActorBadge: View {
+    let delegated: AuditDelegatedActorSnapshot
+    var compact: Bool = true
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var tintColor: Color {
+        operatorAvatarColor(hex: delegated.avatarColorHex)
+    }
+
+    private var helpText: String {
+        let model = delegated.modelIdentifier.trimmedNonEmpty ?? "默认模型"
+        let provider = delegated.providerKind.trimmedNonEmpty ?? "AI"
+        let roleSuffix = delegated.roleTitle.trimmedNonEmpty.map { "（\($0)）" } ?? ""
+        return "由 AI 角色「\(delegated.displayName)\(roleSuffix)」辅助提议 · \(provider) / \(model)"
+    }
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        HStack(spacing: compact ? 3 : 4) {
+            Image(systemName: "sparkles")
+                .font(.system(size: compact ? 9 : 10, weight: .semibold))
+            Text(delegated.displayName)
+                .font(compact ? NetlasTheme.TypeScale.captionCompact : NetlasTheme.TypeScale.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if !compact, let model = delegated.modelIdentifier.trimmedNonEmpty {
+                Text("· \(model)")
+                    .font(NetlasTheme.TypeScale.captionCompactRegular)
+                    .foregroundStyle(tintColor.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .foregroundStyle(tintColor)
+        .padding(.horizontal, compact ? 5 : 7)
+        .padding(.vertical, compact ? 2 : 3)
+        .background(tintColor.opacity(isDark ? 0.18 : 0.12), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(tintColor.opacity(isDark ? 0.40 : 0.30), lineWidth: 0.75)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .help(helpText)
+    }
+}
+
 /// 侧栏底部浮动 Liquid Glass 底坞内无边框操作人身份触发行。
 struct SidebarOperatorProfileButton: View {
     let store: AppStore

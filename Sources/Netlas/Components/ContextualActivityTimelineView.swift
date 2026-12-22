@@ -457,6 +457,13 @@ private struct ContextualActivityCard: View {
                 nameLabel
             }
 
+            if let delegated = entry.delegatedActor {
+                Text("· 经由")
+                    .font(NetlasTheme.TypeScale.captionCompactRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                DelegatedAIActorBadge(delegated: delegated, compact: true)
+            }
+
             NetlasPill(
                 text: entry.source.label,
                 style: .subtle,

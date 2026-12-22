@@ -4619,6 +4619,9 @@ runSection42PartySideSyncChecks(tmp: tmp, calendar: calendar, anchorNow: anchorN
 // 44. 本地多操作人身份、加密链式审计日志、防抖合并/零差回滚、脱敏/裁剪、选择性还原与 100 轮随机属性测试
 runSection44AuditLogAndOperatorChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
 
+// 48. AI 文档/截图识别领域模型、端点探测、法定期限确定性算子、财务票据与双署名加密审计链
+runSection48AIModelsAndDualAuditChecks(tmp: tmp, calendar: calendar, anchorNow: anchorNow)
+
 try? FileManager.default.removeItem(at: docsRoot)
 try? FileManager.default.removeItem(at: tmp)
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILURES")
@@ -12053,6 +12056,595 @@ private func runSection44AuditLogAndOperatorChecks(tmp: URL, calendar: Calendar,
     check("47.5 Carbon Part 2 回归：RelationGraph A→B→A 重访历史保留 & 同节点再选清空新建草稿",
           revPushedOK && revBack1OK && revBack2OK && revFwd1OK && revFwd2OK
           && openedDraftOK && clearedDraftOnSameIDOK)
+}
+
+// MARK: - Section 48: AI Ingestion Domain Models, Statutory Deadline Calc, Vouchers & Dual-Attribution Audit Chain
+
+@MainActor
+private func runSection48AIModelsAndDualAuditChecks(tmp: URL, calendar: Calendar, anchorNow: Date) {
+    let s48Dir = tmp.appendingPathComponent("section48-ai-models", isDirectory: true)
+    try? FileManager.default.createDirectory(at: s48Dir, withIntermediateDirectories: true)
+
+    // 48.1 AIEndpointDetector + AIProviderEndpointConfig.normalizeBaseURL
+    let openAIRes = AIEndpointDetector.detect(from: "  https://api.openai.com/v1/chat/completions/  ")
+    let openAIOK = openAIRes.protocolKind == .openAICompatible
+        && openAIRes.normalizedBaseURL == "https://api.openai.com/v1"
+        && openAIRes.vendorLabel == "OpenAI"
+        && openAIRes.suggestedPrivacyMode == .cloudRedactedPII
+        && openAIRes.confidence == .high
+
+    let anthropicURLRes = AIEndpointDetector.detect(from: "https://api.anthropic.com/v1/messages/")
+    let anthropicKeyRes = AIEndpointDetector.detect(
+        from: "https://proxy.firm.example/claude/",
+        apiKeyHint: "sk-ant-api03-secret-demo"
+    )
+    let anthropicMsgStrip = AIProviderEndpointConfig.normalizeBaseURL("https://api.anthropic.com/messages/")
+    let anthropicOK = anthropicURLRes.protocolKind == .anthropicMessages
+        && anthropicURLRes.normalizedBaseURL == "https://api.anthropic.com"
+        && anthropicURLRes.vendorLabel == "Anthropic Claude"
+        && anthropicURLRes.suggestedPrivacyMode == .cloudRedactedPII
+        && anthropicKeyRes.protocolKind == .anthropicMessages
+        && anthropicKeyRes.normalizedBaseURL == "https://proxy.firm.example/claude"
+        && anthropicKeyRes.suggestedPrivacyMode == .cloudRedactedPII
+        && anthropicMsgStrip == "https://api.anthropic.com"
+
+    let ollamaTagsRes = AIEndpointDetector.detect(from: "http://127.0.0.1:11434/api/tags")
+    let ollamaChatRes = AIEndpointDetector.detect(from: "http://localhost:11434/api/chat/")
+    let ollamaOK = ollamaTagsRes.protocolKind == .ollamaNative
+        && ollamaTagsRes.normalizedBaseURL == "http://127.0.0.1:11434"
+        && ollamaTagsRes.vendorLabel == "Ollama 本地模型"
+        && ollamaTagsRes.suggestedPrivacyMode == .localOffline
+        && AIProviderProtocol.ollamaNative.supportsZeroDataLeaveByDefault
+        && ollamaChatRes.protocolKind == .ollamaNative
+        && ollamaChatRes.normalizedBaseURL == "http://localhost:11434"
+
+    let lmStudioRes = AIEndpointDetector.detect(from: "127.0.0.1:1234/v1/chat/completions")
+    let lmStudioOK = lmStudioRes.protocolKind == .openAICompatible
+        && lmStudioRes.normalizedBaseURL == "http://127.0.0.1:1234/v1"
+        && lmStudioRes.vendorLabel == "本地 OpenAI 兼容服务"
+        && lmStudioRes.suggestedPrivacyMode == .localOffline
+        && lmStudioRes.probeOrder == [.ollamaNative, .openAICompatible, .anthropicMessages]
+        && AIProviderEndpointConfig.isLoopbackHost(lmStudioRes.normalizedBaseURL)
+        && AIProviderEndpointConfig.isLoopbackHost("http://[::1]:8080/v1")
+
+    let deepSeekRes = AIEndpointDetector.detect(from: "https://api.deepseek.com/chat/completions")
+    let dashScopeRes = AIEndpointDetector.detect(from: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+    let customRes = AIEndpointDetector.detect(from: "https://ai-gateway.internal.example/v1/")
+    let cloudAndCustomOK = deepSeekRes.protocolKind == .openAICompatible
+        && deepSeekRes.normalizedBaseURL == "https://api.deepseek.com"
+        && deepSeekRes.vendorLabel == "DeepSeek"
+        && deepSeekRes.suggestedPrivacyMode == .cloudRedactedPII
+        && dashScopeRes.normalizedBaseURL == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        && dashScopeRes.vendorLabel.contains("DashScope")
+        && customRes.protocolKind == .openAICompatible
+        && customRes.normalizedBaseURL == "https://ai-gateway.internal.example/v1"
+        && customRes.vendorLabel == "自定义 AI 端点"
+        && customRes.suggestedPrivacyMode == .cloudRedactedPII
+        && customRes.probeOrder == [.openAICompatible, .anthropicMessages, .ollamaNative]
+        && customRes.confidence == .medium
+        && !AIProviderEndpointConfig.isLoopbackHost(customRes.normalizedBaseURL)
+
+    check("48.1 AIEndpointDetector 协议识别与 normalizeBaseURL（OpenAI/Anthropic/Ollama/LM Studio/DeepSeek/自定义）",
+          openAIOK && anthropicOK && ollamaOK && lmStudioOK && cloudAndCustomOK)
+
+    // 48.2 AIRoleProfile 预设、隐私边界、置信度排序与 ContentFingerprint SHA-256
+    let presets = AIRoleProfile.builtInPresets
+    let presetIDsUnique = Set(presets.map(\.id)).count == 4
+    let recommendedOK = AIRoleProfile.recommendedRole(for: .courtSummons) == .deadlineGuard
+        && AIRoleProfile.recommendedRole(for: .invoiceOrReceipt) == .voucherFinance
+        && AIRoleProfile.recommendedRole(for: .chatScreenshot) == .chatTriage
+        && AIRoleProfile.recommendedRole(for: .pleadingOrEvidence) == .caseIntake
+    let privacyOK = AIPrivacyMode.localOffline.allowsImageUpload
+        && !AIPrivacyMode.localOffline.requiresPIIRedaction
+        && !AIPrivacyMode.cloudRedactedPII.allowsImageUpload
+        && AIPrivacyMode.cloudRedactedPII.requiresPIIRedaction
+        && !AIPrivacyMode.cloudRawTextOnly.allowsImageUpload
+        && !AIPrivacyMode.cloudRawTextOnly.requiresPIIRedaction
+        && AIPrivacyMode.cloudFullMultimodal.allowsImageUpload
+        && !AIPrivacyMode.cloudFullMultimodal.requiresPIIRedaction
+    let confidenceOK = AIConfidenceLevel.low < AIConfidenceLevel.medium
+        && AIConfidenceLevel.medium < AIConfidenceLevel.high
+    let sha256VectorOK = ContentFingerprint.sha256Hex(Data("abc".utf8))
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let delegatedFromRole = presets[0].makeDelegatedActorSnapshot(
+        providerKind: AIProviderProtocol.ollamaNative.rawValue,
+        modelIdentifier: "qwen2.5vl:7b",
+        sourceCount: 3
+    )
+    let delegatedSnapOK = delegatedFromRole.profileID == AIRoleBuiltInKind.caseIntake.fixedProfileID
+        && delegatedFromRole.displayName == "案卷录入助手"
+        && delegatedFromRole.sourceCount == 3
+        && !delegatedFromRole.initials.isEmpty
+        && delegatedFromRole.displayBadgeText.contains("qwen2.5vl:7b")
+    check("48.2 AIRoleProfile 四角色预设、推荐路由、隐私模式边界与 SHA-256 指纹",
+          presets.count == 4 && presetIDsUnique && recommendedOK && privacyOK && confidenceOK && sha256VectorOK && delegatedSnapOK)
+
+    // 48.3 StatutoryDeadlineCalculator: 15-day appeal, Sunday & Saturday rollover, missing anchor guard, 4-tier rules
+    var greg = Calendar(identifier: .gregorian)
+    greg.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+
+    // 2026-12-01 (Tue) + 15 days = 2026-12-16 (Wed), no rollover
+    let servedWeekday = makeDate(2026, 12, 1, calendar: greg)
+    let appealNormal = StatutoryDeadlineCalculator.compute(
+        spec: StatutoryTriggerSpec(
+            triggerEvent: "一审判决送达",
+            anchorDate: servedWeekday,
+            periodDays: 15,
+            statutoryBasis: "民诉法第171条、第85条"
+        ),
+        calendar: greg
+    )
+    let expectedDec16 = greg.startOfDay(for: makeDate(2026, 12, 16, calendar: greg))
+    let appealNormalOK = appealNormal.deadline == expectedDec16
+        && !appealNormal.rolledFromWeekend
+        && !appealNormal.missingAnchorWarning
+
+    // 2026-12-05 (Sat) + 15 days = 2026-12-20 (Sun) -> rolls to 2026-12-21 (Mon)
+    let servedSunRoll = makeDate(2026, 12, 5, calendar: greg)
+    let appealSunRoll = StatutoryDeadlineCalculator.compute(
+        spec: StatutoryTriggerSpec(triggerEvent: "一审判决送达", anchorDate: servedSunRoll, periodDays: 15),
+        calendar: greg
+    )
+    let expectedDec21 = greg.startOfDay(for: makeDate(2026, 12, 21, calendar: greg))
+    let sunRollOK = appealSunRoll.deadline == expectedDec21
+        && appealSunRoll.rolledFromWeekend
+        && !appealSunRoll.missingAnchorWarning
+
+    // 2026-12-04 (Fri) + 15 days = 2026-12-19 (Sat) -> rolls to 2026-12-21 (Mon)
+    let servedSatRoll = makeDate(2026, 12, 4, calendar: greg)
+    let appealSatRoll = StatutoryDeadlineCalculator.compute(
+        spec: StatutoryTriggerSpec(triggerEvent: "一审判决送达", anchorDate: servedSatRoll, periodDays: 15),
+        calendar: greg
+    )
+    let satRollOK = appealSatRoll.deadline == expectedDec21
+        && appealSatRoll.rolledFromWeekend
+        && !appealSatRoll.missingAnchorWarning
+
+    // anchorDate == nil -> never fabricates dates!
+    let missingAnchor = StatutoryDeadlineCalculator.compute(
+        spec: StatutoryTriggerSpec(triggerEvent: "判决送达", anchorDate: nil, periodDays: 15),
+        calendar: greg
+    )
+    let invalidPeriod = StatutoryDeadlineCalculator.compute(
+        spec: StatutoryTriggerSpec(triggerEvent: "判决送达", anchorDate: servedWeekday, periodDays: 0),
+        calendar: greg
+    )
+    let guardOK = missingAnchor.deadline == nil
+        && missingAnchor.missingAnchorWarning
+        && !missingAnchor.rolledFromWeekend
+        && invalidPeriod.deadline == nil
+        && invalidPeriod.missingAnchorWarning
+
+    let safetyRules = StatutoryDeadlineCalculator.safetyReminderRules(for: "上诉届满")
+    let rulesOK = safetyRules.count == 4
+        && safetyRules.map(\.daysBefore) == [7, 3, 1, 0]
+        && safetyRules.map(\.urgency) == [.standard, .standard, .alarm, .alarm]
+
+    check("48.3 StatutoryDeadlineCalculator 15日上诉期、周六/周日顺延周一、缺基准日拒算与4级提醒规则",
+          appealNormalOK && sunRollOK && satRollOK && guardOK && rulesOK)
+
+    // 48.4 AIExtractionProposal 5类消歧守卫与 Codable 往返
+    let optA = AIFieldConflictOption(label: "按银行回单 ¥50,000", resolvedAmount: 50_000, followUpTodoAmount: 10_000, sourceDescription: "回单")
+    let optB = AIFieldConflictOption(label: "按发票 ¥60,000", resolvedAmount: 60_000, sourceDescription: "发票")
+    let unresolvedConflict = AIFieldConflict(
+        fieldTitle: "收款金额冲突",
+        reason: "回单与发票相差 ¥10,000",
+        options: [optA, optB],
+        selectedOptionID: UUID() // not matching optA or optB
+    )
+    let missingAnchorNode = AIProposedNodeItem(
+        title: "上诉期限",
+        deadlineKind: .statutory,
+        statutorySpec: StatutoryTriggerSpec(triggerEvent: "判决送达", anchorDate: nil, periodDays: 15)
+    )
+    var blockedProposal = AIExtractionProposal(
+        sourceDisplayTitle: "一审判决书.pdf",
+        documentKind: .courtRulingOrJudgment,
+        assignedRoleID: AIRoleBuiltInKind.deadlineGuard.fixedProfileID,
+        intentOptions: [
+            AIIntentOption(id: .createOrUpdateCaseAndNodes, title: "写入案件与法定期限", subtitle: "新增上诉死线", isRecommended: true, confidence: .high),
+            AIIntentOption(id: .attachArchiveOnly, title: "仅归档", subtitle: "不建节点", isRecommended: false, confidence: .low),
+        ],
+        selectedIntent: .createOrUpdateCaseAndNodes,
+        targetChoice: .needsUserSelection,
+        proposedNodes: [missingAnchorNode],
+        fieldConflicts: [unresolvedConflict],
+        confidence: .medium
+    )
+    let blockedStateOK = blockedProposal.hasMissingStatutoryAnchor
+        && blockedProposal.hasUnresolvedDisambiguation
+        && !blockedProposal.isReadyToCommit
+        && blockedProposal.priorityRank == 0
+
+    // Resolve anchor + target + conflict -> becomes ready to commit
+    let anchorCand = AIDateAnchorCandidate(label: "送达回证签收日", date: servedSunRoll, sourceDocumentName: "送达回证.jpg", isRecommended: true)
+    blockedProposal.proposedNodes[0].dateAnchorCandidates = [anchorCand]
+    blockedProposal.proposedNodes[0].selectedDateAnchorID = anchorCand.id
+    blockedProposal.targetChoice = .existingCase(AppData.huashengProjectID)
+    blockedProposal.fieldConflicts[0].selectedOptionID = optA.id
+    let resolvedDates = blockedProposal.proposedNodes[0].resolvedDates(calendar: greg)
+    let resolvedStateOK = !blockedProposal.hasMissingStatutoryAnchor
+        && !blockedProposal.hasUnresolvedDisambiguation
+        && blockedProposal.isReadyToCommit
+        && blockedProposal.priorityRank == 2
+        && resolvedDates?.end == expectedDec21
+
+    let proposalEncoder = JSONEncoder()
+    proposalEncoder.dateEncodingStrategy = .iso8601
+    let proposalDecoder = JSONDecoder()
+    proposalDecoder.dateDecodingStrategy = .iso8601
+    let proposalRoundTripOK: Bool = {
+        guard let encoded = try? proposalEncoder.encode(blockedProposal),
+              let decoded = try? proposalDecoder.decode(AIExtractionProposal.self, from: encoded) else {
+            return false
+        }
+        return decoded == blockedProposal
+    }()
+    check("48.4 AIExtractionProposal 五类消歧守卫、跨文档基准日解析与 Codable 往返",
+          blockedStateOK && resolvedStateOK && proposalRoundTripOK)
+
+    // 48.5 Project.vouchers & AppData.ingestedDocuments JSON 往返 + 兼容旧版 v4 JSON
+    let v1 = FinancialVoucher(
+        kind: .bankSlip,
+        voucherNumber: "BK-2026-001",
+        issueDate: anchorNow,
+        amount: 50_000,
+        direction: .receivable,
+        counterpartyName: "华盛建工集团",
+        countsTowardFulfilled: true,
+        note: "首期回款",
+        sourceSHA256: ContentFingerprint.sha256Hex(Data("bank-slip-1".utf8)),
+        createdAt: anchorNow
+    )
+    let v2 = FinancialVoucher(
+        kind: .courtFee,
+        voucherNumber: "CF-2026-002",
+        issueDate: anchorNow,
+        amount: 2_500,
+        taxAmount: 0,
+        direction: .payable,
+        counterpartyName: "朝阳区法院",
+        countsTowardFulfilled: false,
+        note: "诉讼费暂不计入履行额",
+        createdAt: anchorNow
+    )
+    let projWithVouchers = Project(
+        name: "票据测试案",
+        color: .teal,
+        caseNumber: "(2026)京0105民初8888号",
+        vouchers: [v1, v2]
+    )
+    let ingestedRec = IngestedDocumentRecord(
+        sourceSHA256: v1.sourceSHA256!,
+        originalFileName: "回单.pdf",
+        ingestedAt: anchorNow,
+        auditEntryID: UUID(),
+        aiRoleName: "票据财务助理",
+        relatedProjectIDs: [projWithVouchers.id]
+    )
+    let sampleData = AppData(
+        schemaVersion: AppData.currentSchemaVersion,
+        projects: [projWithVouchers],
+        nodes: [],
+        ingestedDocuments: [ingestedRec]
+    )
+    let isoEncoder = JSONEncoder()
+    isoEncoder.dateEncodingStrategy = .iso8601
+    let roundTripV4OK: Bool = {
+        guard AppData.currentSchemaVersion == 4,
+              let bytes = try? isoEncoder.encode(sampleData),
+              let decoded = try? AppData.decode(from: bytes),
+              decoded.schemaVersion == 4,
+              decoded.projects.count == 1,
+              decoded.projects[0].vouchers.count == 2,
+              abs(decoded.projects[0].fulfilledVoucherSum - 50_000.0) < 0.001,
+              decoded.ingestedDocuments.count == 1,
+              decoded.ingestedDocuments[0].sourceSHA256 == v1.sourceSHA256 else {
+            return false
+        }
+        return true
+    }()
+
+    // Strip "vouchers" and "ingestedDocuments" from encoded v4 JSON to simulate pre-AI v4 data.json
+    let legacyV4CompatOK: Bool = {
+        guard let bytes = try? isoEncoder.encode(sampleData),
+              var rootObj = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+              var projArr = rootObj["projects"] as? [[String: Any]] else {
+            return false
+        }
+        rootObj.removeValue(forKey: "ingestedDocuments")
+        for idx in projArr.indices {
+            projArr[idx].removeValue(forKey: "vouchers")
+        }
+        rootObj["projects"] = projArr
+        guard let strippedBytes = try? JSONSerialization.data(withJSONObject: rootObj),
+              let decoded = try? AppData.decode(from: strippedBytes) else {
+            return false
+        }
+        return decoded.schemaVersion == 4
+            && decoded.projects.count == 1
+            && decoded.projects[0].vouchers.isEmpty
+            && decoded.projects[0].fulfilledVoucherSum == 0
+            && decoded.ingestedDocuments.isEmpty
+    }()
+
+    // Verify sanitization clamps negative voucher amounts and dedupes ingestedDocuments
+    var dirtyData = sampleData
+    dirtyData.projects[0].vouchers.append(FinancialVoucher(kind: .invoice, amount: -999, countsTowardFulfilled: true))
+    dirtyData.ingestedDocuments.append(ingestedRec)
+    let cleanData = dirtyData.sanitized()
+    let sanitizeVouchersOK = cleanData.projects[0].vouchers.count == 3
+        && cleanData.projects[0].vouchers[2].amount == 0
+        && abs(cleanData.projects[0].fulfilledVoucherSum - 50_000.0) < 0.001
+        && cleanData.ingestedDocuments.count == 1
+
+    check("48.5 Project.vouchers / fulfilledVoucherSum / AppData.ingestedDocuments v4 往返、旧版 JSON 兼容与清洗",
+          roundTripV4OK && legacyV4CompatOK && sanitizeVouchersOK)
+
+    // 48.6 Legacy 11-segment hash invariance + tolerant ChainedAuditRecord.source decoding
+    let legacyActor = AuditActorSnapshot(
+        actorID: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
+        displayName: "张主办律师",
+        roleTitle: "主办律师",
+        avatarColorHex: "#3B6EA5",
+        isSystem: false
+    )
+    let legacyEntryID = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
+    let legacyCommitment = String(repeating: "a", count: 64)
+    let legacyHashOK: Bool = {
+        guard let computed = try? AuditHashChain.computeRecordHash(
+            formatVersion: 1,
+            sequence: 1,
+            kind: .entry,
+            entryID: legacyEntryID,
+            recordedAtEpochMillis: 1_765_000_000_000,
+            actor: legacyActor,
+            delegatedActor: nil,
+            source: .createProject,
+            revertedTargetEntryID: nil,
+            payloadCommitment: legacyCommitment,
+            previousHash: AuditHashChain.genesisPreviousHash
+        ),
+        let actorBytes = try? AuditHashChain.makeCanonicalEncoder().encode(legacyActor) else {
+            return false
+        }
+        let actorJSON = String(decoding: actorBytes, as: UTF8.self)
+        let exact11Segments = "netlas.audit.record.v1|1|1|entry|\(legacyEntryID.uuidString)|1765000000000|\(actorJSON)|createProject||\(legacyCommitment)|GENESIS"
+        let expected = AuditHashChain.sha256Hex(Data(exact11Segments.utf8))
+        return computed == expected
+    }()
+
+    let tolerantSourceOK: Bool = {
+        let unknownSourceJSON = """
+        {"formatVersion":1,"sequence":1,"kind":"entry","entryID":"\(legacyEntryID.uuidString)","recordedAtEpochMillis":1765000000000,"actor":{"actorID":"\(legacyActor.actorID.uuidString)","avatarColorHex":"#3B6EA5","displayName":"张主办律师","isSystem":false,"roleTitle":"主办律师"},"source":"futureUnknownAction","isRedacted":false,"payloadCommitment":"\(legacyCommitment)","previousHash":"GENESIS","recordHash":"\(legacyCommitment)"}
+        """
+        guard let decoded = try? JSONDecoder().decode(ChainedAuditRecord.self, from: Data(unknownSourceJSON.utf8)) else {
+            return false
+        }
+        return decoded.source == nil && decoded.delegatedActor == nil
+    }()
+
+    check("48.6 传统 11 段哈希链零漂移 & ChainedAuditRecord.source 未知枚举容错解码",
+          legacyHashOK && tolerantSourceOK)
+
+    // 48.7 Dual-attribution AuditLogStore + AppStore.performAIAuditedMutation + disk reload + redact + tamper + revert
+    let auditDir = s48Dir.appendingPathComponent("dual-audit", isDirectory: true)
+    try? FileManager.default.createDirectory(at: auditDir, withIntermediateDirectories: true)
+    let dataURL = auditDir.appendingPathComponent("data.json")
+    let auditLogURL = auditDir.appendingPathComponent("activity-log.jsonl")
+
+    let opStore = OperatorProfileStore(
+        defaults: nil,
+        isDemoOrSeedMode: false,
+        defaultNameProvider: { "张主办律师" }
+    )
+    _ = opStore.updateOperator(
+        id: opStore.currentOperatorID,
+        displayName: "张主办律师",
+        roleTitle: "主办律师",
+        avatarColorHex: "#3B6EA5"
+    )
+
+    let dualStore = AppStore(
+        store: JSONFileStore(fileURL: dataURL),
+        useSeedOnly: false,
+        operatorStore: opStore,
+        nowProvider: { anchorNow }
+    )
+
+    // Step 1: Human-only mutation (seq 1, delegatedActor == nil)
+    let projectA = dualStore.saveProjectFromEditor(
+        existingProjectID: nil,
+        input: ProjectEditorInput(
+            name: "华盛工程款纠纷",
+            color: .blue,
+            customColorHex: nil,
+            caseNumber: "(2026)京0105民初1001号",
+            court: "北京市朝阳区人民法院",
+            parties: [],
+            blueprintID: nil,
+            folderPath: nil,
+            folderBookmarkData: nil,
+            isArchived: false
+        )
+    )!
+
+    // Step 2: AI-assisted dual-attribution mutation on Project A (adds voucher + statutory node)
+    let voucherRole = AIRoleProfile.builtInPresets.first { $0.builtInKind == .voucherFinance }!
+    let aiDelegated = voucherRole.makeDelegatedActorSnapshot(
+        providerKind: AIProviderProtocol.ollamaNative.rawValue,
+        modelIdentifier: "qwen2.5vl:7b",
+        sourceCount: 2
+    )
+    let ingestedVoucher = FinancialVoucher(
+        kind: .bankSlip,
+        voucherNumber: "BS-20261206-01",
+        issueDate: anchorNow,
+        amount: 120_000,
+        direction: .receivable,
+        counterpartyName: "华盛建工集团",
+        countsTowardFulfilled: true,
+        note: "AI识别银行回单",
+        createdAt: anchorNow
+    )
+    var aiNodeID: UUID?
+    dualStore.performAIAuditedMutation(
+        delegatedActor: aiDelegated,
+        summaryHint: "AI 识别回单与上诉期限并入库",
+        detailNote: "来源：银行回单.pdf、一审判决书.pdf"
+    ) {
+        _ = dualStore.addVoucher(ingestedVoucher, toProject: projectA.id)
+        if var createdNode = dualStore.addNode(title: "一审判决上诉期限", projectID: projectA.id) {
+            createdNode.kind = .milestone
+            createdNode.start = expectedDec21
+            createdNode.end = expectedDec21
+            createdNode.deadlineKind = .statutory
+            createdNode.reminders = StatutoryDeadlineCalculator.safetyReminderRules(for: createdNode.title)
+            dualStore.updateNode(createdNode)
+            aiNodeID = createdNode.id
+        }
+    }
+
+    // Step 3: Second AI-assisted mutation creating a confidential Project B (to test redaction on AI record)
+    let intakeRole = AIRoleProfile.builtInPresets.first { $0.builtInKind == .caseIntake }!
+    let intakeDelegated = intakeRole.makeDelegatedActorSnapshot(
+        providerKind: AIProviderProtocol.anthropicMessages.rawValue,
+        modelIdentifier: "claude-sonnet-4-5",
+        sourceCount: 1
+    )
+    var projectBID: UUID?
+    dualStore.performAIAuditedMutation(
+        delegatedActor: intakeDelegated,
+        summaryHint: "AI 建档涉密案卷 B"
+    ) {
+        let pB = dualStore.saveProjectFromEditor(
+            existingProjectID: nil,
+            input: ProjectEditorInput(
+                name: "涉密商业秘密案 B",
+                color: .purple,
+                customColorHex: nil,
+                caseNumber: "(2026)京0108民初9999号",
+                court: "北京市海淀区人民法院",
+                parties: [],
+                blueprintID: nil,
+                folderPath: nil,
+                folderBookmarkData: nil,
+                isArchived: false
+            )
+        )
+        projectBID = pB?.id
+    }
+
+    dualStore.flushPendingSave()
+    dualStore.auditStore.flushDiskQueue()
+
+    let aiEntryA = dualStore.auditStore.entries.first { $0.summary == "AI 识别回单与上诉期限并入库" }
+    let humanEntry = dualStore.auditStore.entries.first { $0.source == AuditActionSource.createProject }
+    let hasVoucherFieldDiff = aiEntryA?.changes.contains { change in
+        change.entityType == .project && change.fieldChanges.contains { $0.fieldKey == "vouchers" }
+    } == true
+    let hasCreatedAINodeDiff = aiEntryA?.changes.contains { change in
+        change.entityType == .node && change.changeKind == .created && change.entityID == aiNodeID
+    } == true
+    let inMemoryDualOK = aiEntryA != nil
+        && aiEntryA?.source == AuditActionSource.aiDocumentIngest
+        && aiEntryA?.actor.displayName == "张主办律师"
+        && aiEntryA?.delegatedActor == aiDelegated
+        && humanEntry?.delegatedActor == nil
+        && hasVoucherFieldDiff
+        && hasCreatedAINodeDiff
+        && dualStore.auditStore.verifyIntegrity().isValid
+
+    // Reload from disk and verify mixed legacy + AI-attributed chain
+    let reloadedOpStore = OperatorProfileStore(
+        defaults: nil,
+        isDemoOrSeedMode: false,
+        defaultNameProvider: { "张主办律师" }
+    )
+    let reloadedStore = AppStore(
+        store: JSONFileStore(fileURL: dataURL),
+        useSeedOnly: false,
+        operatorStore: reloadedOpStore,
+        nowProvider: { anchorNow }
+    )
+    let reloadedAIEntry = aiEntryA.flatMap { reloadedStore.auditStore.entry(with: $0.id) }
+    let reloadedVerify = reloadedStore.auditStore.verifyIntegrity()
+    let reloadedProjA = reloadedStore.data.projects.first { $0.id == projectA.id }
+    let diskReloadOK = reloadedVerify.isValid
+        && reloadedAIEntry?.delegatedActor == aiDelegated
+        && reloadedAIEntry?.actor.displayName == "张主办律师"
+        && reloadedAIEntry?.source == AuditActionSource.aiDocumentIngest
+        && reloadedProjA?.vouchers.count == 1
+        && abs((reloadedProjA?.fulfilledVoucherSum ?? 0) - 120_000) < 0.001
+
+    // Redact confidential AI-ingested Project B -> chain must stay valid after reload
+    let redactedCount = projectBID.map {
+        reloadedStore.auditStore.redactProjectHistory(
+            projectID: $0,
+            actor: reloadedStore.operatorStore.currentActorSnapshot,
+            now: anchorNow
+        )
+    } ?? 0
+    reloadedStore.auditStore.flushDiskQueue()
+    let postRedactAudit = AuditLogStore(
+        fileURL: auditLogURL,
+        backupsDirectoryURL: auditDir.appendingPathComponent("Backups"),
+        ioQueue: DispatchQueue(label: "com.char.netlas.s48.redact"),
+        inMemoryOnly: false
+    )
+    let postRedactVerify = postRedactAudit.verifyIntegrity()
+    let redactedEntryPreservesDelegated = postRedactAudit.entries.contains {
+        $0.isRedacted && $0.delegatedActor == intakeDelegated
+    }
+    let redactChainOK = redactedCount == 1
+        && postRedactVerify.isValid
+        && postRedactVerify.redactedEntryCount == 1
+        && redactedEntryPreservesDelegated
+
+    // Tamper delegatedActor.modelIdentifier on disk -> verifyChain MUST fail at aiEntryA.sequence!
+    let tamperedLogURL = s48Dir.appendingPathComponent("tampered-activity-log.jsonl")
+    let tamperDetectedOK: Bool = {
+        guard let rawText = try? String(contentsOf: auditLogURL, encoding: .utf8),
+              rawText.contains("qwen2.5vl:7b") else {
+            return false
+        }
+        let tamperedText = rawText.replacingOccurrences(of: "qwen2.5vl:7b", with: "tampered-model-99b")
+        do {
+            try Data(tamperedText.utf8).write(to: tamperedLogURL, options: [.atomic])
+        } catch {
+            return false
+        }
+        let tamperedAudit = AuditLogStore(
+            fileURL: tamperedLogURL,
+            backupsDirectoryURL: auditDir.appendingPathComponent("Backups"),
+            ioQueue: DispatchQueue(label: "com.char.netlas.s48.tamper"),
+            inMemoryOnly: false
+        )
+        let verifyTampered = tamperedAudit.verifyIntegrity()
+        return !verifyTampered.isValid && verifyTampered.firstBrokenSequence == aiEntryA?.sequence
+    }()
+
+    // Selective revert of AI-ingested Project A voucher + node mutation
+    let revertOK: Bool = {
+        guard let targetID = aiEntryA?.id else { return false }
+        let res = reloadedStore.revertAuditEntry(targetID, reasonNote: "核对发现回单归属误判")
+        reloadedStore.flushPendingSave()
+        reloadedStore.auditStore.flushDiskQueue()
+        guard case .success = res else { return false }
+        let projAfter = reloadedStore.data.projects.first { $0.id == projectA.id }
+        let nodeRemoved = aiNodeID.map { id in !reloadedStore.data.nodes.contains { $0.id == id } } ?? false
+        let entryMarkedReverted = reloadedStore.auditStore.entry(with: targetID)?.isRevertedLater == true
+        let chainStillValid = reloadedStore.auditStore.verifyIntegrity().isValid
+        return projAfter != nil
+            && projAfter!.vouchers.isEmpty
+            && projAfter!.fulfilledVoucherSum == 0
+            && nodeRemoved
+            && entryMarkedReverted
+            && chainStillValid
+    }()
+
+    check("48.7 双署名审计链：performAIAuditedMutation、磁盘重载、涉密脱敏保链、篡改 delegatedActor 检出与选择性还原票据/节点",
+          inMemoryDualOK && diskReloadOK && redactChainOK && tamperDetectedOK && revertOK)
 }
 
 MainActor.assumeIsolated {

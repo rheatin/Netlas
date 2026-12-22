@@ -211,3 +211,49 @@ struct AuditActorSnapshot: Codable, Equatable, Hashable, Sendable {
         return displayName
     }
 }
+
+/// 写入审计日志的 AI 代理角色快照（纯标量/字符串/UUID，无 Date/Double/Dictionary，保证哈希链序列化完全确定性）。
+struct AuditDelegatedActorSnapshot: Codable, Equatable, Hashable, Sendable {
+    var profileID: UUID
+    var displayName: String
+    var roleTitle: String
+    var avatarColorHex: String
+    var providerKind: String
+    var modelIdentifier: String
+    var sourceCount: Int
+
+    init(
+        profileID: UUID,
+        displayName: String,
+        roleTitle: String,
+        avatarColorHex: String = "#7A5EA7",
+        providerKind: String,
+        modelIdentifier: String,
+        sourceCount: Int = 1
+    ) {
+        self.profileID = profileID
+        self.displayName = displayName
+        self.roleTitle = roleTitle
+        self.avatarColorHex = avatarColorHex
+        self.providerKind = providerKind
+        self.modelIdentifier = modelIdentifier
+        self.sourceCount = max(0, sourceCount)
+    }
+
+    var initials: String {
+        OperatorIdentity.makeInitials(from: displayName, emptyFallback: "AI")
+    }
+
+    var displayBadgeText: String {
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = modelIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty && !trimmedModel.isEmpty {
+            return "\(trimmedName) · \(trimmedModel)"
+        }
+        if !trimmedName.isEmpty {
+            return trimmedName
+        }
+        let trimmedRole = roleTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedRole.isEmpty ? "AI 助理" : trimmedRole
+    }
+}

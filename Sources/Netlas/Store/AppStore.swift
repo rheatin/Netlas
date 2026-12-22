@@ -344,6 +344,7 @@ final class AppStore {
     private struct PendingAuditBuffer {
         let baselineBefore: AppData
         let actor: AuditActorSnapshot
+        let delegatedActor: AuditDelegatedActorSnapshot?
         let source: AuditActionSource
         let coalescingKey: String
         let summaryHint: String?
@@ -360,6 +361,7 @@ final class AppStore {
     @ObservationIgnored private var auditCoalesceGeneration: UInt64 = 0
     @ObservationIgnored private var transactionDepth = 0
     @ObservationIgnored private var outermostSource: AuditActionSource?
+    @ObservationIgnored private var outermostDelegatedActor: AuditDelegatedActorSnapshot?
     @ObservationIgnored private var outermostSummaryHint: String?
     @ObservationIgnored private var outermostDetailNote: String?
     @ObservationIgnored private var deferredSaveInTransaction = false
@@ -708,9 +710,79 @@ final class AppStore {
         if redoStack.count > 40 { redoStack.removeFirst(redoStack.count - 40) }
     }
 
+    /// 执行由 AI 角色协助、经当前人工操作人确认入库的审计事务（写入双署名哈希链）。
+    @discardableResult
+    func performAIAuditedMutation<R>(
+        delegatedActor: AuditDelegatedActorSnapshot,
+        summaryHint: String? = nil,
+        detailNote: String? = nil,
+        mutate: @MainActor () -> R
+    ) -> R {
+        let beforeData = data
+        return performAuditedMutation(
+            source: .aiDocumentIngest,
+            delegatedActor: delegatedActor,
+            summaryHint: summaryHint,
+            detailNote: detailNote
+        ) {
+            let result = mutate()
+            if data != beforeData {
+                save()
+            }
+            return result
+        }
+    }
+
+    /// 向指定案件追加结构化财务票据（支持独立审计或参与 `performAIAuditedMutation` 事务合并）。
+    @discardableResult
+    func addVoucher(_ voucher: FinancialVoucher, toProject projectID: UUID) -> Bool {
+        guard let projectIdx = data.projects.firstIndex(where: { $0.id == projectID }) else {
+            return false
+        }
+        let cleaned = voucher.sanitized()
+        return performAuditedMutation(source: .editProject) {
+            if let existingIdx = data.projects[projectIdx].vouchers.firstIndex(where: { $0.id == cleaned.id }) {
+                data.projects[projectIdx].vouchers[existingIdx] = cleaned
+            } else {
+                data.projects[projectIdx].vouchers.append(cleaned)
+            }
+            save()
+            return true
+        }
+    }
+
+    /// 从指定案件移除一条财务票据。
+    @discardableResult
+    func removeVoucher(id voucherID: UUID, fromProject projectID: UUID) -> Bool {
+        guard let projectIdx = data.projects.firstIndex(where: { $0.id == projectID }),
+              data.projects[projectIdx].vouchers.contains(where: { $0.id == voucherID }) else {
+            return false
+        }
+        return performAuditedMutation(source: .editProject) {
+            data.projects[projectIdx].vouchers.removeAll { $0.id == voucherID }
+            save()
+            return true
+        }
+    }
+
+    /// 记录已入库文书的 SHA-256 指纹（按哈希去重幂等写入并落盘）。
+    func recordIngestedDocument(_ record: IngestedDocumentRecord) {
+        guard let normalizedHash = record.sourceSHA256.trimmedNonEmpty?.lowercased() else { return }
+        var normalized = record
+        normalized.sourceSHA256 = normalizedHash
+        normalized.relatedProjectIDs = Array(Set(record.relatedProjectIDs)).sorted(by: uuidLessThan)
+        if let idx = data.ingestedDocuments.firstIndex(where: { $0.sourceSHA256 == normalizedHash }) {
+            data.ingestedDocuments[idx] = normalized
+        } else {
+            data.ingestedDocuments.append(normalized)
+        }
+        save()
+    }
+
     @discardableResult
     private func performAuditedMutation<R>(
         source: AuditActionSource,
+        delegatedActor: AuditDelegatedActorSnapshot? = nil,
         coalescingKey: String? = nil,
         coalesceAudit: Bool = false,
         summaryHint: String? = nil,
@@ -729,6 +801,7 @@ final class AppStore {
             if var pending = pendingAuditBuffer,
                pending.coalescingKey == key,
                pending.actor.actorID == currentActor.actorID,
+               pending.delegatedActor == delegatedActor,
                now.timeIntervalSince(pending.lastUpdatedAt) < 1.2 {
                 pending.lastUpdatedAt = now
                 pendingAuditBuffer = pending
@@ -759,6 +832,7 @@ final class AppStore {
                 pendingAuditBuffer = PendingAuditBuffer(
                     baselineBefore: baselineBefore,
                     actor: currentActor,
+                    delegatedActor: delegatedActor,
                     source: source,
                     coalescingKey: key,
                     summaryHint: summaryHint,
@@ -803,6 +877,7 @@ final class AppStore {
 
         transactionDepth = 1
         outermostSource = source
+        outermostDelegatedActor = delegatedActor
         outermostSummaryHint = summaryHint
         outermostDetailNote = detailNote
         deferredSaveInTransaction = false
@@ -810,12 +885,14 @@ final class AppStore {
         let result = mutate()
 
         let effectiveSource = outermostSource ?? source
+        let effectiveDelegatedActor = outermostDelegatedActor ?? delegatedActor
         let effectiveSummaryHint = outermostSummaryHint ?? summaryHint
         let effectiveDetailNote = outermostDetailNote ?? detailNote
         let needsSave = deferredSaveInTransaction
 
         transactionDepth = 0
         outermostSource = nil
+        outermostDelegatedActor = nil
         outermostSummaryHint = nil
         outermostDetailNote = nil
         deferredSaveInTransaction = false
@@ -830,6 +907,7 @@ final class AppStore {
         ) {
             auditStore.appendEntry(
                 actor: operatorStore.currentActorSnapshot,
+                delegatedActor: effectiveDelegatedActor,
                 source: effectiveSource,
                 summary: diffOut.summary,
                 detailNote: diffOut.detailNote,
@@ -886,6 +964,7 @@ final class AppStore {
         ) {
             auditStore.appendEntry(
                 actor: pending.actor,
+                delegatedActor: pending.delegatedActor,
                 source: pending.source,
                 summary: diffOut.summary,
                 detailNote: diffOut.detailNote,

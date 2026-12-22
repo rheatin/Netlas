@@ -188,6 +188,8 @@ struct Project: Identifiable, Codable, Hashable {
     var financials: CaseFinancials?
     /// 经办人员引用（我方代理律师 / 对方代理律师 / 内部项目联系人）。
     var handlers: [CaseHandlerReference]
+    /// 案件关联的结构化财务票据（发票 / 收据 / 银行回单 / 诉讼费票据等）。
+    var vouchers: [FinancialVoucher]
 
     init(
         id: UUID = UUID(),
@@ -217,7 +219,8 @@ struct Project: Identifiable, Codable, Hashable {
         proceedings: [CaseProceeding] = [],
         currentProceedingID: UUID? = nil,
         financials: CaseFinancials? = nil,
-        handlers: [CaseHandlerReference] = []
+        handlers: [CaseHandlerReference] = [],
+        vouchers: [FinancialVoucher] = []
     ) {
         let resolvedStatus = caseStatus ?? (isArchived ? .closed : .active)
         self.id = id
@@ -248,6 +251,7 @@ struct Project: Identifiable, Codable, Hashable {
         self.currentProceedingID = currentProceedingID ?? proceedings.last?.id
         self.financials = financials
         self.handlers = handlers
+        self.vouchers = vouchers
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -255,7 +259,7 @@ struct Project: Identifiable, Codable, Hashable {
         case folderPath, folderBookmarkData, customFields
         case archiveNumber, caseStatus, businessProject, causeOfAction, caseSummary
         case registrationUnit, registrationUnitClosed, registrationDate
-        case riskHighlights, extraNote, proceedings, currentProceedingID, financials, handlers
+        case riskHighlights, extraNote, proceedings, currentProceedingID, financials, handlers, vouchers
     }
 
     init(from decoder: Decoder) throws {
@@ -295,10 +299,21 @@ struct Project: Identifiable, Codable, Hashable {
         self.currentProceedingID = try container.decodeIfPresent(UUID.self, forKey: .currentProceedingID)
         self.financials = try container.decodeIfPresent(CaseFinancials.self, forKey: .financials)
         self.handlers = try container.decodeIfPresent([CaseHandlerReference].self, forKey: .handlers) ?? []
+        self.vouchers = try container.decodeIfPresent([FinancialVoucher].self, forKey: .vouchers) ?? []
     }
 }
 
 extension Project {
+    /// 计入已履行金额的财务票据总额（仅汇总 `countsTowardFulfilled` 且金额非负有限的票据）。
+    var fulfilledVoucherSum: Double {
+        vouchers.reduce(0) { sum, voucher in
+            guard voucher.countsTowardFulfilled, voucher.amount.isFinite, voucher.amount >= 0 else {
+                return sum
+            }
+            return sum + voucher.amount
+        }
+    }
+
     /// 视图层统一入口：预设色或自定义色的最终显示颜色。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
 

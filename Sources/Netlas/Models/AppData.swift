@@ -18,6 +18,8 @@ struct AppData: Codable, Equatable {
     var personRelations: [PersonRelation]
     /// 用户保存的聚焦案件组（v3 扩展字段，旧数据为空）。
     var savedCaseGroups: [SavedCaseGroup]
+    /// 已通过 AI 智能识别入库的文书指纹索引（v4 扩展字段，旧数据为空）。
+    var ingestedDocuments: [IngestedDocumentRecord]
 
     static let currentSchemaVersion = 4
 
@@ -43,7 +45,8 @@ struct AppData: Codable, Equatable {
         recentCustomColors: [String] = [],
         persons: [Person] = [],
         personRelations: [PersonRelation] = [],
-        savedCaseGroups: [SavedCaseGroup] = []
+        savedCaseGroups: [SavedCaseGroup] = [],
+        ingestedDocuments: [IngestedDocumentRecord] = []
     ) {
         self.schemaVersion = schemaVersion
         self.projects = projects
@@ -55,10 +58,11 @@ struct AppData: Codable, Equatable {
         self.persons = persons
         self.personRelations = personRelations
         self.savedCaseGroups = savedCaseGroups
+        self.ingestedDocuments = ingestedDocuments
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors, persons, personRelations, savedCaseGroups
+        case schemaVersion, projects, nodes, links, triggeredAlerts, workspaceTemplate, recentCustomColors, persons, personRelations, savedCaseGroups, ingestedDocuments
     }
 
     init(from decoder: Decoder) throws {
@@ -75,6 +79,7 @@ struct AppData: Codable, Equatable {
         )
         self.recentCustomColors = try container.decodeIfPresent([String].self, forKey: .recentCustomColors) ?? []
         self.savedCaseGroups = try container.decodeIfPresent([SavedCaseGroup].self, forKey: .savedCaseGroups) ?? []
+        self.ingestedDocuments = try container.decodeIfPresent([IngestedDocumentRecord].self, forKey: .ingestedDocuments) ?? []
         self.personRelations = try container.decodeIfPresent([PersonRelation].self, forKey: .personRelations) ?? []
         if let decodedPersons = try container.decodeIfPresent([Person].self, forKey: .persons) {
             self.persons = decodedPersons
@@ -586,6 +591,15 @@ struct AppData: Codable, Equatable {
         result.persons = dedupeByID(result.persons)
         result.personRelations = dedupeByID(result.personRelations)
         result.savedCaseGroups = dedupeByID(result.savedCaseGroups)
+        result.ingestedDocuments = dedupeByID(
+            result.ingestedDocuments.compactMap { record -> IngestedDocumentRecord? in
+                guard let normalizedHash = record.sourceSHA256.trimmedNonEmpty?.lowercased() else { return nil }
+                var copy = record
+                copy.sourceSHA256 = normalizedHash
+                copy.relatedProjectIDs = Array(Set(copy.relatedProjectIDs)).sorted(by: uuidLessThan)
+                return copy
+            }
+        )
         result.triggeredAlerts = dedupeByID(result.triggeredAlerts)
 
         for index in result.persons.indices {
@@ -661,8 +675,13 @@ struct AppData: Codable, Equatable {
                 result.projects[index].currentProceedingID = lastID
             }
 
-            // 5. 清洗财务概要、登记日期与风险亮点
+            // 5. 清洗财务概要、财务票据、登记日期与风险亮点
             result.projects[index].financials = result.projects[index].financials?.sanitized()
+            if !result.projects[index].vouchers.isEmpty {
+                result.projects[index].vouchers = dedupeByID(
+                    result.projects[index].vouchers.map { $0.sanitized() }
+                )
+            }
             if let regDate = result.projects[index].registrationDate,
                !regDate.timeIntervalSinceReferenceDate.isFinite {
                 result.projects[index].registrationDate = nil

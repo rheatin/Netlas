@@ -18,6 +18,31 @@ struct ReleaseChangelogEntry: Identifiable, Equatable {
 enum ReleaseChangelog {
     static let entries: [ReleaseChangelogEntry] = [
         ReleaseChangelogEntry(
+            version: "0.7.2",
+            date: "2026-12-22",
+            headline: "网络图视口固定浮动案名与显隐开关、诉讼地位语义统一配色与完整下拉展示",
+            highlights: [
+                ReleaseHighlight(
+                    id: "0.7.2-network-floating-lane",
+                    category: "网络图",
+                    title: "左侧浮动案件名视口固定与显隐开关",
+                    detail: "将浮动案件名胶囊移出画布滚动层改为视口左缘固定渲染，彻底解决横向滚动时名称左侧被裁切的问题；同时在右下角缩放条旁新增 Liquid Glass「浮动案名」一键开关。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.2-party-role-semantics",
+                    category: "诉讼地位",
+                    title: "按诉讼身份统一着色并完整展示「被执行人」",
+                    detail: "侧栏、案件卷宗与人员库中的诉讼地位标签改为按原告/申请执行人/被告与被执行人/第三人统一语义着色，不再跟随案件色；同步提升案件编辑弹窗「诉讼地位」下拉高度，全部 10 项（含被执行人）无需滚动即可一次看全。"
+                ),
+                ReleaseHighlight(
+                    id: "0.7.2-sidebar-dock-scrim",
+                    category: "侧栏体验",
+                    title: "侧栏底部悬浮毛玻璃坞防透字优化",
+                    detail: "在侧栏左下角悬浮操作坞下方新增柔和渐隐遮罩与半透明抬升底衬，滚动长案件列表时操作栏依然清晰易读。"
+                ),
+            ]
+        ),
+        ReleaseChangelogEntry(
             version: "0.7.1",
             date: "2026-12-22",
             headline: "节点与案件就地操作记录 Tab、顶栏第 5 视图实时联动与卷宗快捷直达",

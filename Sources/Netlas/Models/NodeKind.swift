@@ -1,7 +1,7 @@
 import Foundation
 
 /// 节点类型：标签与图标唯一出处。
-enum NodeKind: String, Codable, CaseIterable, Identifiable {
+enum NodeKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case milestone
     case phase
     case task

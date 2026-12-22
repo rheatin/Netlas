@@ -1,8 +1,5 @@
 import Foundation
 
-// MARK: - Wire Structured Extraction DTO
-
-/// LLM 结构化抽取响应线协议模型（支持单文书 1..N 条提案及非标准 Excel 列映射）。
 struct AIWireExtractionResponse: Codable, Equatable, Hashable, Sendable {
     var items: [AIWireExtractedItem]
     var excelColumnMapping: AIExcelColumnMapping?
@@ -506,9 +503,6 @@ private func decodeFlexibleInt<K: CodingKey>(
     return nil
 }
 
-// MARK: - Deterministic Date, Amount & Chinese Relative Time Resolver
-
-/// 确定性日期解析与中文相对时间短语计算引擎（绝不依赖 LLM 算日期）。
 enum AIRelativeDateResolver {
     static func parseDate(
         _ raw: String?,
@@ -517,7 +511,6 @@ enum AIRelativeDateResolver {
     ) -> (date: Date, includesTime: Bool)? {
         guard let trimmed = raw.trimmedNonEmpty else { return nil }
 
-        // 1. ISO-8601 带时区 / 毫秒
         let isoFrac = ISO8601DateFormatter()
         isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = isoFrac.date(from: trimmed) {
@@ -529,7 +522,6 @@ enum AIRelativeDateResolver {
             return (d, true)
         }
 
-        // 2. 年月日 + 可选时分（2026-12-20 09:30 / 2026年12月20日 14时30分）
         let ns = trimmed as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
         if let match = ymdTimeRegex.firstMatch(in: trimmed, range: fullRange) {
@@ -555,7 +547,6 @@ enum AIRelativeDateResolver {
             }
         }
 
-        // 3. 缺省年份的月日（12月20日）
         if let match = mdRegex.firstMatch(in: trimmed, range: fullRange) {
             let m = Int(ns.substring(with: match.range(at: 1))) ?? 0
             let d = Int(ns.substring(with: match.range(at: 2))) ?? 0
@@ -569,7 +560,6 @@ enum AIRelativeDateResolver {
             }
         }
 
-        // 4. 兜底识别中文相对时间短语
         if let relative = resolveRelativePhrase(trimmed, relativeTo: referenceDate, calendar: calendar) {
             return (relative, false)
         }
@@ -577,7 +567,6 @@ enum AIRelativeDateResolver {
         return nil
     }
 
-    /// 按 ISO 周一至周日规则将中文相对日期短语确定性解析为自然日。
     static func resolveRelativePhrase(
         _ phrase: String,
         relativeTo referenceDate: Date,
@@ -600,7 +589,6 @@ enum AIRelativeDateResolver {
             return calendar.date(byAdding: .day, value: -1, to: baseDay)
         }
 
-        // 周一=0 ... 周日=6
         let weekday = calendar.component(.weekday, from: baseDay)
         let mondayOffset = (weekday + 5) % 7
         let thisMonday = calendar.date(byAdding: .day, value: -mondayOffset, to: baseDay) ?? baseDay
@@ -627,7 +615,6 @@ enum AIRelativeDateResolver {
             }
         }
 
-        // N日内 / N天内 / N日后 / N天后（支持中文数字如「三日内」「十五日内」）
         if let match = relativeDaysRegex.firstMatch(in: cleaned, range: range) {
             let token = ns.substring(with: match.range(at: 1))
             if let days = parseSmallPositiveInt(token), days > 0 {
@@ -748,17 +735,12 @@ enum AIRelativeDateResolver {
     )
 }
 
-// MARK: - Offline Local Rule-Based Fallback Engine
-
-/// 离线规则兜底抽取引擎：当未配置/连不上 AI 端点或用户显式开启纯离线规则模式时，
-/// 仍可直接从预处理文书中产出结构化提案供 5 类消歧审核。
 enum LocalHeuristicExtractionEngine {
     static func extract(
         from doc: PreparedIngestDocument,
         referenceDate: Date,
         calendar: Calendar = .current
     ) -> AIWireExtractionResponse {
-        // 1. Excel 工作簿：自动生成列映射 + 样本/全量行提案
         if let excelPreview = doc.excelPreview, let primarySheet = excelPreview.primarySheet {
             let mapping = inferExcelMapping(from: primarySheet)
             if let sourceURL = doc.sourceURL,
@@ -782,7 +764,6 @@ enum LocalHeuristicExtractionEngine {
         let fullText = doc.combinedText
         let kind = doc.detectedKindHint
 
-        // 2. ERP Markdown 表格截图：按行拆分为多条独立提案
         if let erpItems = extractERPMarkdownTableItems(from: fullText, fileName: doc.sourceFileName),
            !erpItems.isEmpty {
             return AIWireExtractionResponse(
@@ -1018,8 +999,6 @@ enum LocalHeuristicExtractionEngine {
         }
     }
 
-    // MARK: - Heuristic Helpers
-
     private static func inferExcelMapping(from sheet: AIExcelSheetSample) -> AIExcelColumnMapping {
         var mapping = AIExcelColumnMapping(sheetName: sheet.sheetName, headerRowNumber: sheet.headerRowNumber)
         for (col, rawHeader) in zip(sheet.columnLetters, sheet.headers) {
@@ -1048,7 +1027,7 @@ enum LocalHeuristicExtractionEngine {
                 mapping.deadlineDateColumn = col
             } else if mapping.deadlineTitleColumn == nil && (h.contains("事项") || h.contains("节点")) {
                 mapping.deadlineTitleColumn = col
-            } else if mapping.noteColumn == nil && (h.contains("备注") || h.contains("说明")) {
+            } else if mapping.noteColumn == nil && (h.contains("备注") || h.contains("说明") || h == "事由") {
                 mapping.noteColumn = col
             }
         }

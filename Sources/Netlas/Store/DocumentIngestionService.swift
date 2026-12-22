@@ -6,9 +6,6 @@ import PDFKit
 import UniformTypeIdentifiers
 import Vision
 
-// MARK: - Typed Sendable JSON Value (Tool Schemas & Wire Payloads)
-
-/// 类型安全的跨线程 JSON 值表达，消除不安全的 `[String: Any]` 传递。
 enum AIJSONValue: Codable, Equatable, Hashable, Sendable {
     case null
     case bool(Bool)
@@ -100,7 +97,6 @@ enum AIJSONValue: Codable, Equatable, Hashable, Sendable {
 }
 
 extension PIIRedactionMap {
-    /// 递归回填 JSON 值树中的全部字符串叶子节点（保持 JSON 转义结构 100% 合法）。
     func rehydrateJSONValue(_ value: AIJSONValue) -> AIJSONValue {
         guard !isEmpty else { return value }
         switch value {
@@ -121,9 +117,6 @@ extension PIIRedactionMap {
     }
 }
 
-// MARK: - Prepared Document Artifact Types
-
-/// 单个本地 Vision OCR 识别文本区域（归一化左上角坐标系）。
 struct OCRTextRegion: Codable, Equatable, Hashable, Sendable {
     var text: String
     var confidence: Float
@@ -136,7 +129,6 @@ struct OCRTextRegion: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 预处理后的单页文档结构。
 struct PreparedDocumentPage: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: Int { pageNumber }
     var pageNumber: Int
@@ -166,7 +158,6 @@ struct PreparedDocumentPage: Identifiable, Codable, Equatable, Hashable, Sendabl
     }
 }
 
-/// 单个 Excel 工作表的轻量抽样预览（仅前 5 行样本，节省 LLM Token）。
 struct AIExcelSheetSample: Codable, Equatable, Hashable, Sendable {
     var sheetName: String
     var headerRowNumber: Int
@@ -176,7 +167,6 @@ struct AIExcelSheetSample: Codable, Equatable, Hashable, Sendable {
     var totalRowCount: Int
 }
 
-/// 整个 Excel 工作簿的抽样预览。
 struct AIExcelSamplePreview: Codable, Equatable, Hashable, Sendable {
     var sheets: [AIExcelSheetSample]
 
@@ -211,7 +201,6 @@ struct AIExcelSamplePreview: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// LLM 或用户确认的自定义 Excel 列映射规则（支持填列字母如 `"B"` 或表头名如 `"案号"`）。
 struct AIExcelColumnMapping: Codable, Equatable, Hashable, Sendable {
     var sheetName: String?
     var headerRowNumber: Int?
@@ -294,7 +283,6 @@ struct AIExcelColumnMapping: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 本地确定性展开的 Excel 映射行。
 struct AIExcelMappedRow: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: Int { rowNumber }
     var sheetName: String
@@ -316,7 +304,6 @@ struct AIExcelMappedRow: Identifiable, Codable, Equatable, Hashable, Sendable {
     var extraFields: [String: String]
 }
 
-/// Layer 0 本地预处理完成的标准文书/截图产物。
 struct PreparedIngestDocument: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var sourceFileName: String
@@ -376,7 +363,6 @@ struct PreparedIngestDocument: Identifiable, Codable, Equatable, Hashable, Senda
     }
 }
 
-/// 文档预处理错误类型。
 enum DocumentIngestionError: Error, LocalizedError, Equatable, Sendable {
     case unreadableImage
     case unreadablePDF
@@ -403,9 +389,6 @@ enum DocumentIngestionError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-// MARK: - Vision Coordinate Layout Reconstructor
-
-/// 将 Vision OCR 的离散文本框按二维坐标重组为 Markdown 表格（ERP 截图）或发言人气泡对话（聊天截图）。
 enum VisionLayoutReconstructor {
     private struct LayoutLine {
         var regions: [OCRTextRegion]
@@ -465,8 +448,6 @@ enum VisionLayoutReconstructor {
         }
         return (plainLines.joined(separator: "\n"), false, false)
     }
-
-    // MARK: - Line Clustering
 
     private static func clusterIntoLines(
         _ regions: [OCRTextRegion],
@@ -529,8 +510,6 @@ enum VisionLayoutReconstructor {
         return result
     }
 
-    // MARK: - Tabular ERP Reconstruction
-
     private static func tryBuildTabularERP(
         lines: [LayoutLine],
         cellsPerLine: [[MergedCell]]
@@ -538,7 +517,6 @@ enum VisionLayoutReconstructor {
         let multiCellIndices = cellsPerLine.indices.filter { cellsPerLine[$0].count >= 3 }
         guard multiCellIndices.count >= 3 else { return nil }
 
-        // 按细胞左边界聚合列锚点
         let allStarts = multiCellIndices
             .flatMap { cellsPerLine[$0].map(\.minX) }
             .sorted()
@@ -554,7 +532,6 @@ enum VisionLayoutReconstructor {
             }
         }
 
-        // 过滤仅偶发 1 次的噪点锚点（若超过 3 列时）
         let stableAnchors: [Double]
         let filtered = anchors.filter { $0.count >= 2 }.map(\.mean)
         if filtered.count >= 3 {
@@ -589,7 +566,6 @@ enum VisionLayoutReconstructor {
             return slots
         }
 
-        // 验证至少 3 行在列槽中占据 >= 3 个独立列
         let alignedRows = multiCellIndices.filter { idx in
             let slots = mapToColumns(cellsPerLine[idx])
             return slots.filter { !$0.isEmpty }.count >= 3
@@ -631,8 +607,6 @@ enum VisionLayoutReconstructor {
 
         return outputLines.joined(separator: "\n")
     }
-
-    // MARK: - Chat Transcript Reconstruction
 
     private enum ChatLineRole {
         case navigationTitle
@@ -735,17 +709,12 @@ enum VisionLayoutReconstructor {
     }
 }
 
-// MARK: - Layer 0 Document Ingestion Service
-
-/// Layer 0 零 LLM Token 本地文档/截图/PDF/Excel/Word 预处理服务。
 enum DocumentIngestionService {
     static let maxPreviewImageDimension = 1568
     static let previewJPEGQuality = 0.78
     static let scannedPDFTextThreshold = 24
     static let excelSampleRowLimit = 5
     static let maxPDFPreviewPages = 6
-
-    // MARK: - Unified URL Entry Point
 
     static func prepareURL(_ url: URL) throws -> PreparedIngestDocument {
         let data = try Data(contentsOf: url)
@@ -789,8 +758,6 @@ enum DocumentIngestionService {
             throw DocumentIngestionError.unsupportedFormat(ext.isEmpty ? fileName : ext)
         }
     }
-
-    // MARK: - 1. Images & Screenshots
 
     static func prepareImageData(
         _ data: Data,
@@ -859,8 +826,6 @@ enum DocumentIngestionService {
             fileCreatedOrModifiedAt: fileDate
         )
     }
-
-    // MARK: - 2. PDFs (Text Layer + Automatic Scanned Page Vision OCR)
 
     static func preparePDFData(
         _ data: Data,
@@ -944,8 +909,6 @@ enum DocumentIngestionService {
         )
     }
 
-    // MARK: - 3. Excel (.xlsx) Sampling, Standard Fast Path & Deterministic Row Expansion
-
     static func prepareXlsxData(
         _ data: Data,
         fileName: String,
@@ -1015,7 +978,6 @@ enum DocumentIngestionService {
         )
     }
 
-    /// 按确认后的列映射规则，在本地确定性展开全部 Excel 数据行（支持 500+ 行零额外 LLM Token）。
     static func expandExcelRows(
         xlsxData: Data,
         mapping: AIExcelColumnMapping
@@ -1166,8 +1128,6 @@ enum DocumentIngestionService {
         return mappedRows
     }
 
-    // MARK: - 4. Word (.docx)
-
     static func prepareDocxData(
         _ data: Data,
         fileName: String,
@@ -1224,8 +1184,6 @@ enum DocumentIngestionService {
         )
     }
 
-    // MARK: - 5. Plain Text / CSV / Pasteboard
-
     static func preparePlainText(
         _ text: String,
         fileName: String = "粘贴文本.txt",
@@ -1271,8 +1229,6 @@ enum DocumentIngestionService {
             fileCreatedOrModifiedAt: fileDate
         )
     }
-
-    // MARK: - Regex Entity Extraction & Hotspot Detection
 
     static func extractCaseNumbers(from text: String) -> [String] {
         extractUniqueMatches(caseNumberRegex, in: text)
@@ -1321,8 +1277,6 @@ enum DocumentIngestionService {
         }
         return .generalNotice
     }
-
-    // MARK: - Internal Helpers
 
     private static func makePreparedPage(
         pageNumber: Int,
@@ -1462,8 +1416,6 @@ enum DocumentIngestionService {
         guard CGImageDestinationFinalize(dest) else { return nil }
         return mutableData as Data
     }
-
-    // MARK: - Excel Helpers
 
     private static func matchesStandardLedgerColumns(workbook: XlsxWorkbook) -> Bool {
         let standardHeaderSet = Set(CaseLedgerCodec.headers)
@@ -1677,8 +1629,6 @@ enum DocumentIngestionService {
     )
 }
 
-// MARK: - Word (.docx) XML Parser Delegate
-
 private final class DocxDocumentXMLDelegate: NSObject, XMLParserDelegate {
     var pages: [String] = []
     var failureMessage: String?
@@ -1810,9 +1760,6 @@ private final class DocxDocumentXMLDelegate: NSObject, XMLParserDelegate {
     }
 }
 
-// MARK: - Layer 1 Token-Saving Local Read-Only Tools
-
-/// 供 OpenAI / Anthropic / Ollama 统一序列化的只读工具定义。
 struct AIToolDefinition: Codable, Equatable, Hashable, Sendable {
     var name: String
     var description: String
@@ -1842,8 +1789,7 @@ struct AIToolDefinition: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 5 个零幻觉本地只读工具运行时：让模型按需翻页、检索文书、查询案件/人员库与审计历史。
-struct AILocalToolRuntime {
+struct AILocalToolRuntime: Sendable {
     let documents: [PreparedIngestDocument]
     let appData: AppData
     let auditEntries: [AuditLogEntry]
@@ -1967,7 +1913,6 @@ struct AILocalToolRuntime {
         return response.compactJSONString()
     }
 
-    /// 构造高信噪比首轮上下文：4 页及以内直接附带全文，长文档附带目录与热点页，并注入本地案件/人员/审计提示。
     static func buildSmartInitialContext(
         for doc: PreparedIngestDocument,
         lockedProjectID: UUID?,
@@ -2021,7 +1966,6 @@ struct AILocalToolRuntime {
             }
         }
 
-        // 注入本地工作区实体提示（单轮即可高准确度消歧）
         let personNamesByID = Dictionary(
             appData.persons.map { ($0.id, $0.name) },
             uniquingKeysWith: { first, _ in first }
@@ -2092,8 +2036,6 @@ struct AILocalToolRuntime {
             auditEntries: auditEntries
         )
     }
-
-    // MARK: - Tool Implementations
 
     private func resolveDocument(_ rawID: String?) -> PreparedIngestDocument? {
         guard let key = rawID.trimmedNonEmpty else {
@@ -2243,7 +2185,6 @@ struct AILocalToolRuntime {
         let normalizedQueryDocket = Self.normalizedDocket(query)
         let personByID = Dictionary(appData.persons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-        // 1. 匹配人员库
         let matchedPersons: [AIJSONValue] = appData.persons
             .filter { $0.matches(query: query) }
             .prefix(8)
@@ -2265,7 +2206,6 @@ struct AILocalToolRuntime {
 
         let matchedPersonIDs = Set(appData.persons.filter { $0.matches(query: query) }.map(\.id))
 
-        // 2. 匹配案件（名称、案号、档案号、法院、案由、所属项目、关联当事人）
         let matchedProjects: [AIJSONValue] = appData.projects
             .filter { project in
                 if project.name.localizedCaseInsensitiveContains(query) { return true }

@@ -1,13 +1,9 @@
 import Foundation
 
-// MARK: - HTTP Transport Protocol
-
-/// 可替换的异步 HTTP 传输层（生产态走 URLSession，自检态可注入确定性 Mock）。
 protocol AIHTTPTransport: Sendable {
     func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
-/// 基于 URLSession 的生产态 HTTP 传输实现。
 struct URLSessionAIHTTPTransport: AIHTTPTransport {
     let session: URLSession
 
@@ -29,9 +25,6 @@ struct URLSessionAIHTTPTransport: AIHTTPTransport {
     }
 }
 
-// MARK: - Provider Outcomes, Usage & Errors
-
-/// 端点自动探测与模型发现结果。
 struct AIProbeOutcome: Codable, Equatable, Hashable, Sendable {
     var protocolKind: AIProviderProtocol
     var normalizedBaseURL: String
@@ -43,7 +36,6 @@ struct AIProbeOutcome: Codable, Equatable, Hashable, Sendable {
     var suggestedPrivacyMode: AIPrivacyMode
 }
 
-/// 单次结构化抽取会话的 Token 消耗、工具调用次数与耗时统计。
 struct AITokenUsage: Codable, Equatable, Hashable, Sendable {
     var inputTokens: Int
     var outputTokens: Int
@@ -65,7 +57,6 @@ struct AITokenUsage: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 统一结构化抽取结果（已完成本地 PII 回填与 JSON 校验）。
 struct AIExtractionResult<Payload: Decodable> {
     var payload: Payload
     var rawJSONText: String
@@ -76,7 +67,6 @@ struct AIExtractionResult<Payload: Decodable> {
     var modelUsed: String
 }
 
-/// AI 端点探测与结构化抽取错误类型。
 enum AIProviderError: Error, LocalizedError, Equatable, Sendable {
     case invalidURL(String)
     case missingModel
@@ -110,15 +100,11 @@ enum AIProviderError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-// MARK: - JSON Extraction Helper
-
-/// 从模型输出中稳健剥离 ```json 围栏与前后说明文字，提取最外层 JSON 对象或数组。
 enum AIJSONExtractor {
     static func extractJSONString(from rawText: String) -> String? {
         var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
-        // 1. 剥离 Markdown 代码围栏（```json ... ``` 或 ``` ... ```）
         if let fenceRange = text.range(of: "```") {
             let afterOpening = text[fenceRange.upperBound...]
             if let lineBreak = afterOpening.firstIndex(of: "\n") {
@@ -134,12 +120,10 @@ enum AIJSONExtractor {
             }
         }
 
-        // 2. 若本身已是完整 JSON 对象/数组则直接校验返回
         if isValidJSON(text) {
             return text
         }
 
-        // 3. 扫描首个平衡的 `{ ... }` 或 `[ ... ]`
         if let balanced = extractBalancedBracketSlice(from: text, open: "{", close: "}"),
            isValidJSON(balanced) {
             return balanced
@@ -198,10 +182,6 @@ enum AIJSONExtractor {
     }
 }
 
-// MARK: - Unified Multi-Protocol AI Provider Client
-
-/// 支持 OpenAI 兼容 / Anthropic Messages / Ollama 原生三协议的统一客户端：
-/// 负责零配置探测、本地 PII 边界脱敏/回填、多模态图像隐私控制、只读工具循环与结构化校验重试。
 struct AIProviderClient: Sendable {
     static let anthropicAPIVersion = "2023-06-01"
 
@@ -215,8 +195,6 @@ struct AIProviderClient: Sendable {
         self.transport = transport
         self.requestTimeoutSeconds = requestTimeoutSeconds
     }
-
-    // MARK: - 1. Auto-Probe & Model Discovery
 
     func probeAndDiscover(rawURL: String, apiKey: String?) async throws -> AIProbeOutcome {
         let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -465,8 +443,6 @@ struct AIProviderClient: Sendable {
         )
     }
 
-    // MARK: - 2. Unified Structured Extraction with Tools, PII Guard & Validation Retries
-
     func extractRawPayload<Payload: Decodable>(
         endpoint: AIProviderEndpointConfig,
         apiKey: String?,
@@ -476,6 +452,7 @@ struct AIProviderClient: Sendable {
         responseSchemaDescription: String,
         toolRuntime: AILocalToolRuntime,
         payloadType: Payload.Type,
+        reasoningBudget: AIReasoningBudget = .none,
         maxToolRounds: Int = 4,
         maxValidationRetries: Int = 2,
         knownSensitiveTerms: [String] = []
@@ -488,6 +465,7 @@ struct AIProviderClient: Sendable {
         }
 
         let startDate = Date()
+        let effectiveReasoningBudget = reasoningBudget
         let shouldRedactPII = !endpoint.isLoopbackHost && endpoint.privacyMode.requiresPIIRedaction
         let shouldSendImages = endpoint.supportsVision && endpoint.privacyMode.allowsImageUpload
 
@@ -527,6 +505,7 @@ struct AIProviderClient: Sendable {
         var totalToolCalls = 0
         var toolRoundsUsed = 0
         var validationRetriesUsed = 0
+        var allowOpenAIReasoningEffort = endpoint.protocolKind == .openAICompatible && effectiveReasoningBudget != .none
         var lastValidationError = ""
         var lastRawText = ""
 
@@ -534,16 +513,37 @@ struct AIProviderClient: Sendable {
 
         for _ in 0..<maxIterations {
             let allowToolsThisTurn = (toolRoundsUsed < maxToolRounds) && (validationRetriesUsed == 0)
-            let request = try buildWireRequest(
+            let activeTools = allowToolsThisTurn ? tools : []
+            var request = try buildWireRequest(
                 endpoint: endpoint,
                 apiKey: apiKey.trimmedNonEmpty,
                 model: modelName,
                 systemPrompt: systemPrompt,
                 turns: conversation,
-                tools: allowToolsThisTurn ? tools : []
+                tools: activeTools,
+                reasoningBudget: effectiveReasoningBudget,
+                includeOpenAIReasoningEffort: allowOpenAIReasoningEffort
             )
 
-            let (data, httpResponse) = try await transport.perform(request)
+            var (data, httpResponse) = try await transport.perform(request)
+            if httpResponse.statusCode == 400 && allowOpenAIReasoningEffort {
+                let errorBody = String(decoding: data, as: UTF8.self)
+                if Self.isUnsupportedReasoningEffortError(body: errorBody) {
+                    allowOpenAIReasoningEffort = false
+                    request = try buildWireRequest(
+                        endpoint: endpoint,
+                        apiKey: apiKey.trimmedNonEmpty,
+                        model: modelName,
+                        systemPrompt: systemPrompt,
+                        turns: conversation,
+                        tools: activeTools,
+                        reasoningBudget: effectiveReasoningBudget,
+                        includeOpenAIReasoningEffort: false
+                    )
+                    (data, httpResponse) = try await transport.perform(request)
+                }
+            }
+
             guard (200...299).contains(httpResponse.statusCode) else {
                 throw AIProviderError.httpError(
                     statusCode: httpResponse.statusCode,
@@ -555,7 +555,6 @@ struct AIProviderClient: Sendable {
             totalInputTokens += parsedTurn.inputTokens
             totalOutputTokens += parsedTurn.outputTokens
 
-            // 工具调用循环
             if !parsedTurn.toolCalls.isEmpty && toolRoundsUsed < maxToolRounds {
                 toolRoundsUsed += 1
                 conversation.append(.assistant(text: parsedTurn.text, toolCalls: parsedTurn.toolCalls))
@@ -591,7 +590,6 @@ struct AIProviderClient: Sendable {
                 continue
             }
 
-            // 校验最终结构化 JSON 输出
             lastRawText = parsedTurn.text
             do {
                 let (decodedPayload, finalJSONText) = try decodeAndRehydratePayload(
@@ -643,8 +641,6 @@ struct AIProviderClient: Sendable {
         )
     }
 
-    // MARK: - Internal Normalized Wire Types
-
     private struct WireToolCall {
         var id: String
         var name: String
@@ -670,15 +666,15 @@ struct AIProviderClient: Sendable {
         var outputTokens: Int
     }
 
-    // MARK: - Wire Request Builders
-
     private func buildWireRequest(
         endpoint: AIProviderEndpointConfig,
         apiKey: String?,
         model: String,
         systemPrompt: String,
         turns: [WireTurn],
-        tools: [AIToolDefinition]
+        tools: [AIToolDefinition],
+        reasoningBudget: AIReasoningBudget,
+        includeOpenAIReasoningEffort: Bool
     ) throws -> URLRequest {
         switch endpoint.protocolKind {
         case .openAICompatible:
@@ -688,7 +684,9 @@ struct AIProviderClient: Sendable {
                 model: model,
                 systemPrompt: systemPrompt,
                 turns: turns,
-                tools: tools
+                tools: tools,
+                reasoningBudget: reasoningBudget,
+                includeReasoningEffort: includeOpenAIReasoningEffort
             )
         case .anthropicMessages:
             return try buildAnthropicRequest(
@@ -706,7 +704,8 @@ struct AIProviderClient: Sendable {
                 model: model,
                 systemPrompt: systemPrompt,
                 turns: turns,
-                tools: tools
+                tools: tools,
+                reasoningBudget: reasoningBudget
             )
         }
     }
@@ -717,7 +716,9 @@ struct AIProviderClient: Sendable {
         model: String,
         systemPrompt: String,
         turns: [WireTurn],
-        tools: [AIToolDefinition]
+        tools: [AIToolDefinition],
+        reasoningBudget: AIReasoningBudget,
+        includeReasoningEffort: Bool
     ) throws -> URLRequest {
         let base = AIProviderEndpointConfig.normalizeBaseURL(endpoint.baseURL, for: .openAICompatible)
         let endpointString = Self.openAIChatCompletionsURL(for: base)
@@ -796,6 +797,9 @@ struct AIProviderClient: Sendable {
             "messages": .array(messages),
             "temperature": .double(0.1),
         ]
+        if includeReasoningEffort && reasoningBudget != .none {
+            body["reasoning_effort"] = .string(reasoningBudget.rawValue)
+        }
         if !tools.isEmpty {
             body["tools"] = .array(tools.map(\.openAIWireValue))
         } else if endpoint.supportsStructuredOutputs {
@@ -927,7 +931,8 @@ struct AIProviderClient: Sendable {
         model: String,
         systemPrompt: String,
         turns: [WireTurn],
-        tools: [AIToolDefinition]
+        tools: [AIToolDefinition],
+        reasoningBudget: AIReasoningBudget
     ) throws -> URLRequest {
         let base = AIProviderEndpointConfig.normalizeBaseURL(endpoint.baseURL, for: .ollamaNative)
         guard let url = URL(string: "\(base)/api/chat") else {
@@ -996,6 +1001,9 @@ struct AIProviderClient: Sendable {
                 "temperature": .double(0.1),
             ]),
         ]
+        if reasoningBudget == .none {
+            body["think"] = .bool(false)
+        }
         if !tools.isEmpty {
             body["tools"] = .array(tools.map(\.ollamaWireValue))
         } else if endpoint.supportsStructuredOutputs {
@@ -1010,8 +1018,6 @@ struct AIProviderClient: Sendable {
         request.httpBody = try JSONEncoder().encode(AIJSONValue.object(body))
         return request
     }
-
-    // MARK: - Wire Response Parsers
 
     private func parseWireResponse(
         data: Data,
@@ -1128,8 +1134,6 @@ struct AIProviderClient: Sendable {
         }
     }
 
-    // MARK: - Structured Payload Validation & Rehydration
-
     private func decodeAndRehydratePayload<Payload: Decodable>(
         rawText: String,
         payloadType: Payload.Type,
@@ -1199,8 +1203,6 @@ struct AIProviderClient: Sendable {
         return decoder
     }
 
-    // MARK: - Prompt & Endpoint Helpers
-
     private func buildSystemPrompt(role: AIRoleProfile, schemaDescription: String) -> String {
         var parts = [
             role.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1216,6 +1218,18 @@ struct AIProviderClient: Sendable {
             parts.append("【输出 JSON Schema 约定】\n\(schema)")
         }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private static func isUnsupportedReasoningEffortError(body: String) -> Bool {
+        let lower = body.lowercased()
+        if lower.contains("reasoning_effort") {
+            return true
+        }
+        return lower.contains("unknown parameter")
+            || lower.contains("unsupported parameter")
+            || lower.contains("unrecognized")
+            || lower.contains("unknown field")
+            || lower.contains("extra inputs are not permitted")
     }
 
     private func makeRequest(url: URL, method: String) -> URLRequest {

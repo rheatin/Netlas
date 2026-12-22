@@ -1,10 +1,6 @@
 import Foundation
 
-/// 确定性本地实体消歧、候选案件排序、既有节点策略匹配与语义重复检测引擎。
-/// 全部方法为纯函数，不访问网络、磁盘或 UI，便于单测与跨文档二次合成。
 enum AIEntityResolutionEngine {
-    // MARK: - Input / Output Types
-
     struct ExtractedPartyInput: Equatable, Hashable, Sendable {
         var extractedName: String
         var role: PartyRole?
@@ -72,8 +68,6 @@ enum AIEntityResolutionEngine {
         var alternativeStrategies: [AINodeMutationStrategy]
     }
 
-    // MARK: - Normalization & CJK Abbreviation Matching
-
     private static let genericOrgSuffixTokens: [String] = [
         "有限责任公司",
         "股份有限公司",
@@ -109,7 +103,6 @@ enum AIEntityResolutionEngine {
         "店",
     ]
 
-    /// 归一化中国诉讼/仲裁案号：统一全半角括号与数字、剔除空白并忽略「第」字差异。
     static func normalizeCaseNumber(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -145,12 +138,10 @@ enum AIEntityResolutionEngine {
                 }
             }
         }
-        // 忽略「第128号」与「128号」差异
         output = output.replacingOccurrences(of: "第", with: "")
         return output
     }
 
-    /// 提取字符串中的全部 CJK 统一表意汉字。
     static func extractHanCharacters(_ text: String) -> [Character] {
         text.filter { ch in
             guard let scalar = ch.unicodeScalars.first else { return false }
@@ -159,7 +150,6 @@ enum AIEntityResolutionEngine {
         }
     }
 
-    /// 剥离机构通用后缀后提取区分性核心汉字（防止「公司」「集团」误命中所有法人）。
     static func distinctiveOrgCoreHan(_ text: String) -> [Character] {
         var stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var changed = true
@@ -178,7 +168,6 @@ enum AIEntityResolutionEngine {
         return extractHanCharacters(stripped)
     }
 
-    /// 判断中文简称（如「苏安」「苏安集团」）是否为目标机构全称（如「苏州工业设备安装集团有限公司」）的有序汉字子序列。
     static func isCJKAbbreviationSubsequence(short: String, full: String) -> Bool {
         let shortHan = extractHanCharacters(short)
         let fullHan = extractHanCharacters(full)
@@ -194,7 +183,6 @@ enum AIEntityResolutionEngine {
         if isOrderedSubsequence(shortHan, in: fullHan) {
             return true
         }
-        // 兼容简称末尾为「公司」而全称写「集团有限公司」或反之的情况：核心区分汉字必须有序命中全称。
         if coreHan.count < shortHan.count, isOrderedSubsequence(coreHan, in: fullHan) {
             let fullLooksLikeOrg = Person.inferredKind(forName: full) == .legalEntity
             return fullLooksLikeOrg
@@ -224,8 +212,6 @@ enum AIEntityResolutionEngine {
             return Person.inferredKind(forName: person.name) == .legalEntity
         }
     }
-
-    // MARK: - 1. Person & Alias Resolution
 
     private struct PersonMatchScore {
         var person: Person
@@ -288,7 +274,6 @@ enum AIEntityResolutionEngine {
             }
         }
 
-        // 别名包含/缩写匹配
         for alias in person.aliases {
             let aliasTrimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !aliasTrimmed.isEmpty else { continue }
@@ -388,8 +373,6 @@ enum AIEntityResolutionEngine {
         return items
     }
 
-    // MARK: - 2. Case Candidate Ranking & Ambiguity Gate
-
     static func rankCases(
         query: CaseRankingQuery,
         appData: AppData,
@@ -403,7 +386,6 @@ enum AIEntityResolutionEngine {
         let recentAuditByProjectID = buildRecentAuditMap(auditEntries: auditEntries, now: now)
         let nodesByProjectID = Dictionary(grouping: appData.nodes, by: \.projectID)
 
-        // 1. 显式锁定目标案件（拖放至具体案件行/在案件卷宗内发起识别）
         if let lockedID = query.lockedProjectID,
            let lockedProject = appData.projects.first(where: { $0.id == lockedID }) {
             let lockedCandidate = AICaseMatchCandidate(
@@ -422,7 +404,6 @@ enum AIEntityResolutionEngine {
             )
         }
 
-        // 准备当事人解析结果
         let effectiveParties: [AIPartyResolutionItem]
         if !query.resolvedParties.isEmpty {
             effectiveParties = query.resolvedParties
@@ -475,7 +456,6 @@ enum AIEntityResolutionEngine {
             var exactDocketHit = false
             var matchedRole: PartyRole? = nil
 
-            // A. 规范化案号匹配 (+120 精确 / +75 高度包含)
             if !normalizedQueryDockets.isEmpty {
                 let projectDockets = project.allCaseNumbers.map { (raw: $0, normalized: normalizeCaseNumber($0)) }
                 var bestDocketBonus = 0
@@ -506,7 +486,6 @@ enum AIEntityResolutionEngine {
                 }
             }
 
-            // B. 当事人姓名 / 别名 / 中文简称缩写匹配 (+35..+55；多方同时命中叠加奖励)
             var matchedPartyBonus = 0
             var distinctMatchedProjectPersonIDs: Set<UUID> = []
             var partyReasons: [String] = []
@@ -516,7 +495,6 @@ enum AIEntityResolutionEngine {
                 var bestForThisParty = 0
                 var reasonForThisParty: String? = nil
 
-                // 优先利用已解析的 partyItem 候选
                 for item in effectiveParties {
                     let candidateHit = item.candidates.first(where: { $0.personID == person.id })
                     let directHit: PersonMatchScore?
@@ -554,7 +532,6 @@ enum AIEntityResolutionEngine {
                     }
                 }
 
-                // 若 effectiveParties 未覆盖的原始姓名，补充检查
                 if bestForThisParty == 0 {
                     for rawName in extractedNamesAll {
                         if let m = scorePersonMatch(extractedName: rawName, person: person), m.score >= 65 {
@@ -582,7 +559,6 @@ enum AIEntityResolutionEngine {
                 }
             }
 
-            // 兼容旧版 clientName 字段
             if distinctMatchedProjectPersonIDs.isEmpty,
                let legacyClient = project.clientName.trimmedNonEmpty {
                 for rawName in extractedNamesAll {
@@ -603,7 +579,6 @@ enum AIEntityResolutionEngine {
                 reasons.append(contentsOf: partyReasons)
             }
 
-            // C. 金额匹配（未履行余额 / 标的额 / 待办款项节点，履行监控中案件加权）
             if !positiveAmounts.isEmpty {
                 var bestAmountBonus = 0
                 var bestAmountReason: String? = nil
@@ -647,7 +622,6 @@ enum AIEntityResolutionEngine {
                 }
             }
 
-            // D. 业务项目 / 登记单位 / 法院 / 审级 / 案件名匹配
             if let bpHint = businessHint,
                let projectBP = project.businessProject.trimmedNonEmpty,
                (projectBP.localizedCaseInsensitiveContains(bpHint) || bpHint.localizedCaseInsensitiveContains(projectBP)) {
@@ -685,7 +659,6 @@ enum AIEntityResolutionEngine {
                 reasons.append("文书直接提及案件名称")
             }
 
-            // E. 近 14 天审计活跃度加权 (+8 + recentAuditHint)
             let recentHint = recentAuditByProjectID[project.id]
             if score > 0, recentHint != nil {
                 score += 8
@@ -693,7 +666,6 @@ enum AIEntityResolutionEngine {
             }
 
             if score > 0 {
-                // 已结归档案件在非精确案号命中时略微降权，优先在办与履行监控案件
                 if project.caseStatus == .closed && !exactDocketHit {
                     score = max(1, score - 5)
                 }
@@ -799,8 +771,6 @@ enum AIEntityResolutionEngine {
         return result
     }
 
-    // MARK: - 3. Existing Node Reschedule / Follow-Up Matcher
-
     private enum LegalEventBucket: String {
         case preservation
         case defense
@@ -892,7 +862,6 @@ enum AIEntityResolutionEngine {
             ?? classifyBucket(proposedNode.notes ?? "")
         let normProposedTitle = normalizedTitle(proposedNode.title)
 
-        // 1. 尝试匹配可改期的既有未完成节点
         var bestRescheduleNode: Node? = nil
         var bestRescheduleScore = 0
 
@@ -939,7 +908,6 @@ enum AIEntityResolutionEngine {
             )
         }
 
-        // 2. 尝试匹配先序节点，建立后续依赖链（.dependency）
         if let pBucket = proposedBucket,
            let predecessorBuckets = downstreamPredecessorMap[pBucket] {
             for predBucket in predecessorBuckets {
@@ -1001,8 +969,6 @@ enum AIEntityResolutionEngine {
         }
     }
 
-    // MARK: - 4. Audit & Ledger Semantic Duplicate Detector
-
     static func detectSemanticDuplicateWarning(
         for proposal: AIExtractionProposal,
         targetProjectID: UUID,
@@ -1022,7 +988,6 @@ enum AIEntityResolutionEngine {
             }
         }
 
-        // 1. 既有财务票据去重检查（相同票据号 或 相同金额+相同开票日）
         for proposedVoucher in proposal.proposedVouchers where proposedVoucher.isSelected {
             if let num = proposedVoucher.voucherNumber.trimmedNonEmpty {
                 let normNum = num.lowercased()
@@ -1044,7 +1009,6 @@ enum AIEntityResolutionEngine {
             }
         }
 
-        // 2. 既有节点同标题+同截止日重复检查（排除显式改期策略）
         let projectNodes = appData.nodes.filter { $0.projectID == targetProjectID }
         for proposedNode in proposal.proposedNodes where proposedNode.isSelected {
             if case .rescheduleExisting = proposedNode.mutationStrategy {
@@ -1066,7 +1030,6 @@ enum AIEntityResolutionEngine {
             }
         }
 
-        // 3. 近期审计日志语义重复检查
         let recentEntries = auditEntries
             .filter { !$0.isRedacted && $0.relatedProjectIDs.contains(targetProjectID) }
             .sorted { lhs, rhs in
@@ -1109,8 +1072,6 @@ enum AIEntityResolutionEngine {
 
         return warnings.isEmpty ? nil : warnings.joined(separator: "；")
     }
-
-    // MARK: - Formatting & Numeric Helpers
 
     static func amountsClose(_ lhs: Double, _ rhs: Double) -> Bool {
         guard lhs.isFinite, rhs.isFinite, lhs > 0, rhs > 0 else { return false }

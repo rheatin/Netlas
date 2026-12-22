@@ -1,7 +1,7 @@
 import Foundation
 
 /// 数据文件根结构。`schemaVersion` 用于跨版本边界迁移。
-struct AppData: Codable, Equatable {
+struct AppData: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var projects: [Project]
     var nodes: [Node]

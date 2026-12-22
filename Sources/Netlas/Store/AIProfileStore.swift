@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-/// 持久化于 `ai-profiles.json` 的 AI 端点与多角色配置快照（不含任何 API Key 明文）。
 struct AIProfileConfiguration: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var endpoints: [AIProviderEndpointConfig]
@@ -43,7 +42,6 @@ struct AIProfileConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-/// 本地 AI 服务端点与多角色档案持久化存储。
 @MainActor
 @Observable
 final class AIProfileStore {
@@ -143,8 +141,6 @@ final class AIProfileStore {
         }
     }
 
-    // MARK: - Endpoint Management
-
     @discardableResult
     func upsertEndpointFromURL(
         _ rawURL: String,
@@ -236,8 +232,6 @@ final class AIProfileStore {
         keychainStore.saveKey(key, for: endpointID)
     }
 
-    // MARK: - Role Profile Management
-
     func upsertRoleProfile(_ profile: AIRoleProfile) {
         var sanitized = profile
         sanitized.name = profile.name.trimmedNonEmpty ?? "自定义 AI 助理"
@@ -285,8 +279,6 @@ final class AIProfileStore {
         return true
     }
 
-    // MARK: - Resolution & Routing
-
     func resolvedEndpoint(for role: AIRoleProfile?) -> AIProviderEndpointConfig? {
         if let preferredID = role?.preferredEndpointID,
            let matched = endpoints.first(where: { $0.id == preferredID }) {
@@ -314,8 +306,6 @@ final class AIProfileStore {
         }
         return fallbackSelected
     }
-
-    // MARK: - Persistence & Seeding Helpers
 
     private func persist() {
         guard let fileURL else { return }

@@ -1,34 +1,31 @@
 import Foundation
 import Security
+import Synchronization
 
-/// AI 服务端点 API Key 存储（生产态使用 macOS Keychain，测试态使用内存锁隔离，不触发系统弹窗）。
 struct AIKeychainStore: Sendable {
     static let defaultService = "com.netlas.ai-endpoint-key"
 
-    private final class InMemoryVault: @unchecked Sendable {
-        private let lock = NSLock()
-        private var storage: [UUID: String] = [:]
+    private final class InMemoryVault: Sendable {
+        private let storage = Mutex<[UUID: String]>([:])
 
         func read(for endpointID: UUID) -> String? {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage[endpointID]
+            storage.withLock { $0[endpointID] }
         }
 
         func save(_ key: String?, for endpointID: UUID) {
-            lock.lock()
-            defer { lock.unlock() }
-            if let cleaned = key.trimmedNonEmpty {
-                storage[endpointID] = cleaned
-            } else {
-                storage.removeValue(forKey: endpointID)
+            storage.withLock { map in
+                if let cleaned = key.trimmedNonEmpty {
+                    map[endpointID] = cleaned
+                } else {
+                    map.removeValue(forKey: endpointID)
+                }
             }
         }
 
         func delete(for endpointID: UUID) {
-            lock.lock()
-            defer { lock.unlock() }
-            storage.removeValue(forKey: endpointID)
+            storage.withLock { map in
+                _ = map.removeValue(forKey: endpointID)
+            }
         }
     }
 

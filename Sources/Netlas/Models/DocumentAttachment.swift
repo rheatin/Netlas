@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 卷宗文档分类。纯值类型，仅提供展示用图标与颜色。
-enum DocumentCategory: String, Codable, CaseIterable, Identifiable {
+enum DocumentCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     case evidence
     case pleading
     case courtOrder
@@ -43,7 +43,7 @@ enum DocumentCategory: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 节点上的一条文档引用。默认以 macOS Bookmark 原地引用用户文件，绝不复制或锁定原件。
-struct DocumentAttachment: Identifiable, Codable, Hashable {
+struct DocumentAttachment: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
     var displayName: String
     var originalFileName: String

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 项目配色：存枚举 rawValue，视图层再映射到 SwiftUI Color。
 /// `.custom` 的具体色值单独存放在 `Project.customColorHex`。
-enum ProjectColor: String, Codable, CaseIterable, Identifiable {
+enum ProjectColor: String, Codable, CaseIterable, Identifiable, Sendable {
     case blue
     case purple
     case green
@@ -107,7 +107,7 @@ enum PartyRole: String, Codable, CaseIterable, Identifiable, Hashable, Sendable 
 }
 
 /// 当事人归属（办案视角的站队标记）：与诉讼地位正交——原告可能是我方，也可能是对方。
-enum PartySide: String, Codable, CaseIterable, Identifiable {
+enum PartySide: String, Codable, CaseIterable, Identifiable, Sendable {
     case ours
     case opposing
     case other
@@ -124,7 +124,7 @@ enum PartySide: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 项目 / 案件：一条时间轴泳道对应一个项目/案件。
-struct Project: Identifiable, Codable, Hashable {
+struct Project: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var name: String
     var color: ProjectColor

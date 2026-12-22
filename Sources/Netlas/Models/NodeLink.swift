@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 节点间关联类型：只有 `.dependency` 强制要求无环（DAG）。
-enum LinkKind: String, Codable, CaseIterable, Identifiable {
+enum LinkKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case dependency
     case sharedEvidence
     case conflict
@@ -46,7 +46,7 @@ extension LinkKind {
 }
 
 /// 节点间显式连线（v2 起作为依赖与跨案关联的唯一事实源）。
-struct NodeLink: Identifiable, Codable, Hashable {
+struct NodeLink: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var sourceNodeID: UUID
     var targetNodeID: UUID
@@ -86,7 +86,7 @@ struct NodeLink: Identifiable, Codable, Hashable {
 }
 
 /// 当上游节点标记完成且连线开启 `notifyOnSourceDone` 时生成的跨案/联动提醒。
-struct TriggeredAlert: Identifiable, Codable, Hashable {
+struct TriggeredAlert: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var linkID: UUID
     var sourceNodeID: UUID

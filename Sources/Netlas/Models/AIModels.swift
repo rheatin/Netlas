@@ -1,9 +1,6 @@
 import Foundation
 import CryptoKit
 
-// MARK: - Provider & Endpoint Detection
-
-/// AI 服务端协议家族。
 enum AIProviderProtocol: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case openAICompatible
     case anthropicMessages
@@ -32,7 +29,6 @@ enum AIProviderProtocol: String, Codable, CaseIterable, Identifiable, Equatable,
     }
 }
 
-/// AI 数据隐私边界模式。
 enum AIPrivacyMode: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case localOffline
     case cloudRedactedPII
@@ -59,7 +55,6 @@ enum AIPrivacyMode: String, Codable, CaseIterable, Identifiable, Equatable, Hash
         }
     }
 
-    /// 是否允许向该端点传输图像像素（本地离线模型允许传图不出本机，云端仅完整多模态允许传图）。
     var allowsImageUpload: Bool {
         switch self {
         case .localOffline, .cloudFullMultimodal:
@@ -69,13 +64,11 @@ enum AIPrivacyMode: String, Codable, CaseIterable, Identifiable, Equatable, Hash
         }
     }
 
-    /// 发送文本前是否必须经过本地 PII 脱敏占位符替换。
     var requiresPIIRedaction: Bool {
         self == .cloudRedactedPII
     }
 }
 
-/// 推理思考预算（控制支持思考模式的模型延迟与消耗）。
 enum AIReasoningBudget: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case none
     case low
@@ -92,7 +85,6 @@ enum AIReasoningBudget: String, Codable, CaseIterable, Identifiable, Equatable, 
     }
 }
 
-/// AI 抽取与匹配置信度等级（支持有序比较：low < medium < high）。
 enum AIConfidenceLevel: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Comparable, Sendable {
     case low
     case medium
@@ -121,7 +113,6 @@ enum AIConfidenceLevel: String, Codable, CaseIterable, Identifiable, Equatable, 
     }
 }
 
-/// 单个 AI 模型服务端点配置（API Key 单独存放于 Keychain，不写入 JSON）。
 struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var name: String
@@ -222,10 +213,6 @@ struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sen
         return false
     }
 
-    /// 规范化用户粘贴的端点地址：去首尾空白与尾部斜杠，并剥离接口动作后缀。
-    /// - OpenAI 兼容：剥离 `/chat/completions`、`/responses`、`/models`、`/completions`（保留 `/v1`）。
-    /// - Anthropic Messages：剥离 `/v1/messages`、`/messages`（协议明确为 Anthropic 时一并剥离尾部 `/v1`），统一到主机/代理根路径。
-    /// - Ollama 原生：剥离 `/api/tags`、`/api/chat`、`/api/generate`、`/api/show`、`/api/embed`、`/api/embeddings`、`/api`（及 Ollama 场景下的 `/v1`），统一到主机根路径。
     static func normalizeBaseURL(_ raw: String, for protocolKind: AIProviderProtocol? = nil) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return "" }
@@ -235,7 +222,6 @@ struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sen
             text = prefix + text
         }
 
-        // 丢弃意外粘贴进来的查询串或锚点
         if let qIdx = text.firstIndex(of: "?") {
             text = String(text[..<qIdx])
         }
@@ -253,7 +239,6 @@ struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sen
             return String(source[..<endIdx])
         }
 
-        // 先按具体协议或通用已知动作后缀剥离（长后缀优先）
         let openAISuffixes = [
             "/chat/completions",
             "/responses",
@@ -295,7 +280,6 @@ struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sen
 
             for suffix in suffixesToTry {
                 if let stripped = stripSuffixIfMatched(text, suffix: suffix) {
-                    // 防止剥离成仅剩 scheme ("https://")
                     if let schemeRange = stripped.range(of: "://"),
                        !stripped[schemeRange.upperBound...].isEmpty {
                         text = stripped
@@ -313,7 +297,6 @@ struct AIProviderEndpointConfig: Identifiable, Codable, Equatable, Hashable, Sen
     }
 }
 
-/// 纯函数端点协议与隐私模式启发式识别器。
 enum AIEndpointDetector {
     struct DetectionResult: Equatable, Hashable, Sendable {
         var protocolKind: AIProviderProtocol
@@ -357,7 +340,6 @@ enum AIEndpointDetector {
         let rawPath = (components?.path ?? "").lowercased()
         let cleanPath = rawPath.hasSuffix("/") ? String(rawPath.dropLast()) : rawPath
 
-        // 1. Anthropic Messages
         let isAnthropicHost = host == "anthropic.com" || host.hasSuffix(".anthropic.com") || host.contains("anthropic.com")
         let isAnthropicPath = cleanPath.contains("/v1/messages") || cleanPath.hasSuffix("/messages")
         let isAnthropicKey = lowerKey.hasPrefix("sk-ant-")
@@ -375,7 +357,6 @@ enum AIEndpointDetector {
             )
         }
 
-        // 2. Ollama Native
         let isOllamaPort = (port == 11434)
         let isOllamaPath = cleanPath.contains("/api/tags")
             || cleanPath.contains("/api/chat")
@@ -393,7 +374,6 @@ enum AIEndpointDetector {
             )
         }
 
-        // 3. Loopback local servers (:1234 LM Studio, :8080 LocalAI/llama.cpp, :8000 vLLM, etc.)
         if !trimmedURL.isEmpty && AIProviderEndpointConfig.isLoopbackHost(trimmedURL) {
             let normalized = AIProviderEndpointConfig.normalizeBaseURL(trimmedURL, for: .openAICompatible)
             let knownLocalPorts: Set<Int> = [1234, 8080, 8000]
@@ -410,7 +390,6 @@ enum AIEndpointDetector {
             )
         }
 
-        // 4. Known OpenAI-compatible cloud hosts
         for vendor in knownOpenAIVendors {
             if host == vendor.hostMarker || host.hasSuffix(".\(vendor.hostMarker)") {
                 let normalized = AIProviderEndpointConfig.normalizeBaseURL(trimmedURL, for: .openAICompatible)
@@ -425,7 +404,6 @@ enum AIEndpointDetector {
             }
         }
 
-        // 5. Unknown custom proxy or empty URL
         let normalized = AIProviderEndpointConfig.normalizeBaseURL(trimmedURL, for: .openAICompatible)
         return DetectionResult(
             protocolKind: .openAICompatible,
@@ -438,9 +416,6 @@ enum AIEndpointDetector {
     }
 }
 
-// MARK: - Role-Scoped AI Profiles
-
-/// 内置法律办案 AI 角色类型。
 enum AIRoleBuiltInKind: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case caseIntake
     case deadlineGuard
@@ -472,7 +447,6 @@ enum AIRoleBuiltInKind: String, Codable, CaseIterable, Identifiable, Equatable, 
     }
 }
 
-/// 具备独立系统指令、实体权限范围与审计署名的 AI 角色档案。
 struct AIRoleProfile: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var name: String
@@ -562,7 +536,6 @@ struct AIRoleProfile: Identifiable, Codable, Equatable, Hashable, Sendable {
         try container.encode(isEnabled, forKey: .isEnabled)
     }
 
-    /// 4 个开箱即用的中国法律与财务办案角色预设（固定 UUID）。
     static let builtInPresets: [AIRoleProfile] = [
         AIRoleProfile(
             id: AIRoleBuiltInKind.caseIntake.fixedProfileID,
@@ -652,9 +625,6 @@ struct AIRoleProfile: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - Financial Vouchers & Content Idempotency
-
-/// 案件关联的财务凭证/票据类型。
 enum VoucherKind: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case invoice
     case receipt
@@ -688,7 +658,6 @@ enum VoucherKind: String, Codable, CaseIterable, Identifiable, Equatable, Hashab
     }
 }
 
-/// 挂接在案件上的结构化财务票据记录。
 struct FinancialVoucher: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var kind: VoucherKind
@@ -779,7 +748,6 @@ struct FinancialVoucher: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 已入库文书的内容指纹记录（用于重复导入幂等检测与审计追溯）。
 struct IngestedDocumentRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: String { sourceSHA256 }
     var sourceSHA256: String
@@ -821,7 +789,6 @@ struct IngestedDocumentRecord: Identifiable, Codable, Equatable, Hashable, Senda
     }
 }
 
-/// 原始文件内容 SHA-256 指纹工具。
 enum ContentFingerprint {
     static func sha256Hex(_ data: Data) -> String {
         let digest = SHA256.hash(data: data)
@@ -829,9 +796,6 @@ enum ContentFingerprint {
     }
 }
 
-// MARK: - Deterministic Statutory Deadline Calculator
-
-/// 法定期限起算规则描述（由 AI 抽取触发事件与期间天数，由本地确定性算子计算最终死线）。
 struct StatutoryTriggerSpec: Codable, Equatable, Hashable, Sendable {
     var triggerEvent: String
     var anchorDate: Date?
@@ -871,7 +835,6 @@ struct StatutoryTriggerSpec: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 确定性法定期限计算输出。
 struct StatutoryDeadlineResult: Codable, Equatable, Hashable, Sendable {
     var deadline: Date?
     var rolledFromWeekend: Bool
@@ -879,7 +842,6 @@ struct StatutoryDeadlineResult: Codable, Equatable, Hashable, Sendable {
     var missingAnchorWarning: Bool
 }
 
-/// 中国民事诉讼法（第 85 条）确定性法定期限计算器：永不臆造缺失起算日。
 enum StatutoryDeadlineCalculator {
     static func compute(
         spec: StatutoryTriggerSpec,
@@ -916,11 +878,9 @@ enum StatutoryDeadlineCalculator {
         if spec.rollWeekendEndToWorkday {
             let weekday = calendar.component(.weekday, from: rawEnd)
             if weekday == 7 {
-                // 周六 → 顺延至周一 (+2)
                 finalEnd = calendar.date(byAdding: .day, value: 2, to: rawEnd) ?? rawEnd
                 rolled = true
             } else if weekday == 1 {
-                // 周日 → 顺延至周一 (+1)
                 finalEnd = calendar.date(byAdding: .day, value: 1, to: rawEnd) ?? rawEnd
                 rolled = true
             }
@@ -951,7 +911,6 @@ enum StatutoryDeadlineCalculator {
         )
     }
 
-    /// AI 识别出法定死线节点时自动挂载的四级安全提醒（提前 7 天、3 天、1 天与当日强闹钟）。
     static func safetyReminderRules(for nodeTitle: String) -> [ReminderRule] {
         let cleanTitle = nodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = cleanTitle.isEmpty ? "法定期限" : "「\(cleanTitle)」"
@@ -985,9 +944,6 @@ enum StatutoryDeadlineCalculator {
     }
 }
 
-// MARK: - 5-Class Disambiguation & Grounded Proposal Types
-
-/// 可序列化归一化边界框（[0, 1] 比例坐标，不依赖 CoreGraphics）。
 struct CGRectCodable: Codable, Equatable, Hashable, Sendable {
     var x: Double
     var y: Double
@@ -1014,7 +970,6 @@ struct CGRectCodable: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 抽取字段的原文/区域溯源锚点。
 struct AIGroundedSpan: Codable, Equatable, Hashable, Sendable {
     var sourceFileID: UUID?
     var pageOrRegionRef: String?
@@ -1054,7 +1009,6 @@ struct AIGroundedSpan: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 输入文档/截图业务类别。
 enum AIDocumentKind: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case courtSummons
     case courtRulingOrJudgment
@@ -1097,9 +1051,6 @@ enum AIDocumentKind: String, Codable, CaseIterable, Identifiable, Equatable, Has
     }
 }
 
-// MARK: Class 1 — Intent Disambiguation
-
-/// 第 1 类歧义：识别结果的入库意图类型。
 enum AIProposalIntentKind: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case createOrUpdateCaseAndNodes
     case recordFulfilledVoucher
@@ -1124,7 +1075,6 @@ enum AIProposalIntentKind: String, Codable, CaseIterable, Identifiable, Equatabl
     }
 }
 
-/// 候选入库意图选项。
 struct AIIntentOption: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: AIProposalIntentKind
     var title: String
@@ -1168,9 +1118,6 @@ struct AIIntentOption: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: Class 2 — Case & Party Attribution
-
-/// 人员库匹配候选项。
 struct AIPersonCandidate: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID { personID }
     var personID: UUID
@@ -1207,7 +1154,6 @@ struct AIPersonCandidate: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 当事人/发言人主体消歧项。
 struct AIPartyResolutionItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var extractedName: String
@@ -1260,7 +1206,6 @@ struct AIPartyResolutionItem: Identifiable, Codable, Equatable, Hashable, Sendab
     }
 }
 
-/// 既有案件匹配候选项。
 struct AICaseMatchCandidate: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var projectName: String
@@ -1304,7 +1249,6 @@ struct AICaseMatchCandidate: Identifiable, Codable, Equatable, Hashable, Sendabl
     }
 }
 
-/// 目标案件归属决策（指向既有案件 / 新建案件 / 待人工选择）。
 enum AICaseTargetChoice: Codable, Equatable, Hashable, Sendable {
     case existingCase(UUID)
     case createNewCase
@@ -1349,9 +1293,6 @@ enum AICaseTargetChoice: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: Class 3 — Node Mutation Strategy
-
-/// 第 3 类歧义：节点落库策略（新建 / 覆盖既有节点排期 / 建立后续依赖节点）。
 enum AINodeMutationStrategy: Codable, Equatable, Hashable, Sendable {
     case createNew
     case rescheduleExisting(existingNodeID: UUID, existingTitle: String, oldEnd: Date)
@@ -1409,9 +1350,6 @@ enum AINodeMutationStrategy: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: Class 4 — Cross-Doc Date Anchor
-
-/// 第 4 类歧义：跨文档/送达起算基准日候选。
 struct AIDateAnchorCandidate: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var label: String
@@ -1447,9 +1385,6 @@ struct AIDateAnchorCandidate: Identifiable, Codable, Equatable, Hashable, Sendab
     }
 }
 
-// MARK: Class 5 — Fuzzy Time & Cross-Doc Field Conflict
-
-/// 第 5 类歧义：字段冲突或模糊时间的单个可选裁决方案。
 struct AIFieldConflictOption: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var label: String
@@ -1489,20 +1424,19 @@ struct AIFieldConflictOption: Identifiable, Codable, Equatable, Hashable, Sendab
     }
 }
 
-/// 跨文档字段冲突或相对时间裁决项。
 struct AIFieldConflict: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var fieldTitle: String
     var reason: String
     var options: [AIFieldConflictOption]
-    var selectedOptionID: UUID
+    var selectedOptionID: UUID?
 
     init(
         id: UUID = UUID(),
         fieldTitle: String,
         reason: String,
         options: [AIFieldConflictOption],
-        selectedOptionID: UUID
+        selectedOptionID: UUID? = nil
     ) {
         self.id = id
         self.fieldTitle = fieldTitle
@@ -1521,11 +1455,12 @@ struct AIFieldConflict: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.fieldTitle = (try? container.decodeIfPresent(String.self, forKey: .fieldTitle)) ?? ""
         self.reason = (try? container.decodeIfPresent(String.self, forKey: .reason)) ?? ""
         self.options = (try? container.decodeIfPresent([AIFieldConflictOption].self, forKey: .options)) ?? []
-        self.selectedOptionID = (try? container.decodeIfPresent(UUID.self, forKey: .selectedOptionID)) ?? UUID()
+        self.selectedOptionID = try? container.decodeIfPresent(UUID.self, forKey: .selectedOptionID)
     }
 
     var selectedOption: AIFieldConflictOption? {
-        options.first { $0.id == selectedOptionID }
+        guard let selectedOptionID else { return nil }
+        return options.first { $0.id == selectedOptionID }
     }
 
     var isResolved: Bool {
@@ -1533,9 +1468,6 @@ struct AIFieldConflict: Identifiable, Codable, Equatable, Hashable, Sendable {
     }
 }
 
-// MARK: - Grounded Extraction Draft Payloads
-
-/// 待新建或补充更新的案件元数据草稿。
 struct AIProposedProjectFields: Codable, Equatable, Hashable, Sendable {
     var name: String
     var color: ProjectColor
@@ -1609,7 +1541,6 @@ struct AIProposedProjectFields: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 待入库或改期的单个节点草稿。
 struct AIProposedNodeItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var isSelected: Bool
@@ -1711,7 +1642,6 @@ struct AIProposedNodeItem: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.grounding = try? container.decodeIfPresent(AIGroundedSpan.self, forKey: .grounding)
     }
 
-    /// 结合显式日期、已选跨文档基准日候选与法定期限规则解析起止日期。
     func resolvedDates(calendar: Calendar = .current) -> (start: Date, end: Date)? {
         if let end, end.timeIntervalSinceReferenceDate.isFinite {
             let resolvedStart: Date
@@ -1738,7 +1668,6 @@ struct AIProposedNodeItem: Identifiable, Codable, Equatable, Hashable, Sendable 
         return nil
     }
 
-    /// 是否存在尚未补齐起算基准日的法定死线。
     var isMissingStatutoryAnchor: Bool {
         if let end, end.timeIntervalSinceReferenceDate.isFinite {
             return false
@@ -1754,7 +1683,6 @@ struct AIProposedNodeItem: Identifiable, Codable, Equatable, Hashable, Sendable 
     }
 }
 
-/// 待入库的节点关联连线草稿。
 struct AIProposedLinkItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var isSelected: Bool
@@ -1807,7 +1735,6 @@ struct AIProposedLinkItem: Identifiable, Codable, Equatable, Hashable, Sendable 
     }
 }
 
-/// 待登记的财务票据草稿。
 struct AIProposedVoucherItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var isSelected: Bool
@@ -1894,7 +1821,6 @@ struct AIProposedVoucherItem: Identifiable, Codable, Equatable, Hashable, Sendab
     }
 }
 
-/// 仅生成告知函/汇报纪要时的文稿草稿（不直接写入案件库）。
 struct AINoticeDraft: Codable, Equatable, Hashable, Sendable {
     var title: String
     var recipientSuggestion: String?
@@ -1926,7 +1852,6 @@ struct AINoticeDraft: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 单份文档或单行台账经 AI 抽取并结合 5 类消歧引擎产出的结构化入库提案。
 struct AIExtractionProposal: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var sourceItemIDs: [UUID]
@@ -2037,13 +1962,11 @@ struct AIExtractionProposal: Identifiable, Codable, Equatable, Hashable, Sendabl
         }
     }
 
-    /// 是否存在缺少起算基准日的法定死线节点（阻断直接入库）。
     var hasMissingStatutoryAnchor: Bool {
         guard mutatesNodesForSelectedIntent else { return false }
         return proposedNodes.contains { $0.isSelected && $0.isMissingStatutoryAnchor }
     }
 
-    /// 是否仍存在未解决的交互式消歧项（未决目标案件、未决跨文档字段冲突或非法意图选择）。
     var hasUnresolvedDisambiguation: Bool {
         if selectedIntent != .draftNoticeOnly && targetChoice == .needsUserSelection {
             return true
@@ -2057,7 +1980,6 @@ struct AIExtractionProposal: Identifiable, Codable, Equatable, Hashable, Sendabl
         return false
     }
 
-    /// 该提案当前是否已满足所有前置校验并可直接入库。
     var isReadyToCommit: Bool {
         guard !hasUnresolvedDisambiguation, !hasMissingStatutoryAnchor else {
             return false
@@ -2071,7 +1993,6 @@ struct AIExtractionProposal: Identifiable, Codable, Equatable, Hashable, Sendabl
         return true
     }
 
-    /// 审核列表排序优先级（数值越小越靠前：缺法定基准日 > 待消歧 > 含法定死线 > 重复入库提醒 > 普通提案 > 仅草稿/归档）。
     var priorityRank: Int {
         if hasMissingStatutoryAnchor { return 0 }
         if hasUnresolvedDisambiguation { return 1 }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 行业工作区模板：只改变词汇、提醒与流程蓝图，不改动任何既有业务数据。
-enum WorkspaceTemplate: String, Codable, CaseIterable, Identifiable {
+enum WorkspaceTemplate: String, Codable, CaseIterable, Identifiable, Sendable {
     case general
     case legal
     case engineering

@@ -1,17 +1,14 @@
 import AppKit
 import SwiftUI
+import Synchronization
 import UniformTypeIdentifiers
 
-// MARK: - Shared Pasteboard & Drag-Drop Ingestion Helpers
-
 extension AppStore {
-    /// 读取系统剪贴板中的文件 URL、截图图像（PNG/TIFF）或文本，打开 AI 工作台并启动识别。
     @MainActor
     func ingestPasteboardWithAI(lockingProjectID: UUID? = nil) {
         let pasteboard = NSPasteboard.general
         let effectiveLock = lockingProjectID ?? aiController.lockedProjectID
 
-        // 1. 剪贴板文件 URL
         if let fileURLs = pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
@@ -20,7 +17,6 @@ extension AppStore {
             return
         }
 
-        // 2. 剪贴板图像（PNG 优先，其次 TIFF 转 PNG）
         if let pngData = Self.extractPasteboardPNGData(from: pasteboard) {
             aiController.lockedProjectID = effectiveLock
             isAIWorkbenchPresented = true
@@ -36,7 +32,6 @@ extension AppStore {
             return
         }
 
-        // 3. 剪贴板纯文本
         if let text = pasteboard.string(forType: .string)?.trimmedNonEmpty {
             aiController.lockedProjectID = effectiveLock
             isAIWorkbenchPresented = true
@@ -52,7 +47,6 @@ extension AppStore {
             return
         }
 
-        // 剪贴板为空时仍打开工作台并给出轻反馈
         openAIWorkbench(lockingProjectID: effectiveLock)
         showFeedback(
             icon: "doc.on.clipboard",
@@ -63,7 +57,6 @@ extension AppStore {
         )
     }
 
-    /// 接收 SwiftUI `.onDrop` 传入的 `NSItemProvider` 列表（支持文件 URL 与原始截图图像）。
     @MainActor
     func handleAIDrop(providers: [NSItemProvider], lockingProjectID: UUID? = nil) -> Bool {
         let supportedTypes: [UTType] = [.fileURL, .pdf, .png, .jpeg, .tiff, .image]
@@ -153,33 +146,27 @@ extension AppStore {
     }
 }
 
-private final class AIDropPayloadCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var urls: [URL] = []
-    private var images: [(data: Data, name: String)] = []
+private final class AIDropPayloadCollector: Sendable {
+    private struct State: Sendable {
+        var urls: [URL] = []
+        var images: [(data: Data, name: String)] = []
+    }
+
+    private let state = Mutex<State>(State())
 
     func appendURL(_ url: URL) {
-        lock.lock()
-        urls.append(url)
-        lock.unlock()
+        state.withLock { $0.urls.append(url) }
     }
 
     func appendImage(_ data: Data, name: String) {
-        lock.lock()
-        images.append((data, name))
-        lock.unlock()
+        state.withLock { $0.images.append((data, name)) }
     }
 
     func snapshot() -> ([URL], [(data: Data, name: String)]) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (urls, images)
+        state.withLock { ($0.urls, $0.images) }
     }
 }
 
-// MARK: - AI Document & Screenshot Ingestion Workbench Sheet
-
-/// macOS Tahoe Liquid Glass 风格「AI 智能识别工作台」：批量文档/截图预处理、原件高亮溯源与 5 类交互消歧审核。
 struct AIWorkbenchSheet: View {
     private enum ProposalListMode: String, CaseIterable, Identifiable {
         case clustered
@@ -330,8 +317,6 @@ struct AIWorkbenchSheet: View {
         }
     }
 
-    // MARK: - Top Chrome
-
     private var topChromeBar: some View {
         HStack(spacing: NetlasTheme.Space.s8) {
             Image(systemName: "sparkles")
@@ -373,7 +358,6 @@ struct AIWorkbenchSheet: View {
 
             Spacer(minLength: NetlasTheme.Space.s8)
 
-            // Role selector (auto-route vs explicit role)
             Menu {
                 Button {
                     profileStore.autoRouteRoles = true
@@ -417,7 +401,6 @@ struct AIWorkbenchSheet: View {
             .fixedSize()
             .help("选择按文档类型自动匹配角色，或指定单一 AI 角色")
 
-            // Active Endpoint + Privacy Pill
             activeEndpointPrivacyPill
 
             Button("配置端点") {
@@ -488,8 +471,6 @@ struct AIWorkbenchSheet: View {
         )
         .help("当前活动端点与隐私策略：\(mode.label)")
     }
-
-    // MARK: - Live 3-Stage Progress & Status Strip
 
     private var progressAndStatusBar: some View {
         let parsingCount = controller.sourceItems.filter { $0.state == .parsingLocal || $0.state == .queued }.count
@@ -572,11 +553,8 @@ struct AIWorkbenchSheet: View {
         }
     }
 
-    // MARK: - Left Column: Source Queue & Grounded Preview
-
     private var leftSourceAndPreviewColumn: some View {
         VStack(spacing: 0) {
-            // Top: Drop Zone + Queue
             VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
                 HStack {
                     Text("来源队列（\(controller.sourceItems.count)）")
@@ -599,7 +577,6 @@ struct AIWorkbenchSheet: View {
                 .padding(.horizontal, NetlasTheme.Space.s12)
                 .padding(.top, NetlasTheme.Space.s8)
 
-                // Compact drop zone
                 dropZoneBanner
                     .padding(.horizontal, NetlasTheme.Space.s12)
 
@@ -617,7 +594,6 @@ struct AIWorkbenchSheet: View {
 
             Divider().opacity(0.5)
 
-            // Bottom: Grounded Source Preview Inspector
             sourcePreviewInspector
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -780,8 +756,6 @@ struct AIWorkbenchSheet: View {
         default: return NetlasTheme.Text.secondary
         }
     }
-
-    // MARK: - Grounded Source Preview Inspector
 
     private var sourcePreviewInspector: some View {
         let item = selectedSourceItem
@@ -961,8 +935,6 @@ struct AIWorkbenchSheet: View {
         return attributed
     }
 
-    // MARK: - Right Column: Clustered & Risk-Sorted Proposals
-
     private var rightProposalsColumn: some View {
         VStack(spacing: 0) {
             HStack(spacing: NetlasTheme.Space.s8) {
@@ -1115,8 +1087,6 @@ struct AIWorkbenchSheet: View {
         .padding(NetlasTheme.Space.s24)
     }
 
-    // MARK: - Bottom Dual-Attribution Commit Bar
-
     private var bottomCommitBar: some View {
         let selectedCount = selectedProposals.count
         let canCommit = selectedCount > 0 && blockerSummaryText == nil && !controller.isProcessing
@@ -1152,7 +1122,6 @@ struct AIWorkbenchSheet: View {
             }
 
             HStack(spacing: NetlasTheme.Space.s8) {
-                // Dual-Attribution Signature Preview
                 HStack(spacing: NetlasTheme.Space.s6) {
                     Text("双署名审计")
                         .font(NetlasTheme.TypeScale.captionCompact)
@@ -1206,8 +1175,6 @@ struct AIWorkbenchSheet: View {
         }
         .background(NetlasTheme.Surface.headerBar)
     }
-
-    // MARK: - Actions
 
     private func bindingForProposal(id: UUID) -> Binding<AIExtractionProposal>? {
         guard controller.proposals.contains(where: { $0.id == id }) else { return nil }
@@ -1272,11 +1239,6 @@ struct AIWorkbenchSheet: View {
         commitErrorMessage = nil
         switch controller.commitApprovedProposals() {
         case .success(let report):
-            store.showAIIngestFeedback(
-                message: report.summaryMessage,
-                canUndo: report.auditEntryID != nil
-            )
-            // 若已全部提交且无保留草稿，自动关闭工作台
             if controller.proposals.isEmpty && report.noticeDrafts.isEmpty {
                 dismiss()
             }

@@ -1,6 +1,5 @@
 import Foundation
 
-/// 本地脱敏实体类别。
 enum PIICategory: String, Codable, CaseIterable, Hashable, Sendable {
     case residentID
     case unifiedSocialCreditCode
@@ -21,7 +20,6 @@ enum PIICategory: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// 可逆 PII 占位符映射表（跨批次复用同一占位符，支持纯文本与完整提案回填）。
 struct PIIRedactionMap: Codable, Equatable, Hashable, Sendable {
     private(set) var placeholderToOriginal: [String: String]
     private(set) var originalToPlaceholder: [String: String]
@@ -40,7 +38,6 @@ struct PIIRedactionMap: Codable, Equatable, Hashable, Sendable {
     var placeholderCount: Int { placeholderToOriginal.count }
     var isEmpty: Bool { placeholderToOriginal.isEmpty }
 
-    /// 为原始敏感串分配或复用确定性占位符（如 `[电话_1]`）。
     mutating func placeholder(for original: String, category: PIICategory) -> String {
         if let existing = originalToPlaceholder[original] {
             return existing
@@ -53,7 +50,6 @@ struct PIIRedactionMap: Codable, Equatable, Hashable, Sendable {
         return token
     }
 
-    /// 单遍正则回填所有占位符，避免原始值意外包含其他占位符时发生二次展开。
     func rehydrate(_ text: String) -> String {
         guard !placeholderToOriginal.isEmpty, text.contains("[") else {
             return text
@@ -95,7 +91,6 @@ struct PIIRedactionMap: Codable, Equatable, Hashable, Sendable {
         return copy
     }
 
-    /// 递归回填整份 AI 抽取提案中的所有文本字段。
     func rehydrateProposal(_ proposal: AIExtractionProposal) -> AIExtractionProposal {
         guard !placeholderToOriginal.isEmpty else { return proposal }
         var copy = proposal
@@ -242,7 +237,6 @@ struct PIIRedactionMap: Codable, Equatable, Hashable, Sendable {
     }()
 }
 
-/// 可逆本地敏感信息脱敏器：保护中国居民身份证、统一社会信用代码、银行账号、电话与邮箱，同时无损保留案号、日期与金额。
 struct PIIRedactor: Sendable {
     let knownSensitiveTerms: [String]
 
@@ -314,8 +308,6 @@ struct PIIRedactor: Sendable {
         return current
     }
 
-    // MARK: - Replacement Engine
-
     private func applyRegex(
         _ regex: NSRegularExpression,
         category: PIICategory,
@@ -373,8 +365,6 @@ struct PIIRedactor: Sendable {
         return current
     }
 
-    // MARK: - Protected Legal & Financial Spans
-
     private static func protectedLegalAndFinancialRanges(
         in text: String,
         fullRange: NSRange
@@ -387,8 +377,6 @@ struct PIIRedactor: Sendable {
         }
         return ranges
     }
-
-    // MARK: - Predicates
 
     private static let usccKnownPrefixes: Set<String> = [
         "91", "92", "93", "51", "52", "53", "59", "11", "12", "13", "19", "Y1",
@@ -430,8 +418,6 @@ struct PIIRedactor: Sendable {
         }
         return true
     }
-
-    // MARK: - Compiled Regex Patterns
 
     private static let existingPlaceholderRegex = try! NSRegularExpression(
         pattern: #"\[(?:身份证|信用代码|银行账号|电话|邮箱|敏感词)_\d+\]"#

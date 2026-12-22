@@ -2,7 +2,7 @@ import Foundation
 
 /// 案件生命周期三态：在办 / 履行监控中 / 已结归档。
 /// `isArchivedEquivalent` 与 `Project.isArchived` 严格同步（仅 `.closed` 等价归档）。
-enum CaseLifecycleStatus: String, Codable, CaseIterable, Identifiable {
+enum CaseLifecycleStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     case active
     case monitoring
     case closed
@@ -21,7 +21,7 @@ enum CaseLifecycleStatus: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 审级 / 法律程序阶段（覆盖真实企业台账全部 19+ 种中文阶段表述）。
-enum ProceedingStage: String, Codable, CaseIterable, Identifiable {
+enum ProceedingStage: String, Codable, CaseIterable, Identifiable, Sendable {
     case preLitigationPreservation
     case preLitigationMediation
     case firstInstance
@@ -201,7 +201,7 @@ enum ProceedingStage: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 审级结案方式。
-enum ClosureMethod: String, Codable, CaseIterable, Identifiable {
+enum ClosureMethod: String, Codable, CaseIterable, Identifiable, Sendable {
     case judgment
     case mediation
     case withdrawal
@@ -256,7 +256,7 @@ enum ClosureMethod: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 单个审级 / 程序记录：一件案件可依次经历多个审级（如 诉前保全 → 一审 → 二审 → 首次执行 → 恢复执行）。
-struct CaseProceeding: Identifiable, Codable, Equatable, Hashable {
+struct CaseProceeding: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var stage: ProceedingStage
     var caseNumber: String?
@@ -308,7 +308,7 @@ struct CaseProceeding: Identifiable, Codable, Equatable, Hashable {
 }
 
 /// 款项收付方向。
-enum PaymentDirection: String, Codable, CaseIterable, Identifiable {
+enum PaymentDirection: String, Codable, CaseIterable, Identifiable, Sendable {
     case receivable
     case payable
 
@@ -323,7 +323,7 @@ enum PaymentDirection: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 案件标的与财务概要。
-struct CaseFinancials: Codable, Equatable, Hashable {
+struct CaseFinancials: Codable, Equatable, Hashable, Sendable {
     var claimAmount: Double?
     var frozenAmount: Double?
     var direction: PaymentDirection?
@@ -383,7 +383,7 @@ struct CaseFinancials: Codable, Equatable, Hashable {
 }
 
 /// 案件经办人员角色（与诉讼当事人 `PartyReference` 正交，不触发当事人利益冲突）。
-enum CaseHandlerRole: String, Codable, CaseIterable, Identifiable {
+enum CaseHandlerRole: String, Codable, CaseIterable, Identifiable, Sendable {
     case ourLawyer
     case opposingLawyer
     case internalContact
@@ -400,7 +400,7 @@ enum CaseHandlerRole: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 案件对经办人员（代理律师 / 内部项目联系人）的引用。
-struct CaseHandlerReference: Codable, Equatable, Hashable {
+struct CaseHandlerReference: Codable, Equatable, Hashable, Sendable {
     var personId: UUID
     var role: CaseHandlerRole
     var note: String?

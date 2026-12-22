@@ -3,7 +3,7 @@ import Foundation
 /// 人员库中的人员（全局实体）：同一个人可被多个案件以不同诉讼地位/归属引用。
 /// 诉讼地位与归属不落在 Person 上，而落在项目侧的 `PartyReference` 上——
 /// 同一人在 A 案可以是原告、在 B 案是被告。
-struct Person: Identifiable, Codable, Equatable, Hashable {
+struct Person: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var name: String
     var kind: PersonKind
@@ -69,7 +69,7 @@ struct Person: Identifiable, Codable, Equatable, Hashable {
 }
 
 /// 人员类型。
-enum PersonKind: String, Codable, CaseIterable, Identifiable {
+enum PersonKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case natural
     case legalEntity
     case otherOrganization
@@ -109,7 +109,7 @@ enum PersonKind: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 项目对人员的当事人引用：诉讼地位与归属挂在引用上（同一人在不同案件可不同）。
-struct PartyReference: Codable, Equatable, Hashable {
+struct PartyReference: Codable, Equatable, Hashable, Sendable {
     var personId: UUID
     var role: PartyRole?
     var side: PartySide?
@@ -134,7 +134,7 @@ struct PartyReference: Codable, Equatable, Hashable {
 
 /// 人员之间的关系类型。方向有意义：fromId 一侧是关系的主动方
 /// （如代理人、法定代表人、担保人、股东），展示时按视角给反向称谓。
-enum PersonRelationType: String, Codable, CaseIterable, Identifiable {
+enum PersonRelationType: String, Codable, CaseIterable, Identifiable, Sendable {
     case agency
     case legalRepresentative
     case guarantee
@@ -181,7 +181,7 @@ enum PersonRelationType: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 人员关系：fromId → toId，方向有意义。
-struct PersonRelation: Identifiable, Codable, Equatable, Hashable {
+struct PersonRelation: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: UUID
     var fromId: UUID
     var toId: UUID

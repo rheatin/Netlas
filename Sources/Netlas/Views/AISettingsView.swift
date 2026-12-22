@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 偏好设置中的「AI 助手」页签：端点零配置自动识别、模型探测、隐私边界与多角色 AI 档案管理。
 struct AISettingsView: View {
     let store: AppStore
 
@@ -76,8 +75,6 @@ struct AISettingsView: View {
         }
     }
 
-    // MARK: - 1. Quick URL Paste & Auto-Detection
-
     private var quickAddEndpointCard: some View {
         let trimmedQuickURL = quickURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let detection = trimmedQuickURL.isEmpty
@@ -139,8 +136,6 @@ struct AISettingsView: View {
         }
     }
 
-    // MARK: - 2. Active Endpoint Detail & Probe
-
     private var endpointEditorCard: some View {
         aiCard(title: "当前 AI 端点与模型配置", systemImage: "server.rack") {
             if !profileStore.endpoints.isEmpty {
@@ -187,7 +182,7 @@ struct AISettingsView: View {
                             Text("端点名称")
                                 .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("端点显示名称", text: endpointBinding(\.name))
+                            TextField("端点显示名称", text: endpointBinding(\.name, fallback: endpoint))
                                 .textFieldStyle(.roundedBorder)
                                 .font(NetlasTheme.TypeScale.bodySmall)
                         }
@@ -197,13 +192,12 @@ struct AISettingsView: View {
                             Text("服务地址 (Base URL)")
                                 .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("https://api.openai.com/v1", text: endpointBinding(\.baseURL))
+                            TextField("https://api.openai.com/v1", text: endpointBinding(\.baseURL, fallback: endpoint))
                                 .textFieldStyle(.roundedBorder)
                                 .font(NetlasTheme.TypeScale.bodySmall)
                         }
                     }
 
-                    // Secure API Key (stored exclusively in AIKeychainStore)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             Text("API Key（安全存储于 macOS 钥匙串，不写入 JSON）")
@@ -242,7 +236,6 @@ struct AISettingsView: View {
                         }
                     }
 
-                    // Protocol Override + Probe Button
                     HStack(spacing: NetlasTheme.Space.s8) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("接口协议")
@@ -320,7 +313,6 @@ struct AISettingsView: View {
                         }
                     }
 
-                    // Model selector (discovered models + custom model ID)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("识别模型")
@@ -349,15 +341,14 @@ struct AISettingsView: View {
 
                             TextField(
                                 "自定义模型 ID（如 gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:14b）",
-                                text: endpointBinding(\.selectedModel)
+                                text: endpointBinding(\.selectedModel, fallback: endpoint)
                             )
                             .textFieldStyle(.roundedBorder)
                             .font(NetlasTheme.TypeScale.bodySmall)
                         }
                     }
 
-                    // Vision + Privacy Mode + Reasoning Budget
-                    Toggle(isOn: endpointBinding(\.supportsVision)) {
+                    Toggle(isOn: endpointBinding(\.supportsVision, fallback: endpoint)) {
                         Text("模型支持多模态视觉（允许在隐私策略许可时直接识别截图/扫描件原图）")
                             .font(NetlasTheme.TypeScale.bodySmall)
                     }
@@ -367,7 +358,7 @@ struct AISettingsView: View {
                             Text("数据隐私边界")
                                 .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("数据隐私边界", selection: endpointBinding(\.privacyMode)) {
+                            Picker("数据隐私边界", selection: endpointBinding(\.privacyMode, fallback: endpoint)) {
                                 ForEach(AIPrivacyMode.allCases) { mode in
                                     Text(mode.label).tag(mode)
                                 }
@@ -379,7 +370,7 @@ struct AISettingsView: View {
                             Text("默认思考深度")
                                 .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("默认思考深度", selection: endpointBinding(\.reasoningBudget)) {
+                            Picker("默认思考深度", selection: endpointBinding(\.reasoningBudget, fallback: endpoint)) {
                                 ForEach(AIReasoningBudget.allCases) { budget in
                                     Text(budget.label).tag(budget)
                                 }
@@ -396,8 +387,6 @@ struct AISettingsView: View {
             }
         }
     }
-
-    // MARK: - 3. Multi-Role AI Profiles
 
     private var roleProfilesCard: some View {
         @Bindable var bindableProfileStore = profileStore
@@ -544,8 +533,6 @@ struct AISettingsView: View {
         }
     }
 
-    // MARK: - Helpers & Bindings
-
     private func aiCard<Content: View>(
         title: String,
         systemImage: String,
@@ -582,10 +569,13 @@ struct AISettingsView: View {
         }
     }
 
-    private func endpointBinding<Value>(_ keyPath: WritableKeyPath<AIProviderEndpointConfig, Value>) -> Binding<Value> {
+    private func endpointBinding<Value>(
+        _ keyPath: WritableKeyPath<AIProviderEndpointConfig, Value>,
+        fallback: AIProviderEndpointConfig
+    ) -> Binding<Value> {
         Binding(
             get: {
-                activeEndpoint![keyPath: keyPath]
+                (activeEndpoint ?? fallback)[keyPath: keyPath]
             },
             set: { newValue in
                 guard var current = activeEndpoint else { return }
@@ -680,8 +670,6 @@ struct AISettingsView: View {
     }
 }
 
-// MARK: - Role Profile Editor Sheet
-
 private struct AIRoleProfileEditorSheet: View {
     let store: AppStore
     let isNew: Bool
@@ -767,7 +755,6 @@ private struct AIRoleProfileEditorSheet: View {
                         }
                     }
 
-                    // Color Palette & SF Symbol Icon Picker
                     HStack(alignment: .top, spacing: NetlasTheme.Space.s16) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("角色标识色")
@@ -829,7 +816,6 @@ private struct AIRoleProfileEditorSheet: View {
                         }
                     }
 
-                    // System Prompt
                     VStack(alignment: .leading, spacing: 4) {
                         Text("系统提示词 (System Prompt)")
                             .font(NetlasTheme.TypeScale.caption)
@@ -848,7 +834,6 @@ private struct AIRoleProfileEditorSheet: View {
                             }
                     }
 
-                    // Allowed AuditEntityType toggles
                     VStack(alignment: .leading, spacing: 6) {
                         Text("允许提议变更的实体范围")
                             .font(NetlasTheme.TypeScale.caption)
@@ -878,7 +863,6 @@ private struct AIRoleProfileEditorSheet: View {
                         }
                     }
 
-                    // Endpoint & Model Overrides
                     HStack(spacing: NetlasTheme.Space.s8) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("专属端点覆盖（可选）")

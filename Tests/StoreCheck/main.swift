@@ -14486,6 +14486,274 @@ private func runSection50AIIngestionEngineAndDisambiguationChecks(tmp: URL, cale
 
     check("50.6 后续依赖节点匹配(.createFollowUpLinked)、语义重复票据告警、手动基准日重算、换角色重跑与队列清理",
           followUpOK && semanticDupOK && rerunOK && manualAnchorOK && clearCompletedOK && resetAllOK)
+
+    // -------------------------------------------------------------------------
+    // 50.7 Role allowedEntityTypes, Standard Ledger 0-Token Fast Path,
+    //      OCR Quote Bounding-Box Grounding, Reasoning Budget & Reversible Conflict
+    // -------------------------------------------------------------------------
+    let dir7 = s50Dir.appendingPathComponent("case7-polish", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir7, withIntermediateDirectories: true)
+    let now7 = makeDate(2026, 12, 22, 11, 0)
+
+    let naturalClient7 = Person(name: "王建国", kind: .natural, phone: "13912345678")
+    let seedProject7 = Project(
+        name: "王建国买卖合同纠纷",
+        color: .blue,
+        caseNumber: "(2026)苏05民初707号",
+        parties: [PartyReference(personId: naturalClient7.id, role: .plaintiff, side: .ours)],
+        court: "苏州市姑苏区人民法院"
+    )
+    let seedData7 = AppData(projects: [seedProject7], nodes: [], persons: [naturalClient7])
+    let storeFile7 = JSONFileStore(fileURL: dir7.appendingPathComponent("data.json"))
+    try? storeFile7.save(seedData7)
+
+    // 50.7a AIRoleProfile.allowedEntityTypes enforcement (.node removed -> strips proposedNodes; .project removed -> strips proposedProject)
+    let roleScopeWireJSON = """
+    {
+      "items": [
+        {
+          "title": "权限裁切测试传票.txt",
+          "documentKind": "courtSummons",
+          "recommendedIntent": "createOrUpdateCaseAndNodes",
+          "confidence": "high",
+          "caseNumber": "(2026)苏05民初707号",
+          "caseName": "王建国买卖合同纠纷",
+          "parties": [{"name": "新陌生当事人甲", "role": "defendant", "side": "opposing"}],
+          "nodes": [
+            {"title": "应被权限过滤的开庭节点", "kind": "milestone", "endDateISO": "2026-12-28", "deadlineKind": "statutory"}
+          ],
+          "vouchers": [
+            {"kind": "invoice", "voucherNumber": "INV-707", "issueDateISO": "2026-12-20", "amount": 8000, "direction": "receivable", "countsTowardFulfilled": true}
+          ]
+        }
+      ]
+    }
+    """
+    let roleScopeTransport = MockAIHTTPTransport { request, idx in
+        let body = request.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        if idx == 0 && body.contains(#""reasoning_effort":"medium""#) {
+            return (400, Data(#"{"error":{"message":"Unknown parameter: 'reasoning_effort'"}}"#.utf8))
+        }
+        return (200, makeOpenAIJSONResponse(roleScopeWireJSON))
+    }
+    let ps7 = makeTestEndpointStore(at: dir7)
+    if var ep7 = ps7.activeEndpoint {
+        ep7.privacyMode = .cloudRedactedPII
+        ps7.updateEndpoint(ep7)
+    }
+    let noNodeRole = AIRoleProfile(
+        name: "无节点写入权限角色",
+        roleTitle: "仅核验票据",
+        systemPrompt: "测试角色",
+        allowedEntityTypes: [.project],
+        defaultReasoningBudget: .medium,
+        isEnabled: true
+    )
+    ps7.upsertRoleProfile(noNodeRole)
+    ps7.autoRouteRoles = false
+    ps7.selectedRoleID = noNodeRole.id
+
+    let store7 = AppStore(
+        store: storeFile7,
+        useSeedOnly: false,
+        aiProfileStore: ps7,
+        aiTransport: roleScopeTransport,
+        nowProvider: { now7 }
+    )
+    let ctrl7 = AIIngestionController(
+        store: store7,
+        profileStore: ps7,
+        transport: roleScopeTransport,
+        capturesDirectoryURL: dir7.appendingPathComponent("captures", isDirectory: true),
+        nowProvider: { now7 },
+        calendar: calendar
+    )
+    runMainActorAsync {
+        await ctrl7.ingestPastedText(
+            "案号(2026)苏05民初707号，当事人王建国，联系电话13912345678，开庭时间2026-12-28。",
+            suggestedName: "权限与脱敏测试.txt"
+        )
+    }
+    let wireReq0 = roleScopeTransport.recordedRequests.first?.bodyString ?? ""
+    let wireReq1 = roleScopeTransport.recordedRequests.dropFirst().first?.bodyString ?? ""
+    let reasoning400RetryOK = roleScopeTransport.recordedRequests.count == 2
+        && wireReq0.contains(#""reasoning_effort":"medium""#)
+        && !wireReq1.contains("reasoning_effort")
+    let workspacePIIRedactOK = !wireReq0.contains("王建国")
+        && !wireReq0.contains("13912345678")
+    let nodeStrippedOK = ctrl7.proposals.count == 1
+        && ctrl7.proposals[0].proposedNodes.isEmpty
+        && ctrl7.proposals[0].proposedLinks.isEmpty
+
+    // Also verify .person disallowed blocks creating brand-new Person on commit
+    let commitRes7 = ctrl7.commitApprovedProposals()
+    let noNewPersonCreatedOK: Bool = {
+        if case .success(let rep) = commitRes7 {
+            return rep.createdPersonIDs.isEmpty
+                && !store7.data.persons.contains(where: { $0.name == "新陌生当事人甲" })
+        }
+        return false
+    }()
+
+    // Verify .project disallowed strips proposedProject and avoids .createNewCase
+    let noProjectRole = AIRoleProfile(
+        name: "禁止新建案件角色",
+        roleTitle: "仅追加节点",
+        systemPrompt: "测试角色",
+        allowedEntityTypes: [.node],
+        defaultReasoningBudget: .none,
+        isEnabled: true
+    )
+    ps7.upsertRoleProfile(noProjectRole)
+    ps7.selectedRoleID = noProjectRole.id
+    let noProjectTransport = MockAIHTTPTransport { _, _ in
+        let wire = #"{"items":[{"title":"陌生新案文书.txt","documentKind":"generalNotice","caseName":"全新案件名称","nodes":[{"title":"跟进节点","endDateISO":"2026-12-29"}]}]}"#
+        return (200, makeOpenAIJSONResponse(wire))
+    }
+    let ctrlNoProj = AIIngestionController(
+        store: store7,
+        profileStore: ps7,
+        transport: noProjectTransport,
+        capturesDirectoryURL: dir7.appendingPathComponent("captures-noproj", isDirectory: true),
+        nowProvider: { now7 },
+        calendar: calendar
+    )
+    runMainActorAsync {
+        await ctrlNoProj.ingestPastedText("全新案件通知：2026-12-29 跟进。", suggestedName: "陌生新案文书.txt")
+    }
+    let projectStrippedOK = ctrlNoProj.proposals.count == 1
+        && ctrlNoProj.proposals[0].proposedProject == nil
+        && ctrlNoProj.proposals[0].targetChoice == .needsUserSelection
+
+    // 50.7b Standard 16-column Ledger .xlsx -> 0 HTTP transport calls (zero-token fast path)
+    let standardLedgerBytes7 = CaseLedgerCodec.exportXLSX(data: seedData7)
+    let standardLedgerURL7 = dir7.appendingPathComponent("standard-ledger-50.7.xlsx")
+    try? standardLedgerBytes7.write(to: standardLedgerURL7)
+
+    let zeroCallTransport = MockAIHTTPTransport { _, _ in
+        return (500, Data(#"{"error":"should never be called on standard ledger fast path"}"#.utf8))
+    }
+    let psFast = makeTestEndpointStore(at: dir7.appendingPathComponent("fast-profiles", isDirectory: true))
+    try? FileManager.default.createDirectory(at: dir7.appendingPathComponent("fast-profiles", isDirectory: true), withIntermediateDirectories: true)
+    let ctrlFast = AIIngestionController(
+        store: store7,
+        profileStore: psFast,
+        transport: zeroCallTransport,
+        capturesDirectoryURL: dir7.appendingPathComponent("captures-fast", isDirectory: true),
+        nowProvider: { now7 },
+        calendar: calendar
+    )
+    runMainActorAsync {
+        await ctrlFast.ingestFiles(urls: [standardLedgerURL7])
+    }
+    let standardLedgerFastPathOK = zeroCallTransport.recordedRequests.isEmpty
+        && ctrlFast.sourceItems.first?.prepared?.isStandardLedgerFastPath == true
+        && ctrlFast.totalTokenUsage.totalTokens == 0
+        && ctrlFast.proposals.count >= 1
+        && (ctrlFast.statusBanner?.contains("快通道") == true)
+
+    // 50.7c makeGrounding resolves text quote against PreparedDocumentPage.ocrRegions -> boundingBox != nil
+    let expectedOCRBox = CGRectCodable(x: 0.12, y: 0.34, width: 0.45, height: 0.05)
+    let ocrPreparedDoc = PreparedIngestDocument(
+        sourceFileName: "开庭传票扫描件.png",
+        contentSHA256: ContentFingerprint.sha256Hex(Data("ocr-grounding-50.7".utf8)),
+        mimeOrUTType: "public.png",
+        detectedKindHint: .courtSummons,
+        pages: [
+            PreparedDocumentPage(pageNumber: 1, reconstructedText: "封面页", ocrRegions: []),
+            PreparedDocumentPage(
+                pageNumber: 2,
+                reconstructedText: "开庭时间：2026-12-28 09:30",
+                ocrRegions: [
+                    OCRTextRegion(
+                        text: "开庭时间：2026-12-28 09:30",
+                        confidence: 0.98,
+                        topLeftBoundingBox: expectedOCRBox
+                    ),
+                ]
+            ),
+        ]
+    )
+    let groundedSpan = ctrlFast.makeGrounding(
+        sourceID: UUID(),
+        prepared: ocrPreparedDoc,
+        pageRef: nil,
+        quote: "2026-12-28 09:30",
+        confidence: "high"
+    )
+    let ocrGroundingOK = groundedSpan?.boundingBox == expectedOCRBox
+        && groundedSpan?.pageOrRegionRef == "第 2 页"
+
+    // 50.7d Ollama reasoningBudget == .none sends "think":false + reversible selectFieldConflictOption
+    let ollamaThinkTransport = MockAIHTTPTransport { _, _ in
+        return (200, Data(#"{"message":{"role":"assistant","content":"{\"caseNumber\":\"(2026)苏05民初707号\",\"summary\":\"极速关闭思考\"}"},"prompt_eval_count":40,"eval_count":15}"#.utf8))
+    }
+    let ollamaEndpoint7 = AIProviderEndpointConfig(
+        name: "Ollama Fast",
+        baseURL: "http://127.0.0.1:11434",
+        protocolKind: .ollamaNative,
+        selectedModel: "qwen3:8b",
+        privacyMode: .localOffline,
+        reasoningBudget: .none
+    )
+    let ollamaToolRuntime7 = AILocalToolRuntime(documents: [ocrPreparedDoc], appData: seedData7)
+    let ollamaThinkResult = try? runAsyncSync {
+        try await AIProviderClient(transport: ollamaThinkTransport).extractRawPayload(
+            endpoint: ollamaEndpoint7,
+            apiKey: nil,
+            role: AIRoleProfile.builtInPresets[0],
+            documents: [ocrPreparedDoc],
+            initialContext: "测试关闭思考",
+            responseSchemaDescription: #"{"caseNumber":string,"summary":string}"#,
+            toolRuntime: ollamaToolRuntime7,
+            payloadType: MockExtractedCasePayload.self,
+            reasoningBudget: .none
+        )
+    }.get()
+    let ollamaThinkWire = ollamaThinkTransport.recordedRequests.first?.bodyString ?? ""
+    let ollamaThinkFalseOK = ollamaThinkResult?.payload.summary == "极速关闭思考"
+        && ollamaThinkWire.contains(#""think":false"#)
+
+    // Reversible selectFieldConflictOption: split -> full -> split restores remainder node selection
+    let revSplitOpt = AIFieldConflictOption(label: "实付10万+尾款2万", resolvedAmount: 100_000, followUpTodoAmount: 20_000)
+    let revFullOpt = AIFieldConflictOption(label: "全额12万", resolvedAmount: 120_000, followUpTodoAmount: nil)
+    let revConflict = AIFieldConflict(fieldTitle: "核销金额冲突", reason: "差额2万", options: [revSplitOpt, revFullOpt], selectedOptionID: nil)
+    let revInvoiceProp = AIExtractionProposal(
+        sourceDisplayTitle: "发票-rev.pdf",
+        documentKind: .invoiceOrReceipt,
+        selectedIntent: .recordFulfilledVoucher,
+        targetChoice: .existingCase(seedProject7.id),
+        proposedVouchers: [AIProposedVoucherItem(kind: .invoice, amount: 120_000)],
+        fieldConflicts: [revConflict]
+    )
+    let revPaidDoneNode = AIProposedNodeItem(title: "已付10万", status: .done, amount: 100_000)
+    let revRemNode = AIProposedNodeItem(title: "尾款2万待办", status: .notStarted, amount: 20_000)
+    let revChatProp = AIExtractionProposal(
+        sourceDisplayTitle: "聊天-rev.png",
+        documentKind: .chatScreenshot,
+        selectedIntent: .createPaymentTodoNode,
+        targetChoice: .existingCase(seedProject7.id),
+        proposedNodes: [revPaidDoneNode, revRemNode]
+    )
+    ctrlFast.resetAll()
+    ctrlFast.proposals = [revInvoiceProp, revChatProp]
+    let unresolvedInitOK = revConflict.selectedOptionID == nil && !revConflict.isResolved
+    ctrlFast.selectFieldConflictOption(revSplitOpt.id, conflictID: revConflict.id, in: revInvoiceProp.id)
+    let afterSplitChat = ctrlFast.proposals.first { $0.id == revChatProp.id }
+    let afterSplitOK = afterSplitChat?.proposedNodes.first(where: { $0.id == revPaidDoneNode.id })?.isSelected == false
+        && afterSplitChat?.proposedNodes.first(where: { $0.id == revRemNode.id })?.isSelected == true
+    ctrlFast.selectFieldConflictOption(revFullOpt.id, conflictID: revConflict.id, in: revInvoiceProp.id)
+    let afterFullChat = ctrlFast.proposals.first { $0.id == revChatProp.id }
+    let afterFullOK = afterFullChat?.proposedNodes.first(where: { $0.id == revPaidDoneNode.id })?.isSelected == true
+        && afterFullChat?.proposedNodes.first(where: { $0.id == revRemNode.id })?.isSelected == false
+    ctrlFast.selectFieldConflictOption(revSplitOpt.id, conflictID: revConflict.id, in: revInvoiceProp.id)
+    let afterBackSplitChat = ctrlFast.proposals.first { $0.id == revChatProp.id }
+    let reversibleConflictOK = unresolvedInitOK && afterSplitOK && afterFullOK
+        && afterBackSplitChat?.proposedNodes.first(where: { $0.id == revPaidDoneNode.id })?.isSelected == false
+        && afterBackSplitChat?.proposedNodes.first(where: { $0.id == revRemNode.id })?.isSelected == true
+
+    check("50.7 角色权限实体裁切(allowedEntityTypes)、标准16列台账零Token快通道、OCR原文框定锚点、思考预算(Ollama think:false / OpenAI 400降级)、工作区敏感词脱敏与冲突裁决可逆切换",
+          reasoning400RetryOK && workspacePIIRedactOK && nodeStrippedOK && noNewPersonCreatedOK && projectStrippedOK && standardLedgerFastPathOK && ocrGroundingOK && ollamaThinkFalseOK && reversibleConflictOK)
 }
 
 MainActor.assumeIsolated {

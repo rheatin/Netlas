@@ -1,9 +1,6 @@
 import Foundation
 import Observation
 
-// MARK: - Queue, Cluster & Commit Report Types
-
-/// 单个待识别文书/截图在本地预处理与 AI 抽取流水线中的状态。
 enum AIIngestionItemState: Equatable, Hashable, Sendable {
     case queued
     case parsingLocal
@@ -48,7 +45,6 @@ enum AIIngestionItemState: Equatable, Hashable, Sendable {
     }
 }
 
-/// 队列中的单个输入源（本地文件、剪贴板截图 PNG 或粘贴文本）。
 struct AIIngestionSourceItem: Identifiable, Equatable, Hashable, Sendable {
     var id: UUID
     var displayName: String
@@ -98,7 +94,6 @@ struct AIIngestionSourceItem: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// 按归属案件聚合的审核提案分组（待消歧 / 既有案件 / 拟建新案 / 仅草稿）。
 struct AIProposalCluster: Identifiable, Equatable, Hashable, Sendable {
     enum Kind: Equatable, Hashable, Sendable {
         case needsDisambiguation
@@ -113,7 +108,6 @@ struct AIProposalCluster: Identifiable, Equatable, Hashable, Sendable {
     var proposalIDs: [UUID]
 }
 
-/// 单次原子化确认入库后的执行汇总报告。
 struct AICommitReport: Equatable, Hashable, Sendable {
     var auditEntryID: UUID?
     var createdProjectIDs: [UUID]
@@ -129,7 +123,6 @@ struct AICommitReport: Equatable, Hashable, Sendable {
     var summaryMessage: String
 }
 
-/// 确认入库前置阻断与校验错误。
 enum AICommitError: Error, LocalizedError, Equatable, Sendable {
     case noSelectedProposals
     case writeProtected(String)
@@ -159,15 +152,6 @@ enum AICommitError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-// MARK: - Sendable Snapshot Box for Background Read-Only Tool Runtime
-
-private struct SendableToolRuntimeBox: @unchecked Sendable {
-    let runtime: AILocalToolRuntime
-}
-
-// MARK: - AI Ingestion Controller
-
-/// AI 文档/截图批量识别、5 类交互式消歧、跨文档二次合成与单事务双署名审计提交控制器。
 @MainActor
 @Observable
 final class AIIngestionController {
@@ -186,6 +170,8 @@ final class AIIngestionController {
     @ObservationIgnored let capturesDirectoryURL: URL
     @ObservationIgnored private let nowProvider: () -> Date
     @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored private var conflictSuppressedVoucherIDs: [UUID: Set<UUID>] = [:]
+    @ObservationIgnored private var conflictSuppressedNodeIDs: [UUID: Set<UUID>] = [:]
 
     var isProcessing: Bool {
         sourceItems.contains { $0.state.isInFlight }
@@ -201,7 +187,6 @@ final class AIIngestionController {
         }
     }
 
-    /// 按归属案件聚合审核提案（待消歧 → 既有案件 → 拟建新案 → 仅草稿）。
     var proposalClusters: [AIProposalCluster] {
         var needsDisambigIDs: [UUID] = []
         var existingOrder: [UUID] = []
@@ -300,8 +285,6 @@ final class AIIngestionController {
         self.nowProvider = nowProvider
         self.calendar = calendar
     }
-
-    // MARK: - 1. Ingestion Entry Points (Files / Clipboard Image / Pasted Text)
 
     func ingestFiles(urls: [URL], lockedProjectID: UUID? = nil) async {
         guard !urls.isEmpty else { return }
@@ -431,8 +414,6 @@ final class AIIngestionController {
         ])
     }
 
-    // MARK: - 2. Bounded 3-Lane Concurrency Pipeline
-
     private enum IngestJobPayload: Sendable {
         case fileURL(URL)
         case imageData(data: Data, fileName: String)
@@ -484,6 +465,35 @@ final class AIIngestionController {
         sortProposals()
     }
 
+    private struct ResolvedLaneConfig: Sendable {
+        var role: AIRoleProfile
+        var endpoint: AIProviderEndpointConfig?
+        var apiKey: String?
+    }
+
+    private func resolveLaneConfig(
+        for itemID: UUID,
+        prepared: PreparedIngestDocument,
+        forcedRoleID: UUID?
+    ) -> ResolvedLaneConfig {
+        let role: AIRoleProfile
+        if let forcedRoleID,
+           let matched = profileStore.roleProfiles.first(where: { $0.id == forcedRoleID }) {
+            role = matched
+        } else {
+            role = profileStore.roleProfile(for: prepared.detectedKindHint)
+        }
+        let endpoint = profileStore.resolvedEndpoint(for: role)
+        let apiKey = endpoint.flatMap { profileStore.apiKey(for: $0.id) }
+        updateItemPreparedAndState(
+            itemID,
+            prepared: prepared,
+            roleID: role.id,
+            state: .extractingAI(roleName: role.name)
+        )
+        return ResolvedLaneConfig(role: role, endpoint: endpoint, apiKey: apiKey)
+    }
+
     private func spawnLaneTask(
         job: PendingIngestJob,
         into group: inout TaskGroup<LaneExecutionOutcome>
@@ -496,19 +506,8 @@ final class AIIngestionController {
         let now = nowProvider()
         let cal = calendar
         let client = providerClient
-        let roleProfilesSnapshot = profileStore.roleProfiles
-        let autoRoute = profileStore.autoRouteRoles
-        let selectedRoleSnapshot = profileStore.selectedRoleProfile
-        let endpointsSnapshot = profileStore.endpoints
-        let activeEndpointSnapshot = profileStore.activeEndpoint
-        let apiKeysByEndpointID: [UUID: String] = Dictionary(
-            uniqueKeysWithValues: endpointsSnapshot.compactMap { ep in
-                profileStore.apiKey(for: ep.id).map { (ep.id, $0) }
-            }
-        )
 
         group.addTask {
-            // Stage A: Layer 0 local preparation (zero LLM tokens)
             let prepared: PreparedIngestDocument
             do {
                 switch job.payload {
@@ -544,37 +543,32 @@ final class AIIngestionController {
                 )
             }
 
-            // Determine role & endpoint snapshot
-            let role: AIRoleProfile = {
-                if let forcedID = job.forcedRoleID,
-                   let found = roleProfilesSnapshot.first(where: { $0.id == forcedID }) {
-                    return found
-                }
-                if !autoRoute {
-                    return selectedRoleSnapshot
-                }
-                let recKind = AIRoleProfile.recommendedRole(for: prepared.detectedKindHint)
-                if let matched = roleProfilesSnapshot.first(where: { $0.builtInKind == recKind && $0.isEnabled }) {
-                    return matched
-                }
-                return selectedRoleSnapshot
-            }()
-
-            await self.updateItemPreparedAndState(
-                job.itemID,
+            let laneConfig = await self.resolveLaneConfig(
+                for: job.itemID,
                 prepared: prepared,
-                roleID: role.id,
-                state: .extractingAI(roleName: role.name)
+                forcedRoleID: job.forcedRoleID
             )
-
+            let role = laneConfig.role
+            let endpoint = laneConfig.endpoint
             let referenceDate = prepared.fileCreatedOrModifiedAt ?? now
-            let endpoint: AIProviderEndpointConfig? = {
-                if let prefID = role.preferredEndpointID,
-                   let matched = endpointsSnapshot.first(where: { $0.id == prefID }) {
-                    return matched
-                }
-                return activeEndpointSnapshot
-            }()
+
+            if prepared.isStandardLedgerFastPath {
+                let fastPathResponse = LocalHeuristicExtractionEngine.extract(
+                    from: prepared,
+                    referenceDate: referenceDate,
+                    calendar: cal
+                )
+                return LaneExecutionOutcome(
+                    itemID: job.itemID,
+                    prepared: prepared,
+                    wireResponse: fastPathResponse,
+                    assignedRoleID: role.id,
+                    tokenUsage: AITokenUsage(),
+                    usedOfflineFallback: true,
+                    fallbackReason: "已命中 Netlas 标准 16 列台账快通道（零 Token 本地直出 \(fastPathResponse.items.count) 条记录）",
+                    errorMessage: nil
+                )
+            }
 
             let resolvedModel = role.preferredModelOverride.trimmedNonEmpty
                 ?? endpoint?.selectedModel.trimmedNonEmpty
@@ -601,17 +595,52 @@ final class AIIngestionController {
                 )
             }
 
-            let activeEndpoint = endpoint!
-            let apiKey = apiKeysByEndpointID[activeEndpoint.id]
-            let runtimeBox = SendableToolRuntimeBox(runtime: AILocalToolRuntime(
+            guard let activeEndpoint = endpoint else {
+                return LaneExecutionOutcome(
+                    itemID: job.itemID,
+                    prepared: prepared,
+                    wireResponse: nil,
+                    assignedRoleID: role.id,
+                    tokenUsage: nil,
+                    usedOfflineFallback: false,
+                    fallbackReason: nil,
+                    errorMessage: AIProviderError.missingModel.localizedDescription
+                )
+            }
+
+            let apiKey = laneConfig.apiKey
+            let toolRuntime = AILocalToolRuntime(
                 documents: [prepared],
                 appData: appDataSnapshot,
                 auditEntries: auditEntriesSnapshot
-            ))
-            let initialContext = runtimeBox.runtime.buildSmartInitialContext(
+            )
+            let initialContext = toolRuntime.buildSmartInitialContext(
                 for: prepared,
                 lockedProjectID: job.lockedProjectID
             )
+            let effectiveReasoningBudget: AIReasoningBudget = {
+                if activeEndpoint.protocolKind == .ollamaNative && activeEndpoint.reasoningBudget == .none {
+                    return .none
+                }
+                return role.defaultReasoningBudget != .none
+                    ? role.defaultReasoningBudget
+                    : activeEndpoint.reasoningBudget
+            }()
+            let knownSensitiveTerms: [String] = {
+                guard !activeEndpoint.isLoopbackHost && activeEndpoint.privacyMode.requiresPIIRedaction else {
+                    return []
+                }
+                var terms: [String] = []
+                for person in appDataSnapshot.persons {
+                    if person.kind == .natural, let name = person.name.trimmedNonEmpty, name.count >= 2 {
+                        terms.append(name)
+                    }
+                    if let phone = person.phone.trimmedNonEmpty {
+                        terms.append(phone)
+                    }
+                }
+                return terms
+            }()
 
             do {
                 let extraction = try await client.extractRawPayload(
@@ -621,8 +650,10 @@ final class AIIngestionController {
                     documents: [prepared],
                     initialContext: initialContext,
                     responseSchemaDescription: AIWireExtractionResponse.schemaDescription,
-                    toolRuntime: runtimeBox.runtime,
-                    payloadType: AIWireExtractionResponse.self
+                    toolRuntime: toolRuntime,
+                    payloadType: AIWireExtractionResponse.self,
+                    reasoningBudget: effectiveReasoningBudget,
+                    knownSensitiveTerms: knownSensitiveTerms
                 )
                 return LaneExecutionOutcome(
                     itemID: job.itemID,
@@ -712,7 +743,6 @@ final class AIIngestionController {
         let lockedID = sourceItems[idx].lockedProjectID ?? lockedProjectID
         let referenceDate = prepared.fileCreatedOrModifiedAt ?? nowProvider()
 
-        // 捕获该源文档的送达/签收基准日元数据（供 Class 4 跨文档合成）
         for wireItem in wireResponse.items {
             if let parsed = AIRelativeDateResolver.parseDate(
                 wireItem.deliveryDateISO,
@@ -761,8 +791,6 @@ final class AIIngestionController {
         }
     }
 
-    // MARK: - 3. Proposal Materialization (Wire -> Grounded Domain Proposals)
-
     private func materializeProposals(
         from wire: AIWireExtractionResponse,
         prepared: PreparedIngestDocument,
@@ -773,10 +801,16 @@ final class AIIngestionController {
     ) -> [AIExtractionProposal] {
         let appData = store?.data ?? AppData.empty()
         let auditEntries = store?.auditStore.entries ?? []
+        let role = profileStore.roleProfiles.first(where: { $0.id == assignedRoleID })
+            ?? profileStore.selectedRoleProfile
+        let allowedEntityTypes = role.allowedEntityTypes
+        let allowsProject = allowedEntityTypes.contains(.project)
+        let allowsNode = allowedEntityTypes.contains(.node)
+        let allowsNodeLink = allowedEntityTypes.contains(.nodeLink)
+        let allowsPerson = allowedEntityTypes.contains(.person)
 
         var effectiveWireItems = wire.items
 
-        // 非标准 Excel 列映射在本地确定性展开全部数据行（零额外 Token）
         if effectiveWireItems.isEmpty,
            let mapping = wire.excelColumnMapping,
            let url = prepared.sourceURL,
@@ -801,14 +835,19 @@ final class AIIngestionController {
                     ? "\(prepared.sourceFileName) #\(itemIndex + 1)"
                     : prepared.sourceFileName)
 
-            // 1. 解析当事人并执行本地别名/简称匹配
             var partyInputs: [AIEntityResolutionEngine.ExtractedPartyInput] = (wireItem.parties ?? []).compactMap { wp in
                 guard let name = wp.name.trimmedNonEmpty else { return nil }
                 return AIEntityResolutionEngine.ExtractedPartyInput(
                     extractedName: name,
                     role: wp.role.flatMap(parsePartyRole),
                     side: wp.side.flatMap(parsePartySide),
-                    grounding: makeGrounding(sourceID: sourceItemID, pageRef: wp.pageRef, quote: wp.quote, confidence: wireItem.confidence)
+                    grounding: makeGrounding(
+                        sourceID: sourceItemID,
+                        prepared: prepared,
+                        pageRef: wp.pageRef,
+                        quote: wp.quote,
+                        confidence: wireItem.confidence
+                    )
                 )
             }
             for wv in (wireItem.vouchers ?? []) {
@@ -816,13 +855,23 @@ final class AIIngestionController {
                    !partyInputs.contains(where: { $0.extractedName.lowercased() == cp.lowercased() }) {
                     partyInputs.append(AIEntityResolutionEngine.ExtractedPartyInput(
                         extractedName: cp,
-                        grounding: makeGrounding(sourceID: sourceItemID, pageRef: wv.pageRef, quote: wv.quote, confidence: wireItem.confidence)
+                        grounding: makeGrounding(
+                            sourceID: sourceItemID,
+                            prepared: prepared,
+                            pageRef: wv.pageRef,
+                            quote: wv.quote,
+                            confidence: wireItem.confidence
+                        )
                     ))
                 }
             }
-            let resolvedParties = AIEntityResolutionEngine.resolveParties(partyInputs, appData: appData)
+            var resolvedParties = AIEntityResolutionEngine.resolveParties(partyInputs, appData: appData)
+            if !allowsPerson {
+                for idx in resolvedParties.indices {
+                    resolvedParties[idx].rememberAsAlias = false
+                }
+            }
 
-            // 2. 汇集案号与金额信号
             var caseNumbers: [String] = []
             var seenCN: Set<String> = []
             func appendCN(_ raw: String?) {
@@ -866,18 +915,18 @@ final class AIIngestionController {
                 now: nowProvider()
             )
 
-            // 3. 物化节点草稿（法定死线强制走 StatutoryDeadlineCalculator，禁止 LLM 心算）
-            var proposedNodes: [AIProposedNodeItem] = (wireItem.nodes ?? []).compactMap { wn in
-                materializeNode(
-                    from: wn,
-                    sourceItemID: sourceItemID,
-                    sourceFileName: prepared.sourceFileName,
-                    referenceDate: referenceDate,
-                    defaultConfidence: wireItem.confidence
-                )
-            }
+            var proposedNodes: [AIProposedNodeItem] = allowsNode
+                ? (wireItem.nodes ?? []).compactMap { wn in
+                    materializeNode(
+                        from: wn,
+                        sourceItemID: sourceItemID,
+                        prepared: prepared,
+                        referenceDate: referenceDate,
+                        defaultConfidence: wireItem.confidence
+                    )
+                }
+                : []
 
-            // 4. 物化财务票据草稿
             let proposedVouchers: [AIProposedVoucherItem] = (wireItem.vouchers ?? []).compactMap { wv in
                 guard wv.amount.isFinite, wv.amount > 0 else { return nil }
                 let issueDate = AIRelativeDateResolver.parseDate(
@@ -899,15 +948,20 @@ final class AIIngestionController {
                     countsTowardFulfilled: wv.countsTowardFulfilled ?? (kind != .courtFee),
                     note: wv.note.trimmedNonEmpty,
                     sourceSHA256: prepared.contentSHA256,
-                    grounding: makeGrounding(sourceID: sourceItemID, pageRef: wv.pageRef, quote: wv.quote, confidence: wireItem.confidence)
+                    grounding: makeGrounding(
+                        sourceID: sourceItemID,
+                        prepared: prepared,
+                        pageRef: wv.pageRef,
+                        quote: wv.quote,
+                        confidence: wireItem.confidence
+                    )
                 )
             }
 
-            // 5. 若已确定目标既有案件，立即运行第 3 类节点改期/后续依赖匹配
             let docSignalText = isMultiItemBatch
                 ? [wireItem.title, wireItem.sourceQuote, wireItem.caseSummary, wireItem.extraNote].compactMap { $0 }.joined(separator: "\n")
                 : prepared.combinedText
-            if case .existingCase(let targetPID) = ranking.targetChoice {
+            if allowsNode, case .existingCase(let targetPID) = ranking.targetChoice {
                 proposedNodes = AIEntityResolutionEngine.applyNodeMatching(
                     to: proposedNodes,
                     documentText: docSignalText,
@@ -915,8 +969,14 @@ final class AIIngestionController {
                     appData: appData
                 )
             }
+            if !allowsNodeLink {
+                for nIdx in proposedNodes.indices {
+                    if case .createFollowUpLinked = proposedNodes[nIdx].mutationStrategy {
+                        proposedNodes[nIdx].mutationStrategy = .createNew
+                    }
+                }
+            }
 
-            // 6. 构建第 1 类意图候选项与默认推荐意图
             let hasRescheduleStrategy = proposedNodes.contains {
                 if case .rescheduleExisting = $0.mutationStrategy { return true }
                 return false
@@ -930,17 +990,26 @@ final class AIIngestionController {
                 hasRescheduleStrategy: hasRescheduleStrategy
             )
 
-            // 7. 构建案件元数据草稿与审级草稿
-            let proposedProject = buildProposedProjectFields(
-                from: wireItem,
-                displayTitle: displayTitle,
-                caseNumbers: caseNumbers,
-                resolvedParties: resolvedParties,
-                sourceItemID: sourceItemID
-            )
+            var effectiveTargetChoice = ranking.targetChoice
+            let proposedProject: AIProposedProjectFields?
+            if allowsProject {
+                proposedProject = buildProposedProjectFields(
+                    from: wireItem,
+                    displayTitle: displayTitle,
+                    caseNumbers: caseNumbers,
+                    resolvedParties: resolvedParties,
+                    sourceItemID: sourceItemID,
+                    prepared: prepared
+                )
+            } else {
+                proposedProject = nil
+                if effectiveTargetChoice == .createNewCase {
+                    effectiveTargetChoice = .needsUserSelection
+                }
+            }
 
             let proposedProceeding: CaseProceeding? = {
-                guard let stage = stageHint else { return nil }
+                guard allowsProject, let stage = stageHint else { return nil }
                 return CaseProceeding(
                     stage: stage,
                     caseNumber: caseNumbers.first,
@@ -957,7 +1026,13 @@ final class AIIngestionController {
                     title: wd.title,
                     recipientSuggestion: wd.recipientSuggestion.trimmedNonEmpty,
                     body: wd.body,
-                    grounding: makeGrounding(sourceID: sourceItemID, pageRef: wireItem.pageRef, quote: wd.quote, confidence: wireItem.confidence)
+                    grounding: makeGrounding(
+                        sourceID: sourceItemID,
+                        prepared: prepared,
+                        pageRef: wireItem.pageRef,
+                        quote: wd.quote,
+                        confidence: wireItem.confidence
+                    )
                 )
             }
 
@@ -970,7 +1045,7 @@ final class AIIngestionController {
                 intentOptions: intentOptions,
                 selectedIntent: selectedIntent,
                 caseCandidates: ranking.candidates,
-                targetChoice: ranking.targetChoice,
+                targetChoice: effectiveTargetChoice,
                 proposedProject: proposedProject,
                 proposedProceeding: proposedProceeding,
                 parties: resolvedParties,
@@ -1002,11 +1077,12 @@ final class AIIngestionController {
     private func materializeNode(
         from wn: AIWireNode,
         sourceItemID: UUID,
-        sourceFileName: String,
+        prepared: PreparedIngestDocument,
         referenceDate: Date,
         defaultConfidence: String?
     ) -> AIProposedNodeItem? {
         guard let cleanTitle = wn.title.trimmedNonEmpty else { return nil }
+        let sourceFileName = prepared.sourceFileName
 
         let kind = wn.kind.flatMap { NodeKind(rawValue: $0) } ?? .milestone
         let status = wn.status.flatMap { NodeStatus(rawValue: $0) } ?? .notStarted
@@ -1021,7 +1097,6 @@ final class AIIngestionController {
         var fuzzyExpr = wn.relativeDatePhrase.trimmedNonEmpty
         var reminders: [ReminderRule] = []
 
-        // 法定期限：严禁采用 LLM 心算日期，必须由 StatutoryDeadlineCalculator 确定性求解
         if let trigger = wn.statutoryTrigger, trigger.periodDays > 0 {
             deadlineKind = .statutory
             let anchorDate = AIRelativeDateResolver.parseDate(
@@ -1057,7 +1132,6 @@ final class AIIngestionController {
                 start = start.map { min($0, deadline) } ?? deadline
                 reminders = StatutoryDeadlineCalculator.safetyReminderRules(for: cleanTitle)
             } else {
-                // 缺少基准日：强制置空 end，让 isMissingStatutoryAnchor 阻断未确认提交
                 end = nil
             }
             notes = appendUniqueNote(notes, computed.explanation)
@@ -1105,7 +1179,13 @@ final class AIIngestionController {
             dateAnchorCandidates: anchorCandidates,
             selectedDateAnchorID: selectedAnchorID,
             fuzzyTimeExpression: fuzzyExpr,
-            grounding: makeGrounding(sourceID: sourceItemID, pageRef: wn.pageRef, quote: wn.quote, confidence: defaultConfidence)
+            grounding: makeGrounding(
+                sourceID: sourceItemID,
+                prepared: prepared,
+                pageRef: wn.pageRef,
+                quote: wn.quote,
+                confidence: defaultConfidence
+            )
         )
     }
 
@@ -1194,7 +1274,6 @@ final class AIIngestionController {
             addOption(.attachArchiveOnly, subtitle: "仅作为证据/材料归档")
         }
 
-        // 确保仅 recommended 选项标记为 isRecommended
         for idx in options.indices {
             options[idx].isRecommended = (options[idx].id == recommended)
         }
@@ -1218,7 +1297,8 @@ final class AIIngestionController {
         displayTitle: String,
         caseNumbers: [String],
         resolvedParties: [AIPartyResolutionItem],
-        sourceItemID: UUID
+        sourceItemID: UUID,
+        prepared: PreparedIngestDocument
     ) -> AIProposedProjectFields? {
         let name = wireItem.caseName.trimmedNonEmpty
             ?? (resolvedParties.count >= 2 ? "\(resolvedParties[0].extractedName)诉\(resolvedParties[1].extractedName)" : nil)
@@ -1238,11 +1318,15 @@ final class AIIngestionController {
             direction: wireItem.direction.flatMap(parsePaymentDirection),
             riskHighlights: (wireItem.riskHighlights ?? []).compactMap(\.trimmedNonEmpty),
             extraNote: wireItem.extraNote.trimmedNonEmpty,
-            grounding: makeGrounding(sourceID: sourceItemID, pageRef: wireItem.pageRef, quote: wireItem.sourceQuote, confidence: wireItem.confidence)
+            grounding: makeGrounding(
+                sourceID: sourceItemID,
+                prepared: prepared,
+                pageRef: wireItem.pageRef,
+                quote: wireItem.sourceQuote,
+                confidence: wireItem.confidence
+            )
         )
     }
-
-    // MARK: - 4. Cross-Document Synthesis (Class 4 Date Anchor & Class 5 Amount Conflict)
 
     func runCrossDocumentSynthesis() {
         guard proposals.count >= 2 else { return }
@@ -1251,7 +1335,6 @@ final class AIIngestionController {
         synthesizeCrossDocumentAmountConflicts()
     }
 
-    /// Class 4：将同案集群内送达回证 / EMS 签收截图的送达日期注入判决/裁定书的法定死线基准日候选并计算顺延后的精确死线。
     private func synthesizeCrossDocumentDateAnchors() {
         struct DeliveryAnchorInfo {
             var proposalID: UUID
@@ -1325,11 +1408,6 @@ final class AIIngestionController {
                 for nIdx in proposals[idx].proposedNodes.indices {
                     guard proposals[idx].proposedNodes[nIdx].statutorySpec != nil else { continue }
 
-                    let alreadyHasCandidate = proposals[idx].proposedNodes[nIdx].dateAnchorCandidates.contains { cand in
-                        cand.sourceDocumentName == provider.docName
-                            && calendar.isDate(cand.date, inSameDayAs: provider.date)
-                    }
-
                     let candidateID: UUID
                     if let existing = proposals[idx].proposedNodes[nIdx].dateAnchorCandidates.first(where: {
                         $0.sourceDocumentName == provider.docName && calendar.isDate($0.date, inSameDayAs: provider.date)
@@ -1349,7 +1427,6 @@ final class AIIngestionController {
                         candidateID = newCandidate.id
                     }
 
-                    // 仅当该节点尚无基准日（且未经人工锁定）时，自动采用推荐送达基准日并确定性重算法定死线
                     if proposals[idx].proposedNodes[nIdx].statutorySpec?.anchorDate == nil
                         && proposals[idx].proposedNodes[nIdx].selectedDateAnchorID == nil {
                         proposals[idx].proposedNodes[nIdx].selectedDateAnchorID = candidateID
@@ -1371,16 +1448,12 @@ final class AIIngestionController {
                                 )
                             }
                         }
-                    } else if !alreadyHasCandidate {
-                        // 即使已有基准日，也保留新候选供用户切换
-                        continue
                     }
                 }
             }
         }
     }
 
-    /// Class 5：同案/同对手方集群中，跨文书发票/票据金额与聊天/回单实付金额冲突时，生成可裁决的字段冲突方案。
     private func synthesizeCrossDocumentAmountConflicts() {
         for i in proposals.indices {
             guard let primaryVoucher = proposals[i].proposedVouchers.first(where: { $0.isSelected && $0.amount > 0 }) else {
@@ -1392,7 +1465,6 @@ final class AIIngestionController {
             var activePairs: [(paid: Double, full: Double)] = []
 
             for j in proposals.indices where j != i {
-                // 同一份多行 ERP/Excel 拆分出的不同业务行绝不互相判定为「跨文档金额冲突」
                 let sourcesB = Set(proposals[j].sourceItemIDs)
                 if !sourcesA.isEmpty && !sourcesB.isEmpty && !sourcesA.isDisjoint(with: sourcesB) {
                     continue
@@ -1412,7 +1484,6 @@ final class AIIngestionController {
                 guard diff > 1.0 else { continue }
                 activePairs.append((paid: paidAmount, full: voucherAmount))
 
-                // 幂等检查：相同金额对冲突已存在时保留用户既有裁决
                 let alreadyExists = proposals[i].fieldConflicts.contains { conflict in
                     conflict.fieldTitle == "核销金额冲突"
                         && conflict.options.contains(where: { abs(($0.resolvedAmount ?? -1) - paidAmount) < 0.01 })
@@ -1443,17 +1514,15 @@ final class AIIngestionController {
                     sourceDescription: "以「\(proposals[i].sourceDisplayTitle)」票面金额为准全额核销"
                 )
 
-                // selectedOptionID 初始置为未匹配哨兵，强制用户主动裁决（Class 5 消歧门禁）
                 let conflict = AIFieldConflict(
                     fieldTitle: "核销金额冲突",
                     reason: "「\(proposals[i].sourceDisplayTitle)」票面 ¥\(fullStr) 与「\(proposals[j].sourceDisplayTitle)」实付 ¥\(paidStr) 相差 ¥\(diffStr)，请选择核销方案",
                     options: [splitOption, fullOption],
-                    selectedOptionID: UUID()
+                    selectedOptionID: nil
                 )
                 proposals[i].fieldConflicts.append(conflict)
             }
 
-            // 当用户将两份文书分派到不同案件后，清理不再成立的未决跨文档金额冲突
             proposals[i].fieldConflicts.removeAll { conflict in
                 guard conflict.fieldTitle == "核销金额冲突", !conflict.isResolved else { return false }
                 return !activePairs.contains { pair in
@@ -1474,7 +1543,6 @@ final class AIIngestionController {
         comparedToVoucherAmount voucherAmount: Double,
         primaryVoucherNumber: String?
     ) -> ConflictingPaymentSignal? {
-        // 1. 优先从对方提案的票据中寻找较小实付金额（排除明确不同票据号的两笔独立票据）
         if let peerVoucher = peer.proposedVouchers.first(where: { v in
             guard v.isSelected && v.amount > 0 && v.amount < voucherAmount - 1.0 else { return false }
             if let numA = primaryVoucherNumber,
@@ -1489,14 +1557,12 @@ final class AIIngestionController {
             return ConflictingPaymentSignal(paidAmount: peerVoucher.amount, remainderDueDate: dueDate)
         }
 
-        // 2. 从对方提案的节点（如聊天提取的「先付10万」「余2万下周三结」）寻找实付金额与尾款到期日
         let amountNodes = peer.proposedNodes.compactMap { node -> (node: AIProposedNodeItem, amount: Double)? in
             guard let amt = node.amount, amt > 0 else { return nil }
             return (node, amt)
         }
 
         if !amountNodes.isEmpty {
-            // 若存在一对节点之和精确等于票面金额（如 10万 + 2万 = 12万）
             for a in amountNodes {
                 for b in amountNodes where a.node.id != b.node.id {
                     if abs((a.amount + b.amount) - voucherAmount) < 1.0 {
@@ -1522,7 +1588,6 @@ final class AIIngestionController {
                 }
             }
 
-            // 若只有一个非尾款实付节点且金额小于票面金额
             if let paidCandidate = amountNodes
                 .filter({ !looksLikeRemainderNode($0.node) && $0.amount < voucherAmount - 1.0 })
                 .max(by: { $0.amount < $1.amount }) {
@@ -1531,7 +1596,6 @@ final class AIIngestionController {
                 return ConflictingPaymentSignal(paidAmount: paidCandidate.amount, remainderDueDate: dueDate)
             }
 
-            // 若聊天只提取了尾款待办节点（如 2万，下周三）且原文包含「先付10万」
             if let remNode = amountNodes.first(where: { looksLikeRemainderNode($0.node) && $0.amount < voucherAmount - 1.0 }) {
                 let impliedPaid = voucherAmount - remNode.amount
                 if impliedPaid > 1.0 {
@@ -1543,7 +1607,6 @@ final class AIIngestionController {
             }
         }
 
-        // 3. 兜底扫描对方源文本中的「先付/实付/已付」金额
         let sourceByID = Dictionary(sourceItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let peerText = peer.sourceItemIDs.compactMap { sourceByID[$0]?.prepared?.combinedText }.joined(separator: "\n")
         if !peerText.isEmpty {
@@ -1598,13 +1661,11 @@ final class AIIngestionController {
     }
 
     private func proposalsShareCluster(_ lhs: AIExtractionProposal, _ rhs: AIExtractionProposal) -> Bool {
-        // 1. 若两者均已明确绑定既有案件，仅相同案件 ID 才属于同一集群
         if case .existingCase(let pidA) = lhs.targetChoice,
            case .existingCase(let pidB) = rhs.targetChoice {
             return pidA == pidB
         }
 
-        // 2. 同一显式锁定案件
         let sourceByID = Dictionary(sourceItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let lockA = lhs.sourceItemIDs.compactMap { sourceByID[$0]?.lockedProjectID }.first
         let lockB = rhs.sourceItemIDs.compactMap { sourceByID[$0]?.lockedProjectID }.first
@@ -1612,14 +1673,12 @@ final class AIIngestionController {
             return true
         }
 
-        // 3. 归一化案号重叠
         let docketsA = normalizedDockets(for: lhs, sourceByID: sourceByID)
         let docketsB = normalizedDockets(for: rhs, sourceByID: sourceByID)
         if !docketsA.isEmpty && !docketsA.isDisjoint(with: docketsB) {
             return true
         }
 
-        // 4. 命中同一人员库 ID 或简称缩写重叠
         let personIDsA = Set(lhs.parties.compactMap(\.matchedPersonID))
         let personIDsB = Set(rhs.parties.compactMap(\.matchedPersonID))
         if !personIDsA.isEmpty && !personIDsA.isDisjoint(with: personIDsB) {
@@ -1638,7 +1697,6 @@ final class AIIngestionController {
             }
         }
 
-        // 5. 同一高分候选案件
         if let topA = lhs.caseCandidates.first, let topB = rhs.caseCandidates.first,
            topA.id == topB.id, topA.score >= 40, topB.score >= 40 {
             return true
@@ -1682,8 +1740,6 @@ final class AIIngestionController {
         return names
     }
 
-    // MARK: - 5. Interactive 5-Class Disambiguation Mutators
-
     func selectIntent(_ intent: AIProposalIntentKind, for proposalID: UUID) {
         guard let idx = proposals.firstIndex(where: { $0.id == proposalID }) else { return }
         proposals[idx].selectedIntent = intent
@@ -1697,7 +1753,6 @@ final class AIIngestionController {
             ))
         }
 
-        // 若切为待付款待办但暂无节点，从既有票据自动合成一条待办节点草稿
         if intent == .createPaymentTodoNode && proposals[idx].proposedNodes.isEmpty,
            let firstVoucher = proposals[idx].proposedVouchers.first {
             let dueDate = firstVoucher.issueDate ?? calendar.startOfDay(for: nowProvider())
@@ -1880,35 +1935,63 @@ final class AIIngestionController {
             return
         }
 
+        let prevSuppressedVouchers = conflictSuppressedVoucherIDs.removeValue(forKey: conflictID) ?? []
+        let prevSuppressedNodes = conflictSuppressedNodeIDs.removeValue(forKey: conflictID) ?? []
+        if !prevSuppressedVouchers.isEmpty || !prevSuppressedNodes.isEmpty {
+            for otherIdx in proposals.indices where otherIdx != pIdx {
+                for vIdx in proposals[otherIdx].proposedVouchers.indices
+                    where prevSuppressedVouchers.contains(proposals[otherIdx].proposedVouchers[vIdx].id) {
+                    proposals[otherIdx].proposedVouchers[vIdx].isSelected = true
+                }
+                for nIdx in proposals[otherIdx].proposedNodes.indices
+                    where prevSuppressedNodes.contains(proposals[otherIdx].proposedNodes[nIdx].id) {
+                    proposals[otherIdx].proposedNodes[nIdx].isSelected = true
+                }
+            }
+        }
+
         proposals[pIdx].fieldConflicts[cIdx].selectedOptionID = optionID
 
-        // 同步更新该提案的主票据金额，并抑制同案集群中冗余的重复付款票据/实付已办节点
         if let resolvedAmount = option.resolvedAmount, resolvedAmount > 0 {
-            if let vIdx = proposals[pIdx].proposedVouchers.firstIndex(where: \.isSelected) {
+            if let vIdx = proposals[pIdx].proposedVouchers.firstIndex(where: \.isSelected)
+                ?? proposals[pIdx].proposedVouchers.indices.first {
                 proposals[pIdx].proposedVouchers[vIdx].amount = resolvedAmount
             }
+
+            var newlySuppressedVouchers: Set<UUID> = []
+            var newlySuppressedNodes: Set<UUID> = []
 
             for otherIdx in proposals.indices where otherIdx != pIdx {
                 guard proposalsShareCluster(proposals[pIdx], proposals[otherIdx]) else { continue }
                 for vIdx in proposals[otherIdx].proposedVouchers.indices {
-                    if abs(proposals[otherIdx].proposedVouchers[vIdx].amount - resolvedAmount) < 1.0 {
+                    if proposals[otherIdx].proposedVouchers[vIdx].isSelected,
+                       abs(proposals[otherIdx].proposedVouchers[vIdx].amount - resolvedAmount) < 1.0 {
                         proposals[otherIdx].proposedVouchers[vIdx].isSelected = false
+                        newlySuppressedVouchers.insert(proposals[otherIdx].proposedVouchers[vIdx].id)
                     }
                 }
-                // 若裁决为「全额入账」，取消勾选对方提案中仅用于拆分尾款的待办节点；
-                // 若裁决为「实付 + 尾款待办」，取消勾选对方提案中与该笔实付重复的已完成付款记录节点
                 for nIdx in proposals[otherIdx].proposedNodes.indices {
                     let otherNode = proposals[otherIdx].proposedNodes[nIdx]
+                    guard otherNode.isSelected else { continue }
                     if option.followUpTodoAmount == nil {
                         if looksLikeRemainderNode(otherNode) {
                             proposals[otherIdx].proposedNodes[nIdx].isSelected = false
+                            newlySuppressedNodes.insert(otherNode.id)
                         }
                     } else if otherNode.status == .done,
                               let amt = otherNode.amount,
                               abs(amt - resolvedAmount) < 1.0 {
                         proposals[otherIdx].proposedNodes[nIdx].isSelected = false
+                        newlySuppressedNodes.insert(otherNode.id)
                     }
                 }
+            }
+
+            if !newlySuppressedVouchers.isEmpty {
+                conflictSuppressedVoucherIDs[conflictID] = newlySuppressedVouchers
+            }
+            if !newlySuppressedNodes.isEmpty {
+                conflictSuppressedNodeIDs[conflictID] = newlySuppressedNodes
             }
         }
 
@@ -1952,6 +2035,9 @@ final class AIIngestionController {
         proposals.removeAll { proposal in
             !proposal.sourceItemIDs.isEmpty && proposal.sourceItemIDs.allSatisfy { removedIDs.contains($0) }
         }
+        let activeConflictIDs = Set(proposals.flatMap { $0.fieldConflicts.map(\.id) })
+        conflictSuppressedVoucherIDs = conflictSuppressedVoucherIDs.filter { activeConflictIDs.contains($0.key) }
+        conflictSuppressedNodeIDs = conflictSuppressedNodeIDs.filter { activeConflictIDs.contains($0.key) }
         if sourceItems.isEmpty {
             statusBanner = nil
         }
@@ -1960,12 +2046,12 @@ final class AIIngestionController {
     func resetAll() {
         sourceItems.removeAll()
         proposals.removeAll()
+        conflictSuppressedVoucherIDs.removeAll()
+        conflictSuppressedNodeIDs.removeAll()
         lockedProjectID = nil
         statusBanner = nil
         lastCommitReport = nil
     }
-
-    // MARK: - 6. Single-Transaction Atomic Audited Commit
 
     @discardableResult
     func commitApprovedProposals() -> Result<AICommitReport, AICommitError> {
@@ -1981,7 +2067,6 @@ final class AIIngestionController {
             return .failure(.noSelectedProposals)
         }
 
-        // Pre-flight 1: 阻断缺少法定起算基准日的节点
         let missingAnchorNodeTitles = selected.flatMap { proposal -> [String] in
             guard proposal.hasMissingStatutoryAnchor else { return [] }
             return proposal.proposedNodes
@@ -1992,7 +2077,6 @@ final class AIIngestionController {
             return .failure(.missingStatutoryAnchors(nodeTitles: missingAnchorNodeTitles))
         }
 
-        // Pre-flight 2: 阻断未解决的 5 类消歧项
         let unresolvedTitles = selected
             .filter(\.hasUnresolvedDisambiguation)
             .map(\.sourceDisplayTitle)
@@ -2000,7 +2084,6 @@ final class AIIngestionController {
             return .failure(.unresolvedDisambiguation(proposalTitles: unresolvedTitles))
         }
 
-        // Pre-flight 3: 校验目标案件存在性与新建案件名称
         let existingProjectIDs = Set(store.data.projects.map(\.id))
         var missingNewNames: [String] = []
         for proposal in selected where proposal.selectedIntent != .draftNoticeOnly {
@@ -2021,7 +2104,6 @@ final class AIIngestionController {
             return .failure(.missingNewCaseName(proposalTitles: missingNewNames))
         }
 
-        // Pre-flight 4: 将剪贴板截图 PNG 持久化到受管的 AI-Captures 目录，确保 Bookmark 附件真实可用
         let sourceByID = Dictionary(sourceItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let referencedSourceIDs = Set(selected.flatMap(\.sourceItemIDs))
         var resolvedFileURLBySourceID: [UUID: URL] = [:]
@@ -2046,7 +2128,6 @@ final class AIIngestionController {
             }
         }
 
-        // 构建 AI 代理角色双署名审计快照
         let primaryRoleID = selected.first?.assignedRoleID
         let primaryRole = profileStore.roleProfiles.first(where: { $0.id == primaryRoleID })
             ?? profileStore.selectedRoleProfile
@@ -2105,9 +2186,17 @@ final class AIIngestionController {
                 var sourceAttachmentsByProposalID: [UUID: [DocumentAttachment]] = [:]
                 var touchedAnyNodeByProposalID: [UUID: Bool] = [:]
 
-                // Pass 1: 处理主体人员创建与别名自学习
+                let roleByID = Dictionary(
+                    profileStore.roleProfiles.map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                func allowedEntityTypes(for proposal: AIExtractionProposal) -> Set<AuditEntityType> {
+                    (roleByID[proposal.assignedRoleID] ?? primaryRole).allowedEntityTypes
+                }
+
                 var resolvedPartyRefsByProposalID: [UUID: [PartyReference]] = [:]
                 for proposal in selected where proposal.selectedIntent != .draftNoticeOnly {
+                    let allowsPersonMutation = allowedEntityTypes(for: proposal).contains(.person)
                     var refs: [PartyReference] = []
                     for party in proposal.parties {
                         var finalPersonID: UUID? = nil
@@ -2115,7 +2204,7 @@ final class AIIngestionController {
                         if let matchedID = party.matchedPersonID,
                            let personIdx = working.persons.firstIndex(where: { $0.id == matchedID }) {
                             finalPersonID = matchedID
-                            if party.rememberAsAlias,
+                            if allowsPersonMutation && party.rememberAsAlias,
                                let aliasText = (party.rawAliasInDoc.trimmedNonEmpty ?? party.extractedName.trimmedNonEmpty) {
                                 let sameAsPrimary = working.persons[personIdx].name.localizedCaseInsensitiveCompare(aliasText) == .orderedSame
                                 let alreadySaved = working.persons[personIdx].aliases.contains {
@@ -2134,7 +2223,7 @@ final class AIIngestionController {
                                 finalPersonID = existing.id
                             } else if let cachedNew = newPersonIDByLowerName[lowerKey] {
                                 finalPersonID = cachedNew
-                            } else {
+                            } else if allowsPersonMutation {
                                 let created = Person(
                                     name: cleanName,
                                     kind: Person.inferredKind(forName: cleanName)
@@ -2154,7 +2243,6 @@ final class AIIngestionController {
                     resolvedPartyRefsByProposalID[proposal.id] = refs
                 }
 
-                // Pass 2: 逐条提案应用案件、审级、财务票据、节点与附件变更
                 for proposal in selected {
                     if proposal.selectedIntent == .draftNoticeOnly {
                         if let draft = proposal.noticeDraft {
@@ -2163,7 +2251,6 @@ final class AIIngestionController {
                         continue
                     }
 
-                    // 2a. 解析或新建目标案件
                     let targetProjectID: UUID
                     switch proposal.targetChoice {
                     case .existingCase(let pid):
@@ -2246,7 +2333,6 @@ final class AIIngestionController {
                     }
                     resolvedTargetProjectIDByProposalID[proposal.id] = targetProjectID
 
-                    // 为该提案关联源文件/截图构建 DocumentAttachment 列表
                     let docCategory = documentCategory(for: proposal.documentKind)
                     let sourceAttachments: [DocumentAttachment] = proposal.sourceItemIDs.compactMap { sid in
                         guard let url = resolvedFileURLBySourceID[sid] else { return nil }
@@ -2260,7 +2346,6 @@ final class AIIngestionController {
 
                     var touchedAnyNodeForProposal = false
 
-                    // 2b. 登记财务票据并累加已履行金额
                     let shouldRecordVouchers = proposal.selectedIntent == .recordFulfilledVoucher
                         || (proposal.selectedIntent == .createOrUpdateCaseAndNodes && !proposal.proposedVouchers.isEmpty)
                     if shouldRecordVouchers,
@@ -2299,8 +2384,9 @@ final class AIIngestionController {
                         }
                     }
 
-                    // 2c. 写入 / 改期时间轴节点
+                    let proposalAllowedTypes = allowedEntityTypes(for: proposal)
                     let shouldMutateNodes: Bool = {
+                        guard proposalAllowedTypes.contains(.node) else { return false }
                         switch proposal.selectedIntent {
                         case .createOrUpdateCaseAndNodes, .createPaymentTodoNode, .rescheduleExistingNode, .appendProceedingStage:
                             return true
@@ -2347,7 +2433,6 @@ final class AIIngestionController {
                                     touchedAnyNodeForProposal = true
                                     continue
                                 }
-                                // 找不到既有节点时降级为新建
                                 let created = makeNode(
                                     from: proposedNode,
                                     projectID: targetProjectID,
@@ -2398,7 +2483,8 @@ final class AIIngestionController {
                                 }
                                 touchedAnyNodeForProposal = true
 
-                                if working.nodes.contains(where: { $0.id == predecessorNodeID }) && predecessorNodeID != created.id {
+                                if proposalAllowedTypes.contains(.nodeLink),
+                                   working.nodes.contains(where: { $0.id == predecessorNodeID }) && predecessorNodeID != created.id {
                                     let link = NodeLink(
                                         sourceNodeID: predecessorNodeID,
                                         targetNodeID: created.id,
@@ -2415,9 +2501,9 @@ final class AIIngestionController {
                     touchedAnyNodeByProposalID[proposal.id] = touchedAnyNodeForProposal
                 }
 
-                // Pass 2.5: 处理已裁决的 Class 5 尾款待办与纯凭证/归档附件承载节点（与提案顺序无关，杜绝重复建节点）
                 for proposal in selected where proposal.selectedIntent != .draftNoticeOnly {
-                    guard let targetProjectID = resolvedTargetProjectIDByProposalID[proposal.id] else { continue }
+                    guard allowedEntityTypes(for: proposal).contains(.node),
+                          let targetProjectID = resolvedTargetProjectIDByProposalID[proposal.id] else { continue }
                     let currentProceedingID = working.projects.first(where: { $0.id == targetProjectID })?.currentProceedingID
                     let sourceAttachments = sourceAttachmentsByProposalID[proposal.id] ?? []
                     var touchedAnyNodeForProposal = touchedAnyNodeByProposalID[proposal.id] ?? false
@@ -2466,7 +2552,6 @@ final class AIIngestionController {
                         }
                     }
 
-                    // 归档模式 或 纯财务票据模式（含原件/截图附件且尚未触达任何节点）：创建已完成归档节点承载附件引用
                     if !touchedAnyNodeForProposal && !sourceAttachments.isEmpty
                         && (proposal.selectedIntent == .attachArchiveOnly || proposal.selectedIntent == .recordFulfilledVoucher) {
                         let firstVoucher = proposal.proposedVouchers.first(where: \.isSelected)
@@ -2496,8 +2581,8 @@ final class AIIngestionController {
                     touchedAnyNodeByProposalID[proposal.id] = touchedAnyNodeForProposal
                 }
 
-                // Pass 3: 写入显式 proposedLinks
                 for proposal in selected where proposal.selectedIntent != .draftNoticeOnly {
+                    guard allowedEntityTypes(for: proposal).contains(.nodeLink) else { continue }
                     for proposedLink in proposal.proposedLinks where proposedLink.isSelected {
                         guard let srcID = proposedLink.sourceExistingNodeID ?? proposedLink.sourceProposedNodeID.flatMap({ proposedNodeIDToRealNodeID[$0] }),
                               let dstID = proposedLink.targetExistingNodeID ?? proposedLink.targetProposedNodeID.flatMap({ proposedNodeIDToRealNodeID[$0] }),
@@ -2531,7 +2616,6 @@ final class AIIngestionController {
             (acc, auditEntryID) = (draftAcc, nil)
         }
 
-        // 记录源文书 SHA-256 指纹（用于后续重复导入零 Token 幂等拦截）
         var recordedHashes: [String] = []
         if let auditEntryID {
             for sid in referencedSourceIDs {
@@ -2550,14 +2634,12 @@ final class AIIngestionController {
             }
         }
 
-        // 回写持久化的剪贴板截图 URL 到 sourceItems
         for (sid, savedURL) in newlyPersistedCaptureBySourceID {
             if let idx = sourceItems.firstIndex(where: { $0.id == sid }) {
                 sourceItems[idx].sourceURL = savedURL
             }
         }
 
-        // 移除已提交提案
         let committedIDs = Set(selected.map(\.id))
         proposals.removeAll { committedIDs.contains($0.id) }
 
@@ -2587,8 +2669,6 @@ final class AIIngestionController {
         store.showAIIngestFeedback(message: summary, canUndo: auditEntryID != nil)
         return .success(report)
     }
-
-    // MARK: - Private Helpers
 
     private func findDuplicateRecord(forSHA256 sha256: String) -> IngestedDocumentRecord? {
         let normalized = sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2679,7 +2759,6 @@ final class AIIngestionController {
         proposal: AIExtractionProposal,
         partyRefs: [PartyReference]
     ) {
-        // 合并尚未关联的当事人引用
         for ref in partyRefs {
             if !project.parties.contains(where: { $0.personId == ref.personId }) {
                 project.parties.append(ref)
@@ -2717,7 +2796,6 @@ final class AIIngestionController {
             }
         }
 
-        // 追加新审级程序记录
         if let proc = proposal.proposedProceeding,
            proposal.selectedIntent == .appendProceedingStage || proposal.selectedIntent == .createOrUpdateCaseAndNodes {
             let normNewCN = proc.caseNumber.map(AIEntityResolutionEngine.normalizeCaseNumber) ?? ""
@@ -2835,17 +2913,65 @@ final class AIIngestionController {
         return "AI 入库完成：\(parts.joined(separator: "、"))"
     }
 
-    private func makeGrounding(
+    func makeGrounding(
         sourceID: UUID,
+        prepared: PreparedIngestDocument? = nil,
         pageRef: String?,
         quote: String?,
+        boundingBox: CGRectCodable? = nil,
         confidence: String?
     ) -> AIGroundedSpan? {
-        guard pageRef.trimmedNonEmpty != nil || quote.trimmedNonEmpty != nil else { return nil }
+        let trimmedPageRef = pageRef.trimmedNonEmpty
+        let trimmedQuote = quote.trimmedNonEmpty
+        guard trimmedPageRef != nil || trimmedQuote != nil || boundingBox != nil else { return nil }
+
+        var resolvedBox = boundingBox
+        var resolvedPageRef = trimmedPageRef
+
+        if resolvedBox == nil,
+           let trimmedQuote,
+           let doc = prepared ?? sourceItems.first(where: { $0.id == sourceID })?.prepared {
+            let preferredPageNumber: Int? = trimmedPageRef.flatMap { ref in
+                let digits = ref.filter(\.isNumber)
+                guard let num = Int(digits), num > 0 else { return nil }
+                return num
+            }
+
+            let candidatePages: [PreparedDocumentPage]
+            if let preferredPageNumber,
+               let matchedPage = doc.pages.first(where: { $0.pageNumber == preferredPageNumber }) {
+                candidatePages = [matchedPage] + doc.pages.filter { $0.pageNumber != preferredPageNumber }
+            } else {
+                candidatePages = doc.pages
+            }
+
+            for page in candidatePages where !page.ocrRegions.isEmpty {
+                if let exactRegion = page.ocrRegions.first(where: {
+                    $0.text.localizedCaseInsensitiveContains(trimmedQuote)
+                }) {
+                    resolvedBox = exactRegion.topLeftBoundingBox
+                    if resolvedPageRef == nil {
+                        resolvedPageRef = "第 \(page.pageNumber) 页"
+                    }
+                    break
+                }
+                if let bestContained = page.ocrRegions
+                    .filter({ $0.text.count >= 2 && trimmedQuote.localizedCaseInsensitiveContains($0.text) })
+                    .max(by: { $0.text.count < $1.text.count }) {
+                    resolvedBox = bestContained.topLeftBoundingBox
+                    if resolvedPageRef == nil {
+                        resolvedPageRef = "第 \(page.pageNumber) 页"
+                    }
+                    break
+                }
+            }
+        }
+
         return AIGroundedSpan(
             sourceFileID: sourceID,
-            pageOrRegionRef: pageRef.trimmedNonEmpty,
-            quote: quote.trimmedNonEmpty,
+            pageOrRegionRef: resolvedPageRef,
+            quote: trimmedQuote,
+            boundingBox: resolvedBox,
             confidence: parseConfidence(confidence)
         )
     }

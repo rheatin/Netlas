@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// AI 智能识别工作台中的单条提案审核与 5 类交互式消歧卡片。
 struct AIWorkbenchProposalCard: View {
     let store: AppStore
     let controller: AIIngestionController
@@ -16,13 +15,6 @@ struct AIWorkbenchProposalCard: View {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
-    private static let ymdTimeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
         return f
     }()
 
@@ -74,12 +66,10 @@ struct AIWorkbenchProposalCard: View {
                 duplicateWarningBanner(dupWarning)
             }
 
-            // Class 1: Intent Disambiguation
             if !proposal.intentOptions.isEmpty {
                 intentDisambiguationSection
             }
 
-            // Class 2: Case & Party Attribution (skipped when draftNoticeOnly)
             if proposal.selectedIntent != .draftNoticeOnly {
                 caseAttributionSection
                 if !proposal.parties.isEmpty {
@@ -87,22 +77,18 @@ struct AIWorkbenchProposalCard: View {
                 }
             }
 
-            // Class 3 & Class 4: Nodes, Mutation Strategy & Statutory Anchors
             if showsNodeSection {
                 nodesDisambiguationSection
             }
 
-            // Class 5: Cross-Doc Field Conflicts
             if !proposal.fieldConflicts.isEmpty {
                 fieldConflictsSection
             }
 
-            // Financial Vouchers
             if showsVoucherSection {
                 vouchersSection
             }
 
-            // Copyable Notice Draft
             if let draft = proposal.noticeDraft {
                 noticeDraftSection(draft)
             }
@@ -119,8 +105,6 @@ struct AIWorkbenchProposalCard: View {
         }
         .opacity(proposal.isSelected ? 1.0 : 0.65)
     }
-
-    // MARK: - Header
 
     private var headerSection: some View {
         HStack(alignment: .center, spacing: NetlasTheme.Space.s8) {
@@ -209,8 +193,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Class 1: Intent Pills
-
     private var intentDisambiguationSection: some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
             sectionLabel("1 · 入库意图", systemImage: "arrow.triangle.branch")
@@ -267,8 +249,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Class 2: Case Attribution & New Case Fields
-
     private var caseAttributionSection: some View {
         let projectItems: [SearchablePickerItem<UUID>] = store.data.projects
             .sorted { lhs, rhs in
@@ -306,7 +286,6 @@ struct AIWorkbenchProposalCard: View {
                     caseCandidateRow(candidate: candidate, isChosen: isChosen)
                 }
 
-                // Selected existing case not in top candidates
                 if case .existingCase(let pid) = proposal.targetChoice,
                    !proposal.caseCandidates.prefix(4).contains(where: { $0.id == pid }),
                    let chosenProject = store.project(with: pid) {
@@ -335,7 +314,6 @@ struct AIWorkbenchProposalCard: View {
                 }
 
                 HStack(spacing: NetlasTheme.Space.s8) {
-                    // Pick any other existing case via SearchablePickerPopover
                     Button {
                         showOtherCasePicker = true
                     } label: {
@@ -363,7 +341,6 @@ struct AIWorkbenchProposalCard: View {
                         )
                     }
 
-                    // Create new standalone case option
                     let isNewCase = proposal.targetChoice == .createNewCase
                     Button {
                         controller.selectTargetCase(.createNewCase, for: proposal.id)
@@ -516,8 +493,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Parties & Alias Learning
-
     private var partiesResolutionSection: some View {
         let personPickerItems: [SearchablePickerItem<UUID>] = store.data.persons
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -540,8 +515,9 @@ struct AIWorkbenchProposalCard: View {
                         store.data.persons.first(where: { $0.id == id })
                     }
                     let aliasCandidate = party.rawAliasInDoc.trimmedNonEmpty ?? party.extractedName
-                    let canLearnAlias = matchedPerson != nil
-                        && matchedPerson!.name.localizedCaseInsensitiveCompare(aliasCandidate) != .orderedSame
+                    let canLearnAlias = matchedPerson.map {
+                        $0.name.localizedCaseInsensitiveCompare(aliasCandidate) != .orderedSame
+                    } ?? false
 
                     HStack(spacing: NetlasTheme.Space.s6) {
                         if let role = party.role {
@@ -618,8 +594,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Class 3 & Class 4: Nodes + Mutation Strategy + Statutory Anchors
-
     private var nodesDisambiguationSection: some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
             sectionLabel("3 & 4 · 时间轴节点、变更策略与法定死线锚点", systemImage: "calendar.badge.clock")
@@ -637,8 +611,6 @@ struct AIWorkbenchProposalCard: View {
             }
         }
     }
-
-    // MARK: - Class 5: Field Conflicts
 
     private var fieldConflictsSection: some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
@@ -727,8 +699,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Financial Vouchers
-
     private var vouchersSection: some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
             sectionLabel("财务票据与履行核销", systemImage: "yensign.circle.fill")
@@ -815,8 +785,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Copyable Notice Draft
-
     private func noticeDraftSection(_ draft: AINoticeDraft) -> some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
             HStack {
@@ -871,8 +839,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 
-    // MARK: - Helpers
-
     private func sectionLabel(_ title: String, systemImage: String) -> some View {
         HStack(spacing: NetlasTheme.Space.s4) {
             Image(systemName: systemImage)
@@ -892,8 +858,6 @@ struct AIWorkbenchProposalCard: View {
         }
     }
 }
-
-// MARK: - Node Disambiguation Row (Class 3 + Class 4)
 
 private struct AIWorkbenchNodeRow: View {
     let proposalID: UUID
@@ -958,7 +922,6 @@ private struct AIWorkbenchNodeRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
-            // Row 1: Checkbox + Editable Title + DeadlineKind + Date + Grounding
             HStack(spacing: NetlasTheme.Space.s6) {
                 Toggle("", isOn: $node.isSelected)
                     .labelsHidden()
@@ -1039,12 +1002,10 @@ private struct AIWorkbenchNodeRow: View {
                 }
             }
 
-            // Class 3: Node Mutation Strategy Pills (shown whenever target is existing case with nodes or non-default strategy)
             if !targetProjectNodes.isEmpty || !isCreateNewSelected {
                 mutationStrategyBar
             }
 
-            // Class 4: Statutory Deadline Rule & Cross-Doc Anchor Selector
             if node.deadlineKind == .statutory || node.statutorySpec != nil {
                 statutoryAnchorBox
             }

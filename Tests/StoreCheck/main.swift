@@ -14754,6 +14754,54 @@ private func runSection50AIIngestionEngineAndDisambiguationChecks(tmp: URL, cale
 
     check("50.7 角色权限实体裁切(allowedEntityTypes)、标准16列台账零Token快通道、OCR原文框定锚点、思考预算(Ollama think:false / OpenAI 400降级)、工作区敏感词脱敏与冲突裁决可逆切换",
           reasoning400RetryOK && workspacePIIRedactOK && nodeStrippedOK && noNewPersonCreatedOK && projectStrippedOK && standardLedgerFastPathOK && ocrGroundingOK && ollamaThinkFalseOK && reversibleConflictOK)
+
+    // 50.8 全应用文本拖放 UUID 防误劫持校验与快速文本直入 (ingestDirectText)
+    let proj8 = Project(name: "苏州机电买卖合同纠纷", color: .blue, caseNumber: "(2026)苏0506民初808号")
+    let dir8 = tmp.appendingPathComponent("ai-drop-50.8", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir8, withIntermediateDirectories: true)
+    let store8 = AppStore(
+        store: JSONFileStore(fileURL: dir8.appendingPathComponent("store8.json")),
+        useSeedOnly: true,
+        initialDataOverride: AppData(projects: [proj8], nodes: [])
+    )
+    store8.aiController.useOfflineHeuristicOnly = true
+    let existingIDs8 = Set(store8.data.projects.map(\.id))
+
+    let dropTypesOK = AppStore.aiAcceptedDropTypes.contains(.fileURL)
+        && AppStore.aiAcceptedDropTypes.contains(.pdf)
+        && AppStore.aiAcceptedDropTypes.contains(.image)
+        && AppStore.aiAcceptedDropTypes.contains(.utf8PlainText)
+        && AppStore.aiAcceptedDropTypes.contains(.plainText)
+        && AppStore.aiAcceptedDropTypes.contains(.text)
+
+    let guardRejectsBlank = AppStore.sanitizedDraggedTextForAI("   \n\t  ", existingProjectIDs: existingIDs8) == nil
+    let guardRejectsFileURL = AppStore.sanitizedDraggedTextForAI("file:///Users/test/demo.pdf", existingProjectIDs: existingIDs8) == nil
+    let guardRejectsExistingUUID = AppStore.sanitizedDraggedTextForAI("  \(proj8.id.uuidString)\n", existingProjectIDs: existingIDs8) == nil
+    let erpWeChatText = "【微信同步】案号(2026)苏0506民初808号 苏州机电买卖合同纠纷，开庭时间 2026-12-29 14:00，被告已转账 80000 元，尚欠尾款 20000 元。"
+    let guardAcceptsRealText = AppStore.sanitizedDraggedTextForAI("  \(erpWeChatText)  ", existingProjectIDs: existingIDs8) == erpWeChatText
+
+    let directRejectsUUID = store8.ingestDirectText(proj8.id.uuidString) == false
+        && store8.isAIWorkbenchPresented == false
+        && store8.aiController.sourceItems.isEmpty
+
+    let directAcceptsText = store8.ingestDirectText(erpWeChatText, lockingProjectID: proj8.id) == true
+        && store8.isAIWorkbenchPresented == true
+        && store8.aiController.lockedProjectID == proj8.id
+
+    // Drain the spawned MainActor task so offline heuristic completes deterministically
+    runMainActorAsync {
+        for _ in 0..<40 {
+            if !store8.aiController.sourceItems.isEmpty && !store8.aiController.isProcessing {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+    let directIngestedOK = store8.aiController.sourceItems.count == 1
+        && store8.aiController.sourceItems.first?.pastedRawText == erpWeChatText
+
+    check("50.8 全应用 AI 文本拖放防侧栏案件 UUID 劫持与快速直输识别 (ingestDirectText)",
+          dropTypesOK && guardRejectsBlank && guardRejectsFileURL && guardRejectsExistingUUID && guardAcceptsRealText && directRejectsUUID && directAcceptsText && directIngestedOK)
 }
 
 MainActor.assumeIsolated {

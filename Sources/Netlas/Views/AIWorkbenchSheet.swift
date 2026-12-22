@@ -1,171 +1,6 @@
 import AppKit
 import SwiftUI
-import Synchronization
 import UniformTypeIdentifiers
-
-extension AppStore {
-    @MainActor
-    func ingestPasteboardWithAI(lockingProjectID: UUID? = nil) {
-        let pasteboard = NSPasteboard.general
-        let effectiveLock = lockingProjectID ?? aiController.lockedProjectID
-
-        if let fileURLs = pasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !fileURLs.isEmpty {
-            ingestDroppedURLsWithAI(fileURLs, lockingProjectID: effectiveLock)
-            return
-        }
-
-        if let pngData = Self.extractPasteboardPNGData(from: pasteboard) {
-            aiController.lockedProjectID = effectiveLock
-            isAIWorkbenchPresented = true
-            let timestamp = Self.captureTimestampString()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.aiController.ingestImageData(
-                    pngData,
-                    suggestedName: "剪贴板截图-\(timestamp).png",
-                    lockedProjectID: effectiveLock
-                )
-            }
-            return
-        }
-
-        if let text = pasteboard.string(forType: .string)?.trimmedNonEmpty {
-            aiController.lockedProjectID = effectiveLock
-            isAIWorkbenchPresented = true
-            let timestamp = Self.captureTimestampString()
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.aiController.ingestPastedText(
-                    text,
-                    suggestedName: "粘贴文本-\(timestamp).txt",
-                    lockedProjectID: effectiveLock
-                )
-            }
-            return
-        }
-
-        openAIWorkbench(lockingProjectID: effectiveLock)
-        showFeedback(
-            icon: "doc.on.clipboard",
-            tint: NetlasTheme.Semantic.warning.foreground,
-            message: "剪贴板中暂无可识别的文件、截图或文本",
-            canUndo: false,
-            duration: 3.0
-        )
-    }
-
-    @MainActor
-    func handleAIDrop(providers: [NSItemProvider], lockingProjectID: UUID? = nil) -> Bool {
-        let supportedTypes: [UTType] = [.fileURL, .pdf, .png, .jpeg, .tiff, .image]
-        let matching = providers.filter { provider in
-            supportedTypes.contains { provider.hasItemConformingToTypeIdentifier($0.identifier) }
-        }
-        guard !matching.isEmpty else { return false }
-
-        let effectiveLock = lockingProjectID
-        let collector = AIDropPayloadCollector()
-        let group = DispatchGroup()
-
-        for provider in matching {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                group.enter()
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-                    if let data,
-                       let pathString = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       let url = URL(string: pathString),
-                       url.isFileURL {
-                        collector.appendURL(url)
-                    }
-                    group.leave()
-                }
-            } else if let imageType = [UTType.png, .jpeg, .tiff, .image].first(where: {
-                provider.hasItemConformingToTypeIdentifier($0.identifier)
-            }) {
-                let suggested = provider.suggestedName?.trimmedNonEmpty ?? "拖入截图"
-                group.enter()
-                provider.loadDataRepresentation(forTypeIdentifier: imageType.identifier) { data, _ in
-                    if let data, let pngData = AppStore.convertImageDataToPNG(data) {
-                        collector.appendImage(pngData, name: "\(suggested).png")
-                    }
-                    group.leave()
-                }
-            }
-        }
-
-        group.notify(queue: .main) { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let (urls, images) = collector.snapshot()
-                guard !urls.isEmpty || !images.isEmpty else { return }
-                self.aiController.lockedProjectID = effectiveLock
-                self.isAIWorkbenchPresented = true
-                if !urls.isEmpty {
-                    await self.aiController.ingestFiles(urls: urls, lockedProjectID: effectiveLock)
-                }
-                for image in images {
-                    await self.aiController.ingestImageData(
-                        image.data,
-                        suggestedName: image.name,
-                        lockedProjectID: effectiveLock
-                    )
-                }
-            }
-        }
-        return true
-    }
-
-    private static func extractPasteboardPNGData(from pasteboard: NSPasteboard) -> Data? {
-        if let png = pasteboard.data(forType: .png), !png.isEmpty {
-            return png
-        }
-        if let tiff = pasteboard.data(forType: .tiff), !tiff.isEmpty {
-            return convertImageDataToPNG(tiff)
-        }
-        if let image = NSImage(pasteboard: pasteboard),
-           let tiff = image.tiffRepresentation {
-            return convertImageDataToPNG(tiff)
-        }
-        return nil
-    }
-
-    nonisolated fileprivate static func convertImageDataToPNG(_ rawData: Data) -> Data? {
-        if rawData.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
-            return rawData
-        }
-        guard let rep = NSBitmapImageRep(data: rawData) else { return nil }
-        return rep.representation(using: .png, properties: [:])
-    }
-
-    private static func captureTimestampString() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HHmmss"
-        return formatter.string(from: Date())
-    }
-}
-
-private final class AIDropPayloadCollector: Sendable {
-    private struct State: Sendable {
-        var urls: [URL] = []
-        var images: [(data: Data, name: String)] = []
-    }
-
-    private let state = Mutex<State>(State())
-
-    func appendURL(_ url: URL) {
-        state.withLock { $0.urls.append(url) }
-    }
-
-    func appendImage(_ data: Data, name: String) {
-        state.withLock { $0.images.append((data, name)) }
-    }
-
-    func snapshot() -> ([URL], [(data: Data, name: String)]) {
-        state.withLock { ($0.urls, $0.images) }
-    }
-}
 
 struct AIWorkbenchSheet: View {
     private enum ProposalListMode: String, CaseIterable, Identifiable {
@@ -195,20 +30,29 @@ struct AIWorkbenchSheet: View {
     }
 
     let store: AppStore
+    var onRequestClose: (() -> Void)? = nil
+    var onLayoutModeChange: ((Bool) -> Void)? = nil
+
     @EnvironmentObject private var updater: UpdateService
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
+    @State private var quickTextDraft = ""
+    @FocusState private var isComposerFocused: Bool
     @State private var selectedSourceItemID: UUID?
     @State private var previewPageNumber: Int = 1
     @State private var previewTab: PreviewTab = .image
     @State private var activeGrounding: AIGroundedSpan?
     @State private var listMode: ProposalListMode = .clustered
     @State private var isDropTargeted = false
-    @State private var showEndpointSettings = false
     @State private var commitErrorMessage: String?
 
     private var controller: AIIngestionController { store.aiController }
     private var profileStore: AIProfileStore { store.aiProfileStore }
+
+    private var isExpandedMode: Bool {
+        !controller.sourceItems.isEmpty || !controller.proposals.isEmpty
+    }
 
     private var selectedSourceItem: AIIngestionSourceItem? {
         if let id = selectedSourceItemID,
@@ -244,6 +88,31 @@ struct AIWorkbenchSheet: View {
         return nil
     }
 
+    private var activePrivacyMode: AIPrivacyMode {
+        controller.useOfflineHeuristicOnly
+            ? .localOffline
+            : (profileStore.activeEndpoint?.privacyMode ?? .localOffline)
+    }
+
+    private var activeStatusTone: NetlasTone {
+        switch activePrivacyMode {
+        case .localOffline: return NetlasTheme.Semantic.success
+        case .cloudRedactedPII: return NetlasTheme.Semantic.info
+        case .cloudRawTextOnly, .cloudFullMultimodal: return NetlasTheme.Semantic.warning
+        }
+    }
+
+    private var activeStatusShortLabel: String {
+        if controller.useOfflineHeuristicOnly {
+            return "纯本地规则"
+        }
+        let ep = profileStore.activeEndpoint
+        let modelOrName = ep?.selectedModel.trimmedNonEmpty
+            ?? ep?.name.trimmedNonEmpty
+            ?? "未配置端点"
+        return "\(modelOrName) · \(activePrivacyMode.shortBadge)"
+    }
+
     private var previewDelegatedActor: AuditDelegatedActorSnapshot {
         let role: AIRoleProfile = {
             if let firstSelected = selectedProposals.first,
@@ -271,32 +140,65 @@ struct AIWorkbenchSheet: View {
         )
     }
 
+    private var shellShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            topChromeBar
-            Divider().opacity(0.5)
-
-            if controller.isProcessing || !controller.sourceItems.isEmpty || controller.statusBanner != nil {
-                progressAndStatusBar
-                Divider().opacity(0.45)
+        Group {
+            if isExpandedMode {
+                expandedWorkbenchBody
+            } else {
+                compactAmbientBody
             }
-
-            HStack(spacing: 0) {
-                leftSourceAndPreviewColumn
-                    .frame(width: 320)
-
-                Divider().opacity(0.5)
-
-                rightProposalsColumn
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider().opacity(0.5)
-            bottomCommitBar
         }
-        .frame(minWidth: 960, idealWidth: 1040, minHeight: 640, idealHeight: 700)
-        .background(WarmCanvasBackground())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ZStack {
+                shellShape.fill(.ultraThinMaterial)
+                shellShape.fill(
+                    NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.58 : 0.72)
+                )
+            }
+        }
+        .glassEffect(.regular, in: shellShape)
+        .clipShape(shellShape)
+        .overlay {
+            shellShape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.16 : 0.75),
+                        NetlasTheme.Stroke.subtle,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 1
+            )
+        }
+        .overlay {
+            if isDropTargeted {
+                shellShape
+                    .fill(Color.accentColor.opacity(0.06))
+                    .overlay {
+                        shellShape.strokeBorder(Color.accentColor.opacity(0.88), lineWidth: 2)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(NetlasTheme.Motion.hover, value: isDropTargeted)
+        .onDrop(of: AppStore.aiAcceptedDropTypes, isTargeted: $isDropTargeted) { providers in
+            store.handleAIDrop(providers: providers, lockingProjectID: controller.lockedProjectID)
+        }
+        .onAppear {
+            onLayoutModeChange?(isExpandedMode)
+            if !isExpandedMode {
+                isComposerFocused = true
+            }
+        }
+        .onChange(of: isExpandedMode) { _, expanded in
+            onLayoutModeChange?(expanded)
+        }
         .onChange(of: controller.sourceItems.count) { _, _ in
             if selectedSourceItemID == nil || !controller.sourceItems.contains(where: { $0.id == selectedSourceItemID }) {
                 selectedSourceItemID = controller.sourceItems.first?.id
@@ -311,161 +213,369 @@ struct AIWorkbenchSheet: View {
                 previewTab = hasImage ? .image : .text
             }
         }
-        .sheet(isPresented: $showEndpointSettings) {
-            WorkspaceSettingsSheet(store: store, initialTab: 4)
-                .environmentObject(updater)
+    }
+
+    // MARK: - Compact Ambient Mode
+
+    private var compactAmbientBody: some View {
+        let hasDraftText = quickTextDraft.trimmedNonEmpty != nil
+
+        return VStack(spacing: 0) {
+            Capsule()
+                .fill(NetlasTheme.Text.tertiary.opacity(0.32))
+                .frame(width: 34, height: 4)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+            HStack(spacing: NetlasTheme.Space.s8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("AI 助手")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                }
+
+                compactStatusPill
+
+                if let lockedID = controller.lockedProjectID,
+                   let lockedProject = store.project(with: lockedID) {
+                    lockedCasePill(lockedProject, maxWidth: 112)
+                }
+
+                Spacer(minLength: NetlasTheme.Space.s4)
+
+                settingsGearButton
+                closeCircleButton
+            }
+            .padding(.horizontal, NetlasTheme.Space.s16)
+            .padding(.bottom, NetlasTheme.Space.s12)
+
+            VStack(spacing: 0) {
+                TextField(
+                    "直接拖入或粘贴文本、截图、发票、PDF，松手即自动识别…",
+                    text: $quickTextDraft,
+                    axis: .vertical
+                )
+                .textFieldStyle(.plain)
+                .font(NetlasTheme.TypeScale.body)
+                .foregroundStyle(NetlasTheme.Text.primary)
+                .lineLimit(3...5)
+                .focused($isComposerFocused)
+                .padding(.horizontal, NetlasTheme.Space.s12)
+                .padding(.top, NetlasTheme.Space.s12)
+                .padding(.bottom, NetlasTheme.Space.s8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                Divider().opacity(0.32)
+
+                HStack(spacing: NetlasTheme.Space.s6) {
+                    roleMenuPill(compact: true)
+
+                    Spacer(minLength: NetlasTheme.Space.s4)
+
+                    Button {
+                        store.ingestPasteboardWithAI(lockingProjectID: controller.lockedProjectID)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.on.clipboard")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("粘贴")
+                                .font(NetlasTheme.TypeScale.caption)
+                        }
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: 8, verticalPadding: 4))
+                    .help("粘贴剪贴板中的截图、文件或文本 (⌥⌘V)")
+
+                    Button {
+                        pickFilesForIngestion()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "paperclip")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("文件")
+                                .font(NetlasTheme.TypeScale.caption)
+                        }
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .capsule, horizontalPadding: 8, verticalPadding: 4))
+                    .help("选择 PDF、Excel、Word、发票或截图")
+
+                    if hasDraftText {
+                        Button {
+                            submitQuickText()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("立即识别")
+                                    .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                                Text("⌘↩")
+                                    .font(NetlasTheme.TypeScale.captionCompact)
+                                    .opacity(0.75)
+                            }
+                        }
+                        .buttonStyle(NetlasInteractiveButtonStyle(role: .accent, shape: .capsule, horizontalPadding: 10, verticalPadding: 4))
+                        .keyboardShortcut(.return, modifiers: .command)
+                    }
+                }
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, 6)
+            }
+            .background(
+                NetlasTheme.Surface.input.opacity(colorScheme == .dark ? 0.68 : 0.86),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isComposerFocused ? NetlasTheme.Control.focusRing : NetlasTheme.Stroke.subtle,
+                        lineWidth: isComposerFocused ? 1.25 : 0.75
+                    )
+            }
+            .padding(.horizontal, NetlasTheme.Space.s16)
+
+            HStack(spacing: 6) {
+                Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "hand.draw")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(isDropTargeted ? Color.accentColor : NetlasTheme.Text.tertiary)
+                Text(
+                    isDropTargeted
+                        ? "松手即自动展开并识别拖入内容"
+                        : "始终浮于 Finder、微信与 ERP 之上 · 直接拖放任意内容即刻识别"
+                )
+                .font(NetlasTheme.TypeScale.captionRegular)
+                .foregroundStyle(isDropTargeted ? Color.accentColor : NetlasTheme.Text.tertiary)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, NetlasTheme.Space.s20)
+            .padding(.vertical, 10)
         }
     }
 
-    private var topChromeBar: some View {
-        HStack(spacing: NetlasTheme.Space.s8) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+    private var compactStatusPill: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(activeStatusTone.foreground)
+                .frame(width: 6, height: 6)
+            Text(activeStatusShortLabel)
+                .font(NetlasTheme.TypeScale.captionCompact)
+                .foregroundStyle(NetlasTheme.Text.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 160)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(NetlasTheme.Control.fill, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+        }
+        .help("当前活动端点与隐私策略：\(activePrivacyMode.label)")
+    }
 
-            Text("AI 智能识别工作台")
-                .font(NetlasTheme.TypeScale.title)
-                .foregroundStyle(NetlasTheme.Text.primary)
+    // MARK: - Expanded Review Workbench Mode
+
+    private var expandedWorkbenchBody: some View {
+        VStack(spacing: 0) {
+            expandedHeaderBar
+            Divider().opacity(0.45)
+
+            if controller.isProcessing || !controller.sourceItems.isEmpty || controller.statusBanner != nil {
+                progressAndStatusBar
+                Divider().opacity(0.4)
+            }
+
+            HStack(spacing: 0) {
+                leftSourceAndPreviewColumn
+                    .frame(width: 300)
+
+                Divider().opacity(0.45)
+
+                rightProposalsColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider().opacity(0.45)
+            bottomCommitBar
+        }
+    }
+
+    private var expandedHeaderBar: some View {
+        HStack(spacing: NetlasTheme.Space.s8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("AI 助手")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(NetlasTheme.Text.primary)
+            }
 
             if let lockedID = controller.lockedProjectID,
                let lockedProject = store.project(with: lockedID) {
-                HStack(spacing: NetlasTheme.Space.s4) {
-                    Circle()
-                        .fill(lockedProject.displayColor)
-                        .frame(width: 7, height: 7)
-                    Text("归属案件：\(lockedProject.name)")
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 170)
-                    Button {
-                        controller.lockedProjectID = nil
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .buttonStyle(.plain)
-                    .help("解除归属案件锁定")
-                }
-                .foregroundStyle(lockedProject.displayColor)
-                .padding(.horizontal, NetlasTheme.Space.s8)
-                .padding(.vertical, 4)
-                .background(lockedProject.displayColor.opacity(0.14), in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(lockedProject.displayColor.opacity(0.36), lineWidth: 0.75)
-                }
+                lockedCasePill(lockedProject, maxWidth: 160)
             }
 
             Spacer(minLength: NetlasTheme.Space.s8)
 
-            Menu {
-                Button {
-                    profileStore.autoRouteRoles = true
-                } label: {
-                    if profileStore.autoRouteRoles {
-                        Label("自动匹配专职 AI 角色", systemImage: "checkmark")
-                    } else {
-                        Text("自动匹配专职 AI 角色")
-                    }
-                }
-                Divider()
-                ForEach(profileStore.roleProfiles.filter(\.isEnabled)) { role in
-                    let isPicked = !profileStore.autoRouteRoles && profileStore.selectedRoleID == role.id
-                    Button {
-                        profileStore.autoRouteRoles = false
-                        profileStore.selectedRoleID = role.id
-                    } label: {
-                        if isPicked {
-                            Label("\(role.name)（\(role.roleTitle)）", systemImage: "checkmark")
-                        } else {
-                            Text("\(role.name)（\(role.roleTitle)）")
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "person.badge.key.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(profileStore.autoRouteRoles ? "自动路由角色" : profileStore.selectedRoleProfile.name)
-                        .font(NetlasTheme.TypeScale.caption.weight(.medium))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, NetlasTheme.Space.s8)
-                .padding(.vertical, 4)
-                .background(NetlasTheme.Control.fill, in: Capsule())
-                .overlay {
-                    Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("选择按文档类型自动匹配角色，或指定单一 AI 角色")
-
+            roleMenuPill(compact: false)
             activeEndpointPrivacyPill
-
-            Button("配置端点") {
-                showEndpointSettings = true
-            }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(NetlasTheme.Radius.sm)))
-            .font(NetlasTheme.TypeScale.caption.weight(.medium))
 
             Button {
                 store.ingestPasteboardWithAI(lockingProjectID: controller.lockedProjectID)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("粘贴截图/文本")
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                }
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(NetlasTheme.Text.secondary)
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(NetlasTheme.Radius.sm)))
-            .help("读取剪贴板中的图片、文件或文本直接识别（⌥⌘V）")
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+            .help("粘贴剪贴板截图、文件或文本 (⌥⌘V)")
 
             Button {
                 pickFilesForIngestion()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("选择文件…")
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                }
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .accent, shape: .roundedRect(NetlasTheme.Radius.sm)))
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+            .help("添加文件识别…")
+
+            settingsGearButton
 
             Button {
-                dismiss()
+                controller.resetAll()
+                selectedSourceItemID = nil
+                activeGrounding = nil
+                commitErrorMessage = nil
             } label: {
-                Image(systemName: "xmark")
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(NetlasTheme.Text.secondary)
             }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 5, verticalPadding: 5))
-            .help("关闭工作台")
+            .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+            .help("清空队列并收起为紧凑浮窗")
+
+            closeCircleButton
         }
         .padding(.horizontal, NetlasTheme.Space.s16)
         .padding(.vertical, NetlasTheme.Space.s12)
-        .background(NetlasTheme.Surface.headerBar)
+        .background(NetlasTheme.Surface.headerBar.opacity(0.62))
+    }
+
+    private func lockedCasePill(_ lockedProject: Project, maxWidth: CGFloat) -> some View {
+        HStack(spacing: NetlasTheme.Space.s4) {
+            Circle()
+                .fill(lockedProject.displayColor)
+                .frame(width: 7, height: 7)
+            Text(lockedProject.name)
+                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: maxWidth)
+            Button {
+                controller.lockedProjectID = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .buttonStyle(.plain)
+            .help("解除归属案件锁定")
+        }
+        .foregroundStyle(lockedProject.displayColor)
+        .padding(.horizontal, NetlasTheme.Space.s8)
+        .padding(.vertical, 3)
+        .background(lockedProject.displayColor.opacity(0.14), in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(lockedProject.displayColor.opacity(0.34), lineWidth: 0.75)
+        }
+    }
+
+    private func roleMenuPill(compact: Bool) -> some View {
+        Menu {
+            Button {
+                profileStore.autoRouteRoles = true
+            } label: {
+                if profileStore.autoRouteRoles {
+                    Label("自动匹配专职 AI 角色", systemImage: "checkmark")
+                } else {
+                    Text("自动匹配专职 AI 角色")
+                }
+            }
+            Divider()
+            ForEach(profileStore.roleProfiles.filter(\.isEnabled)) { role in
+                let isPicked = !profileStore.autoRouteRoles && profileStore.selectedRoleID == role.id
+                Button {
+                    profileStore.autoRouteRoles = false
+                    profileStore.selectedRoleID = role.id
+                } label: {
+                    if isPicked {
+                        Label("\(role.name)（\(role.roleTitle)）", systemImage: "checkmark")
+                    } else {
+                        Text("\(role.name)（\(role.roleTitle)）")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.badge.key.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(profileStore.autoRouteRoles ? (compact ? "自动路由" : "自动路由角色") : profileStore.selectedRoleProfile.name)
+                    .font(NetlasTheme.TypeScale.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(NetlasTheme.Text.secondary)
+            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.vertical, 4)
+            .background(NetlasTheme.Control.fill, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("选择按文档类型自动匹配角色，或指定单一 AI 角色")
+    }
+
+    private var settingsGearButton: some View {
+        Button {
+            openAISettings()
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(NetlasTheme.Text.secondary)
+        }
+        .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+        .help("AI 端点与角色设置")
+    }
+
+    private var closeCircleButton: some View {
+        Button {
+            closeWorkbench()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(NetlasTheme.Text.secondary)
+        }
+        .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+        .help("关闭 AI 助手 (Esc)")
     }
 
     private var activeEndpointPrivacyPill: some View {
         let ep = profileStore.activeEndpoint
-        let mode: AIPrivacyMode = controller.useOfflineHeuristicOnly ? .localOffline : (ep?.privacyMode ?? .localOffline)
-        let tone: NetlasTone = {
-            switch mode {
-            case .localOffline: return NetlasTheme.Semantic.success
-            case .cloudRedactedPII: return NetlasTheme.Semantic.info
-            case .cloudRawTextOnly, .cloudFullMultimodal: return NetlasTheme.Semantic.warning
-            }
-        }()
+        let mode = activePrivacyMode
         let label = controller.useOfflineHeuristicOnly
             ? "纯本地规则"
             : "\(ep?.name ?? "未配置") · \(mode.shortBadge)"
 
         return NetlasPill(
             text: label,
-            style: .tone(tone),
+            style: .tone(activeStatusTone),
             size: .regular,
             systemImage: mode == .localOffline ? "lock.shield.fill" : "shield.lefthalf.filled"
         )
@@ -498,14 +608,14 @@ struct AIWorkbenchSheet: View {
                 }
 
                 stageStatChip(label: "本地解析", count: parsingCount, active: parsingCount > 0)
-                stageStatChip(label: "已跳过重复", count: duplicateCount, active: duplicateCount > 0)
+                stageStatChip(label: "跳过重复", count: duplicateCount, active: duplicateCount > 0)
                 stageStatChip(label: "AI 识别中", count: extractingCount, active: extractingCount > 0)
                 stageStatChip(label: "已完成", count: completedCount, active: completedCount > 0)
 
                 Spacer(minLength: NetlasTheme.Space.s8)
 
                 if usage.totalTokens > 0 || usage.latencyMillis > 0 {
-                    Text("Token：输入 \(usage.inputTokens) / 输出 \(usage.outputTokens) · 工具 \(usage.toolCallsCount) 次 · \(usage.latencyMillis)ms")
+                    Text("Token \(usage.inputTokens)/\(usage.outputTokens) · \(usage.latencyMillis)ms")
                         .font(NetlasTheme.TypeScale.captionCompact)
                         .netlasNumeric()
                         .foregroundStyle(NetlasTheme.Text.secondary)
@@ -538,7 +648,7 @@ struct AIWorkbenchSheet: View {
         }
         .padding(.horizontal, NetlasTheme.Space.s16)
         .padding(.vertical, NetlasTheme.Space.s8)
-        .background(NetlasTheme.Surface.surfaceSubtle)
+        .background(NetlasTheme.Surface.surfaceSubtle.opacity(0.6))
     }
 
     private func stageStatChip(label: String, count: Int, active: Bool) -> some View {
@@ -555,30 +665,19 @@ struct AIWorkbenchSheet: View {
 
     private var leftSourceAndPreviewColumn: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
+            VStack(alignment: .leading, spacing: NetlasTheme.Space.s6) {
                 HStack {
                     Text("来源队列（\(controller.sourceItems.count)）")
                         .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                         .netlasNumeric()
                         .foregroundStyle(NetlasTheme.Text.secondary)
                     Spacer()
-                    if !controller.sourceItems.isEmpty {
-                        Button("重置") {
-                            controller.resetAll()
-                            selectedSourceItemID = nil
-                            activeGrounding = nil
-                            commitErrorMessage = nil
-                        }
-                        .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm)))
-                        .font(NetlasTheme.TypeScale.captionCompact)
+                    Text("可随时继续拖入")
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
                         .foregroundStyle(NetlasTheme.Text.tertiary)
-                    }
                 }
                 .padding(.horizontal, NetlasTheme.Space.s12)
                 .padding(.top, NetlasTheme.Space.s8)
-
-                dropZoneBanner
-                    .padding(.horizontal, NetlasTheme.Space.s12)
 
                 ScrollView {
                     LazyVStack(spacing: NetlasTheme.Space.s6) {
@@ -590,53 +689,14 @@ struct AIWorkbenchSheet: View {
                     .padding(.bottom, NetlasTheme.Space.s8)
                 }
             }
-            .frame(minHeight: 190, maxHeight: 280)
+            .frame(minHeight: 160, maxHeight: 240)
 
-            Divider().opacity(0.5)
+            Divider().opacity(0.45)
 
             sourcePreviewInspector
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(NetlasTheme.Surface.surfaceSubtle.opacity(0.55))
-        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isDropTargeted) { providers in
-            store.handleAIDrop(providers: providers, lockingProjectID: controller.lockedProjectID)
-        }
-    }
-
-    private var dropZoneBanner: some View {
-        Button {
-            pickFilesForIngestion()
-        } label: {
-            HStack(spacing: NetlasTheme.Space.s8) {
-                Image(systemName: "arrow.down.doc.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isDropTargeted ? Color.accentColor : NetlasTheme.Text.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(isDropTargeted ? "松开立即加入本地解析与 AI 队列" : "拖入 PDF / Excel / Word / 发票 / 截图")
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : NetlasTheme.Text.primary)
-                    Text("支持多份批量导入、重复指纹自动去重")
-                        .font(NetlasTheme.TypeScale.captionCompactRegular)
-                        .foregroundStyle(NetlasTheme.Text.tertiary)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, NetlasTheme.Space.s8)
-            .padding(.vertical, NetlasTheme.Space.s8)
-            .frame(maxWidth: .infinity)
-            .background(
-                isDropTargeted ? Color.accentColor.opacity(0.12) : NetlasTheme.Surface.surface,
-                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor : NetlasTheme.Stroke.standard,
-                        style: StrokeStyle(lineWidth: isDropTargeted ? 1.5 : 1, dash: [4, 3])
-                    )
-            }
-        }
-        .buttonStyle(.plain)
+        .background(NetlasTheme.Surface.surfaceSubtle.opacity(0.42))
     }
 
     private func sourceItemRow(_ item: AIIngestionSourceItem) -> some View {
@@ -705,7 +765,7 @@ struct AIWorkbenchSheet: View {
         }
         .padding(NetlasTheme.Space.s8)
         .background(
-            isSelected ? Color.accentColor.opacity(0.11) : NetlasTheme.Surface.surface,
+            isSelected ? Color.accentColor.opacity(0.11) : NetlasTheme.Surface.surface.opacity(0.85),
             in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
         )
         .overlay {
@@ -972,12 +1032,12 @@ struct AIWorkbenchSheet: View {
             }
             .padding(.horizontal, NetlasTheme.Space.s16)
             .padding(.vertical, NetlasTheme.Space.s8)
-            .background(NetlasTheme.Surface.headerBar.opacity(0.65))
+            .background(NetlasTheme.Surface.headerBar.opacity(0.45))
 
-            Divider().opacity(0.45)
+            Divider().opacity(0.4)
 
             if controller.proposals.isEmpty {
-                emptyProposalsState
+                waitingForProposalsState
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
@@ -1001,9 +1061,6 @@ struct AIWorkbenchSheet: View {
                     .padding(NetlasTheme.Space.s16)
                 }
             }
-        }
-        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isDropTargeted) { providers in
-            store.handleAIDrop(providers: providers, lockingProjectID: controller.lockedProjectID)
         }
     }
 
@@ -1055,32 +1112,24 @@ struct AIWorkbenchSheet: View {
         }
     }
 
-    private var emptyProposalsState: some View {
+    private var waitingForProposalsState: some View {
         VStack(spacing: NetlasTheme.Space.s12) {
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(Color.accentColor.opacity(0.75))
-
-            Text("拖入法律文书、Excel 台账、财务票据或粘贴聊天截图")
-                .font(NetlasTheme.TypeScale.section)
-                .foregroundStyle(NetlasTheme.Text.primary)
-
-            Text("支持 PDF（传票/判决/裁定/送达回证）、XLSX、DOCX、PNG/JPG/HEIC 截图与纯文本。\n本地自动完成 OCR 与 PII 脱敏，所有法定死线与案件归属经您确认后单事务双署名入库。")
-                .font(NetlasTheme.TypeScale.bodySmall)
-                .foregroundStyle(NetlasTheme.Text.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
-
-            HStack(spacing: NetlasTheme.Space.s8) {
-                Button("选择文件…") {
-                    pickFilesForIngestion()
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("粘贴剪贴板截图/文本 (⌥⌘V)") {
-                    store.ingestPasteboardWithAI(lockingProjectID: controller.lockedProjectID)
-                }
-                .buttonStyle(.bordered)
+            if controller.isProcessing {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("正在本地解析并执行 AI 结构化提取…")
+                    .font(NetlasTheme.TypeScale.bodyMedium)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+            } else {
+                Image(systemName: "checkmark.seal")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+                Text("暂无待审核入库提案")
+                    .font(NetlasTheme.TypeScale.bodyMedium)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                Text("继续向窗口任意位置拖入文本、截图或文档，松手即刻自动识别。")
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1173,7 +1222,30 @@ struct AIWorkbenchSheet: View {
             .padding(.horizontal, NetlasTheme.Space.s16)
             .padding(.vertical, NetlasTheme.Space.s12)
         }
-        .background(NetlasTheme.Surface.headerBar)
+        .background(NetlasTheme.Surface.headerBar.opacity(0.65))
+    }
+
+    // MARK: - Actions
+
+    private func submitQuickText() {
+        let draft = quickTextDraft
+        if store.ingestDirectText(draft, lockingProjectID: controller.lockedProjectID) {
+            quickTextDraft = ""
+        }
+    }
+
+    private func openAISettings() {
+        store.workspaceSettingsTab = 4
+        store.showWorkspaceSettings = true
+        NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible })?.makeKeyAndOrderFront(nil)
+    }
+
+    private func closeWorkbench() {
+        if let onRequestClose {
+            onRequestClose()
+        } else {
+            dismiss()
+        }
     }
 
     private func bindingForProposal(id: UUID) -> Binding<AIExtractionProposal>? {
@@ -1240,7 +1312,7 @@ struct AIWorkbenchSheet: View {
         switch controller.commitApprovedProposals() {
         case .success(let report):
             if controller.proposals.isEmpty && report.noticeDrafts.isEmpty {
-                dismiss()
+                closeWorkbench()
             }
         case .failure(let error):
             commitErrorMessage = error.localizedDescription

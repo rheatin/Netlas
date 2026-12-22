@@ -2454,7 +2454,7 @@ private struct SidebarActiveCaseRow: View {
         .onHover { isHovered = $0 }
         .help(rowHelpText)
         .draggable(project.id.uuidString)
-        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isDropTargeted) { providers in
+        .onDrop(of: AppStore.aiAcceptedDropTypes, isTargeted: $isDropTargeted) { providers in
             onDropFiles(providers)
         }
         .contextMenu {

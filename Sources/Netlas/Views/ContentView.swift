@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// 主界面：NavigationSplitView（侧栏 + 内容区 + Inspector）。
 /// 视图切换用顶部工具栏 segmented control；上次视图与窗口大小用 @AppStorage 记住。
@@ -15,6 +16,9 @@ struct ContentView: View {
     @State private var dismissedUpdateVersion: String?
     @State private var showUpdateToast = false
     @State private var onboardingAnchors: [String: CGRect] = [:]
+    @State private var aiFloatingPanel = AIFloatingPanelController()
+    @State private var isGlobalAIDropTargeted = false
+    @State private var hostWindow: NSWindow?
     /// 窗口尺寸保存的防抖任务（拖动改尺寸时只在停稳后写一次，见 saveWindowSize）。
     @State private var windowSizeSaveTask: Task<Void, Never>?
     @AppStorage(OnboardingTourStorage.versionKey) private var onboardingVersion = 0
@@ -96,7 +100,11 @@ struct ContentView: View {
                 }
                 .clipped()
                 .ignoresSafeArea(.container, edges: .top)
-                .background(WindowConfigurator())
+                .background(WindowConfigurator(onResolveWindow: { window in
+                    if hostWindow !== window {
+                        hostWindow = window
+                    }
+                }))
 
                 // 闹钟 / 安全提示浮层：紧贴浮动工具栏下方，不再挤压顶栏或形成不透明色块。
                 DetailTopBanners(
@@ -105,7 +113,17 @@ struct ContentView: View {
                 )
                 .padding(.top, NetlasTheme.Layout.floatingToolbarHeight)
                 .zIndex(5)
+
+                if isGlobalAIDropTargeted {
+                    ambientAIDropOverlay
+                        .transition(.opacity)
+                        .zIndex(45)
+                }
             }
+            .onDrop(of: AppStore.aiAcceptedDropTypes, isTargeted: $isGlobalAIDropTargeted) { providers in
+                store.handleAIDrop(providers: providers, lockingProjectID: store.focusedProjectID)
+            }
+            .animation(NetlasTheme.Motion.hover, value: isGlobalAIDropTargeted)
             .overlay(alignment: .bottomTrailing) {
                 let updateInfo = activeUpdateInfo
                 Group {
@@ -266,7 +284,13 @@ struct ContentView: View {
                 )
             }
             consumeRequestedView()
+            if store.isAIWorkbenchPresented {
+                aiFloatingPanel.present(store: store, updater: updater, anchorWindow: hostWindow)
+            }
             if store.didFallbackToSeed { showSeedAlert = true }
+        }
+        .onDisappear {
+            aiFloatingPanel.dismiss()
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
             saveWindowSize(newSize)
@@ -284,9 +308,12 @@ struct ContentView: View {
         .sheet(item: $bindableStore.pendingLedgerImport) { payload in
             CaseLedgerImportSheet(store: store, payload: payload)
         }
-        .sheet(isPresented: $bindableStore.isAIWorkbenchPresented) {
-            AIWorkbenchSheet(store: store)
-                .environmentObject(updater)
+        .onChange(of: store.isAIWorkbenchPresented) { _, presented in
+            if presented {
+                aiFloatingPanel.present(store: store, updater: updater, anchorWindow: hostWindow)
+            } else {
+                aiFloatingPanel.dismiss()
+            }
         }
         .onChange(of: store.safetyBannerMessage) { _, _ in
             safetyBannerDismissed = false
@@ -340,6 +367,43 @@ struct ContentView: View {
         .onPreferenceChange(OnboardingTourAnchorKey.self) { anchors in
             onboardingAnchors = anchors
         }
+    }
+
+    private var ambientAIDropOverlay: some View {
+        let focusedProject = store.focusedProjectID.flatMap { store.project(with: $0) }
+        let caption = focusedProject.map { "松手即由 AI 识别并归入「\($0.name)」" }
+            ?? "松手即由 AI 自动识别 · 文本 / 截图 / 文档"
+
+        return ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.accentColor.opacity(0.04))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.68), lineWidth: 2)
+                }
+                .padding(8)
+
+            HStack(spacing: NetlasTheme.Space.s8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(caption)
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.75)
+            }
+            .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+            .padding(.top, NetlasTheme.Layout.floatingToolbarHeight + 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
     }
 
     /// 视图注册唯一入口：新增视图在这里加一分支（见 AppView.swift）。
@@ -635,6 +699,8 @@ private struct DetailTopBanners: View {
 
 /// 把窗口标题栏配置为透明、无分隔线、内容延伸至标题栏下方（macOS 26 Liquid Glass 浮动工具栏）。
 private struct WindowConfigurator: NSViewRepresentable {
+    var onResolveWindow: ((NSWindow) -> Void)? = nil
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async { configureIfNeeded(view.window) }
@@ -651,6 +717,7 @@ private struct WindowConfigurator: NSViewRepresentable {
 
     private func configureIfNeeded(_ window: NSWindow?) {
         guard let window else { return }
+        onResolveWindow?(window)
         if !window.titlebarAppearsTransparent {
             window.titlebarAppearsTransparent = true
         }

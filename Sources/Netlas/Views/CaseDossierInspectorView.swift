@@ -137,7 +137,7 @@ struct CaseDossierInspectorView: View {
                     .allowsHitTesting(false)
             }
         }
-        .onDrop(of: [.fileURL, .pdf, .png, .jpeg, .tiff, .image], isTargeted: $isAIDropTargeted) { providers in
+        .onDrop(of: AppStore.aiAcceptedDropTypes, isTargeted: $isAIDropTargeted) { providers in
             store.handleAIDrop(providers: providers, lockingProjectID: project.id)
         }
     }

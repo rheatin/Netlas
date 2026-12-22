@@ -8375,6 +8375,68 @@ private func runSection41GlobalFilterAndSteppedViewportChecks(
     check("41.3e filterByPerson 清空冲突旧筛选，在办人员保持 .allActive，仅涉归档人员自动切为 .includingArchived 且 scopedProjects 非空",
           activePersonFilterOK && archivedOnlyFilterOK)
 
+    // 41.3f 诉讼身份（PartyRole）多选筛选：按 effectivePartyRole 匹配（双边案件不误命中对端身份）、摘要与计数/哈希联动
+    let roleOurSide = Person(name: "我方公司", kind: .legalEntity)
+    let roleOpposingSide = Person(name: "对方公司", kind: .legalEntity)
+    let cBilateralDefendant = Project(
+        name: "双边被诉案", color: .pink,
+        parties: [
+            PartyReference(personId: roleOpposingSide.id, role: .plaintiff, side: .opposing),
+            PartyReference(personId: roleOurSide.id, role: .defendant, side: .ours),
+        ],
+        caseStatus: .active
+    )
+    let cPlaintiffCase = Project(
+        name: "原告主诉案", color: .blue,
+        parties: [
+            PartyReference(personId: roleOurSide.id, role: .plaintiff, side: .ours),
+            PartyReference(personId: roleOpposingSide.id, role: .defendant, side: .opposing),
+        ],
+        caseStatus: .active
+    )
+    let cApplicantCase = Project(
+        name: "申请人仲裁案", color: .teal,
+        parties: [PartyReference(personId: roleOurSide.id, role: .applicant, side: .ours)],
+        caseStatus: .monitoring
+    )
+    let cUnassignedRoleCase = Project(
+        name: "未定身份案", color: .orange,
+        caseStatus: .active
+    )
+    let s41RoleStore = AppStore(
+        store: JSONFileStore(fileURL: tmp.appendingPathComponent("s41f-party-role.json")),
+        initialDataOverride: AppData(
+            projects: [cBilateralDefendant, cPlaintiffCase, cApplicantCase, cUnassignedRoleCase],
+            nodes: [],
+            persons: [roleOurSide, roleOpposingSide]
+        )
+    )
+    let hashEmptyRoles = s41RoleStore.layoutScopeHash
+    s41RoleStore.caseFilter = SidebarCaseFilter(partyRoles: [.defendant])
+    let defMatched = Set(s41RoleStore.scopedProjects.map(\.id))
+    let hashDef = s41RoleStore.layoutScopeHash
+    s41RoleStore.caseFilter = SidebarCaseFilter(partyRoles: [.plaintiff])
+    let plfMatched = Set(s41RoleStore.scopedProjects.map(\.id))
+    s41RoleStore.caseFilter = SidebarCaseFilter(partyRoles: [.defendant, .applicant])
+    let multiMatched = Set(s41RoleStore.scopedProjects.map(\.id))
+    let hashMulti = s41RoleStore.layoutScopeHash
+    let twoRoleSummary = s41RoleStore.caseFilter.summaryParts
+    let twoRoleCount = s41RoleStore.caseFilter.activePopoverCriteriaCount
+    let twoRoleHasCriteria = s41RoleStore.caseFilter.hasFilterCriteria
+    s41RoleStore.caseFilter = SidebarCaseFilter(partyRoles: [.plaintiff, .defendant, .applicant])
+    let threeRoleSummary = s41RoleStore.caseFilter.summaryParts
+    check("41.3f SidebarCaseFilter.partyRoles 按 effectivePartyRole 多选并集过滤（双边案不误命中对端）、更新计数/摘要与 layoutScopeHash",
+          cBilateralDefendant.effectivePartyRole == .defendant
+          && defMatched == Set([cBilateralDefendant.id])
+          && plfMatched == Set([cPlaintiffCase.id])
+          && !plfMatched.contains(cBilateralDefendant.id)
+          && multiMatched == Set([cBilateralDefendant.id, cApplicantCase.id])
+          && twoRoleCount == 1
+          && twoRoleHasCriteria
+          && twoRoleSummary.contains("被告/申请人")
+          && threeRoleSummary.contains("原告 等 3 身份")
+          && Set([hashEmptyRoles, hashDef, hashMulti]).count == 3)
+
     // 41.4 150 轮 SplitMix64 属性测试：随机跨年分布下 earlierStep / laterStep 单调性与必然终止
     let baseEpoch = d(2020, 1, 1, hour: 0)
     checkProperty("41.4 150 轮随机跨年时间轴步进导航：earlierStep/laterStep 单调性、极值有序性与有界终止", seed: 0x4104_2026, trials: 150) { rng, trial in

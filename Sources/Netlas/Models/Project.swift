@@ -78,7 +78,7 @@ enum RGBHex {
 
 /// 当事人诉讼地位（法律模板）：单选，与归属正交。
 /// 第三人暂不区分有无独立请求权，保持单项，避免过度建模。
-enum PartyRole: String, Codable, CaseIterable, Identifiable {
+enum PartyRole: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case plaintiff
     case defendant
     case thirdParty
@@ -498,6 +498,8 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     var personIDs: Set<UUID> = []
     /// 案件状态筛选（默认全部在办，即在办 + 履行监控中，不含已结归档）。
     var statusFilter: CaseStatusFilter = .allActive
+    /// 诉讼身份多选筛选（空表示不限；非空时按 `project.effectivePartyRole` 取并集匹配）。
+    var partyRoles: Set<PartyRole> = []
 
     var trimmedSearch: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -507,10 +509,11 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         hasFilterCriteria || !selectedProjectIDs.isEmpty
     }
 
-    /// 统一筛选弹窗内启用的非默认维度数（时间、人员、状态、单位、项目、阶段各计 1 维）。
+    /// 统一筛选弹窗内启用的非默认维度数（时间、身份、人员、状态、单位、项目、阶段各计 1 维）。
     var activePopoverCriteriaCount: Int {
         var count = 0
         if timePreset != .all { count += 1 }
+        if !partyRoles.isEmpty { count += 1 }
         if !personIDs.isEmpty { count += 1 }
         if statusFilter != .allActive { count += 1 }
         if unit != nil { count += 1 }
@@ -519,7 +522,7 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         return count
     }
 
-    /// 关键词、单位、阶段、业务项目、仅待办、时间、人员与状态是否至少有一项启用。多选集合不算筛选条件。
+    /// 关键词、单位、阶段、业务项目、仅待办、时间、人员、身份与状态是否至少有一项启用。多选集合不算筛选条件。
     var hasFilterCriteria: Bool {
         !trimmedSearch.isEmpty
             || unit != nil
@@ -527,6 +530,7 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
             || businessProject != nil
             || onlyWithActionableNodes
             || timePreset != .all
+            || !partyRoles.isEmpty
             || !personIDs.isEmpty
             || statusFilter != .allActive
     }
@@ -650,6 +654,14 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
                 parts.append("\(first) 等 \(personIDs.count) 人")
             } else {
                 parts.append("\(personIDs.count) 位人员")
+            }
+        }
+        if !partyRoles.isEmpty {
+            let ordered = PartyRole.allCases.filter { partyRoles.contains($0) }
+            if ordered.count <= 2 {
+                parts.append(ordered.map(\.label).joined(separator: "/"))
+            } else {
+                parts.append("\(ordered[0].label) 等 \(ordered.count) 身份")
             }
         }
         if let unit {

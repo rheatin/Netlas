@@ -1321,6 +1321,7 @@ final class AppStore {
         hasher.combine(caseFilter.customEndDate)
         hasher.combine(caseFilter.personIDs)
         hasher.combine(caseFilter.statusFilter)
+        hasher.combine(PartyRole.allCases.filter { caseFilter.partyRoles.contains($0) })
         return hasher.finalize()
     }
 
@@ -1838,6 +1839,14 @@ final class AppStore {
             let matchesParty = project.parties.contains { caseFilter.personIDs.contains($0.personId) }
             let matchesHandler = project.handlers.contains { caseFilter.personIDs.contains($0.personId) }
             guard matchesParty || matchesHandler else { return false }
+        }
+
+        if !caseFilter.partyRoles.isEmpty {
+            if let role = project.effectivePartyRole, caseFilter.partyRoles.contains(role) {
+                // matched
+            } else {
+                return false
+            }
         }
 
         if caseFilter.timePreset != .all {

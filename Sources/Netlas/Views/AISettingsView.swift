@@ -1,8 +1,18 @@
 import SwiftUI
 
 struct AISettingsView: View {
+    private enum FieldFocus: Hashable {
+        case quickURL
+        case quickKey
+        case endpointName
+        case endpointURL
+        case apiKey
+        case customModel
+    }
+
     let store: AppStore
 
+    @State private var showAddEndpointBar = false
     @State private var quickURLDraft = ""
     @State private var quickKeyDraft = ""
     @State private var apiKeyDraft = ""
@@ -10,6 +20,7 @@ struct AISettingsView: View {
     @State private var isProbing = false
     @State private var probeStatusMessage: String?
     @State private var probeStatusIsError = false
+    @FocusState private var focusedField: FieldFocus?
 
     @State private var editingRoleProfile: AIRoleProfile?
     @State private var isCreatingNewRole = false
@@ -23,12 +34,12 @@ struct AISettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
-                quickAddEndpointCard
-                endpointEditorCard
-                roleProfilesCard
+            VStack(alignment: .leading, spacing: 20) {
+                endpointSection
+                roleGallerySection
             }
-            .padding(20)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
         }
         .onAppear {
             syncAPIKeyDraft()
@@ -75,89 +86,62 @@ struct AISettingsView: View {
         }
     }
 
-    private var quickAddEndpointCard: some View {
-        let trimmedQuickURL = quickURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detection = trimmedQuickURL.isEmpty
-            ? nil
-            : AIEndpointDetector.detect(from: trimmedQuickURL, apiKeyHint: quickKeyDraft.trimmedNonEmpty)
+    // MARK: - Unified Endpoint Section
 
-        return aiCard(title: "快速添加或更新 AI 服务端点", systemImage: "wand.and.stars") {
-            Text("粘贴任意地址（OpenAI、Anthropic、DeepSeek、Ollama、LM Studio 或自定义代理），自动识别协议与隐私建议。")
-                .font(NetlasTheme.TypeScale.captionRegular)
-                .foregroundStyle(NetlasTheme.Text.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var endpointSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: NetlasTheme.Space.s8) {
+                Text("AI 服务端点")
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .padding(.leading, 4)
 
-            HStack(spacing: NetlasTheme.Space.s8) {
-                TextField(
-                    "https://api.openai.com、https://api.anthropic.com 或 http://localhost:11434",
-                    text: $quickURLDraft
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(NetlasTheme.TypeScale.bodySmall)
+                Spacer()
 
-                Button("添加 / 更新") {
-                    let saved = profileStore.upsertEndpointFromURL(
-                        trimmedQuickURL,
-                        apiKey: quickKeyDraft.trimmedNonEmpty
-                    )
-                    quickURLDraft = ""
-                    quickKeyDraft = ""
-                    apiKeyDraft = profileStore.apiKey(for: saved.id) ?? ""
-                    probeStatusMessage = "已保存端点「\(saved.name)」，点击下方「探测连接并拉取模型」验证连通性。"
-                    probeStatusIsError = false
+                Button {
+                    withAnimation(NetlasTheme.Motion.snap) {
+                        showAddEndpointBar.toggle()
+                    }
+                    if showAddEndpointBar {
+                        focusedField = .quickURL
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showAddEndpointBar ? "xmark" : "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(showAddEndpointBar ? "收起" : "新增端点")
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(trimmedQuickURL.isEmpty)
+                .buttonStyle(NetlasInteractiveButtonStyle(
+                    role: showAddEndpointBar ? .ghost : .accent,
+                    shape: .capsule,
+                    horizontalPadding: 10,
+                    verticalPadding: 4
+                ))
             }
 
-            if let detection {
-                HStack(spacing: NetlasTheme.Space.s6) {
-                    NetlasPill(
-                        text: detection.vendorLabel,
-                        style: .tone(NetlasTheme.Semantic.info),
-                        size: .compact,
-                        systemImage: "sparkles"
-                    )
-                    NetlasPill(
-                        text: detection.protocolKind.label,
-                        style: .subtle,
-                        size: .compact
-                    )
-                    NetlasPill(
-                        text: "建议：\(detection.suggestedPrivacyMode.shortBadge)",
-                        style: .tone(privacyTone(for: detection.suggestedPrivacyMode)),
-                        size: .compact,
-                        systemImage: detection.suggestedPrivacyMode == .localOffline ? "lock.shield.fill" : "shield.lefthalf.filled"
-                    )
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-    }
-
-    private var endpointEditorCard: some View {
-        aiCard(title: "当前 AI 端点与模型配置", systemImage: "server.rack") {
             if !profileStore.endpoints.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: NetlasTheme.Space.s6) {
+                    HStack(spacing: 6) {
                         ForEach(profileStore.endpoints) { ep in
                             let isSelected = ep.id == activeEndpoint?.id
                             Button {
                                 profileStore.activeEndpointID = ep.id
                             } label: {
-                                HStack(spacing: NetlasTheme.Space.s4) {
+                                HStack(spacing: 6) {
                                     Circle()
                                         .fill(privacyTone(for: ep.privacyMode).foreground)
                                         .frame(width: 6, height: 6)
                                     Text(ep.name)
                                         .font(NetlasTheme.TypeScale.caption.weight(isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? Color.accentColor : NetlasTheme.Text.primary)
                                         .lineLimit(1)
                                 }
-                                .padding(.horizontal, NetlasTheme.Space.s8)
-                                .padding(.vertical, 4)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
                                 .background(
-                                    isSelected ? Color.accentColor.opacity(0.16) : NetlasTheme.Control.fill,
+                                    isSelected ? Color.accentColor.opacity(0.14) : NetlasTheme.Surface.surfaceRaised,
                                     in: Capsule()
                                 )
                                 .overlay {
@@ -170,232 +154,461 @@ struct AISettingsView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.vertical, 1)
                 }
             }
 
+            if showAddEndpointBar {
+                inlineAddEndpointCard
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             if let endpoint = activeEndpoint {
-                Divider().opacity(0.45)
-
-                VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
-                    HStack(spacing: NetlasTheme.Space.s8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("端点名称")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("端点显示名称", text: endpointBinding(\.name, fallback: endpoint))
-                                .textFieldStyle(.roundedBorder)
-                                .font(NetlasTheme.TypeScale.bodySmall)
-                        }
-                        .frame(maxWidth: 180)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("服务地址 (Base URL)")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("https://api.openai.com/v1", text: endpointBinding(\.baseURL, fallback: endpoint))
-                                .textFieldStyle(.roundedBorder)
-                                .font(NetlasTheme.TypeScale.bodySmall)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("API Key（安全存储于 macOS 钥匙串，不写入 JSON）")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Spacer()
-                            if endpoint.isLoopbackHost && apiKeyDraft.trimmedNonEmpty == nil {
-                                NetlasPill(text: "本地免密钥", style: .tone(NetlasTheme.Semantic.success), size: .compact)
-                            } else if profileStore.apiKey(for: endpoint.id)?.trimmedNonEmpty != nil {
-                                NetlasPill(text: "已存钥匙串", style: .tone(NetlasTheme.Semantic.info), size: .compact, systemImage: "key.fill")
-                            }
-                        }
-
-                        HStack(spacing: NetlasTheme.Space.s6) {
-                            Group {
-                                if showAPIKeyPlaintext {
-                                    TextField("sk-... 或留空（本地模型无需密钥）", text: $apiKeyDraft)
-                                } else {
-                                    SecureField("sk-... 或留空（本地模型无需密钥）", text: $apiKeyDraft)
-                                }
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            .font(NetlasTheme.TypeScale.bodySmall)
-                            .onChange(of: apiKeyDraft) { _, newValue in
-                                profileStore.setAPIKey(newValue.trimmedNonEmpty, for: endpoint.id)
-                            }
-
-                            Button {
-                                showAPIKeyPlaintext.toggle()
-                            } label: {
-                                Image(systemName: showAPIKeyPlaintext ? "eye.slash" : "eye")
-                                    .font(.system(size: 11, weight: .medium))
-                            }
-                            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(NetlasTheme.Radius.sm)))
-                            .help(showAPIKeyPlaintext ? "隐藏密钥" : "显示密钥")
-                        }
-                    }
-
-                    HStack(spacing: NetlasTheme.Space.s8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("接口协议")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("接口协议", selection: protocolBinding) {
-                                ForEach(AIProviderProtocol.allCases) { proto in
-                                    Text(proto.label).tag(proto)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 170)
-                        }
-
-                        Spacer(minLength: NetlasTheme.Space.s4)
-
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text("连通性与模型列表")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            HStack(spacing: NetlasTheme.Space.s6) {
-                                Button {
-                                    runProbe(for: endpoint)
-                                } label: {
-                                    HStack(spacing: NetlasTheme.Space.s4) {
-                                        if isProbing {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                                .scaleEffect(0.7)
-                                        } else {
-                                            Image(systemName: "antenna.radiowaves.left.and.right")
-                                                .font(.system(size: 11, weight: .semibold))
-                                        }
-                                        Text(isProbing ? "正在探测…" : "探测连接并拉取模型")
-                                            .font(NetlasTheme.TypeScale.bodySmallMedium)
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(isProbing || endpoint.baseURL.trimmedNonEmpty == nil)
-
-                                if profileStore.endpoints.count > 1 {
-                                    Button {
-                                        profileStore.removeEndpoint(id: endpoint.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 11, weight: .medium))
-                                    }
-                                    .buttonStyle(NetlasInteractiveButtonStyle(role: .destructiveGhost, shape: .circle, horizontalPadding: 5, verticalPadding: 5))
-                                    .help("删除当前端点")
-                                }
-                            }
-                        }
-                    }
-
-                    if let probeStatusMessage {
-                        let tone = probeStatusIsError ? NetlasTheme.Semantic.overdue : NetlasTheme.Semantic.success
-                        HStack(alignment: .top, spacing: NetlasTheme.Space.s6) {
-                            Image(systemName: probeStatusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(tone.foreground)
-                                .padding(.top, 1)
-                            Text(probeStatusMessage)
-                                .font(NetlasTheme.TypeScale.captionRegular)
-                                .foregroundStyle(tone.foreground)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                        .padding(NetlasTheme.Space.s8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(tone.background, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                                .strokeBorder(tone.border, lineWidth: 0.75)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("识别模型")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Spacer()
-                            if !endpoint.discoveredModels.isEmpty {
-                                Text("已发现 \(endpoint.discoveredModels.count) 个模型")
-                                    .font(NetlasTheme.TypeScale.captionCompact)
-                                    .netlasNumeric()
-                                    .foregroundStyle(NetlasTheme.Text.tertiary)
-                            }
-                        }
-
-                        HStack(spacing: NetlasTheme.Space.s8) {
-                            if !endpoint.discoveredModels.isEmpty {
-                                Picker("已探测模型", selection: discoveredModelPickerBinding(for: endpoint)) {
-                                    Text("选择已发现模型…").tag("")
-                                    ForEach(endpoint.discoveredModels, id: \.self) { model in
-                                        Text(model).tag(model)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(maxWidth: 230)
-                            }
-
-                            TextField(
-                                "自定义模型 ID（如 gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:14b）",
-                                text: endpointBinding(\.selectedModel, fallback: endpoint)
-                            )
-                            .textFieldStyle(.roundedBorder)
-                            .font(NetlasTheme.TypeScale.bodySmall)
-                        }
-                    }
-
-                    Toggle(isOn: endpointBinding(\.supportsVision, fallback: endpoint)) {
-                        Text("模型支持多模态视觉（允许在隐私策略许可时直接识别截图/扫描件原图）")
-                            .font(NetlasTheme.TypeScale.bodySmall)
-                    }
-
-                    HStack(spacing: NetlasTheme.Space.s12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("数据隐私边界")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("数据隐私边界", selection: endpointBinding(\.privacyMode, fallback: endpoint)) {
-                                ForEach(AIPrivacyMode.allCases) { mode in
-                                    Text(mode.label).tag(mode)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("默认思考深度")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("默认思考深度", selection: endpointBinding(\.reasoningBudget, fallback: endpoint)) {
-                                ForEach(AIReasoningBudget.allCases) { budget in
-                                    Text(budget.label).tag(budget)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-
-                    Text(privacyDescription(for: endpoint.privacyMode))
-                        .font(NetlasTheme.TypeScale.captionRegular)
-                        .foregroundStyle(NetlasTheme.Text.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                NetlasSettingsGroupCard {
+                    endpointNameAndURLRow(endpoint)
+                    rowDivider
+                    endpointProtocolRow
+                    rowDivider
+                    endpointAPIKeyRow(endpoint)
+                    rowDivider
+                    endpointModelAndProbeRow(endpoint)
+                    rowDivider
+                    endpointVisionRow(endpoint)
+                    rowDivider
+                    endpointPrivacyGridRow(endpoint)
+                    rowDivider
+                    endpointReasoningRow(endpoint)
                 }
             }
         }
     }
 
-    private var roleProfilesCard: some View {
+    private var inlineAddEndpointCard: some View {
+        let trimmedQuickURL = quickURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let detection = trimmedQuickURL.isEmpty
+            ? nil
+            : AIEndpointDetector.detect(from: trimmedQuickURL, apiKeyHint: quickKeyDraft.trimmedNonEmpty)
+
+        return NetlasSettingsGroupCard(contentPadding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    NetlasSettingsInputBox(isFocused: focusedField == .quickURL) {
+                        TextField(
+                            "粘贴 OpenAI / Claude / DeepSeek / Ollama 链接…",
+                            text: $quickURLDraft
+                        )
+                        .textFieldStyle(.plain)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .focused($focusedField, equals: .quickURL)
+                    }
+
+                    Button("保存并自动探测") {
+                        let saved = profileStore.upsertEndpointFromURL(
+                            trimmedQuickURL,
+                            apiKey: quickKeyDraft.trimmedNonEmpty
+                        )
+                        quickURLDraft = ""
+                        quickKeyDraft = ""
+                        apiKeyDraft = profileStore.apiKey(for: saved.id) ?? ""
+                        withAnimation(NetlasTheme.Motion.snap) {
+                            showAddEndpointBar = false
+                        }
+                        runProbe(for: saved)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(trimmedQuickURL.isEmpty)
+                }
+
+                NetlasSettingsInputBox(isFocused: focusedField == .quickKey) {
+                    SecureField("可选 API Key（本机 Ollama 可留空）", text: $quickKeyDraft)
+                        .textFieldStyle(.plain)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .focused($focusedField, equals: .quickKey)
+                }
+
+                if let detection {
+                    HStack(spacing: 6) {
+                        NetlasPill(
+                            text: detection.vendorLabel,
+                            style: .tone(NetlasTheme.Semantic.info),
+                            size: .compact,
+                            systemImage: "sparkles"
+                        )
+                        NetlasPill(
+                            text: shortProtocolTitle(detection.protocolKind),
+                            style: .subtle,
+                            size: .compact
+                        )
+                        NetlasPill(
+                            text: "建议：\(detection.suggestedPrivacyMode.shortBadge)",
+                            style: .tone(privacyTone(for: detection.suggestedPrivacyMode)),
+                            size: .compact,
+                            systemImage: detection.suggestedPrivacyMode == .localOffline
+                                ? "lock.shield.fill"
+                                : "shield.lefthalf.filled"
+                        )
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private func endpointNameAndURLRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("端点名称")
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                NetlasSettingsInputBox(isFocused: focusedField == .endpointName) {
+                    TextField("显示名称", text: endpointBinding(\.name, fallback: endpoint))
+                        .textFieldStyle(.plain)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .focused($focusedField, equals: .endpointName)
+                }
+            }
+            .frame(width: 158)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("服务地址 (Base URL)")
+                    .font(NetlasTheme.TypeScale.caption)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                NetlasSettingsInputBox(isFocused: focusedField == .endpointURL) {
+                    TextField("https://api.openai.com/v1", text: endpointBinding(\.baseURL, fallback: endpoint))
+                        .textFieldStyle(.plain)
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                        .focused($focusedField, equals: .endpointURL)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var endpointProtocolRow: some View {
+        HStack(spacing: 12) {
+            Text("协议类型")
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
+
+            Spacer(minLength: 8)
+
+            CapsuleSegmentedPicker(
+                items: AIProviderProtocol.allCases.map {
+                    .init(value: $0, title: shortProtocolTitle($0))
+                },
+                selection: protocolBinding
+            )
+            .padding(2)
+            .background(NetlasTheme.Control.fill, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func endpointAPIKeyRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("API Key")
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+
+                if endpoint.isLoopbackHost && apiKeyDraft.trimmedNonEmpty == nil {
+                    NetlasPill(text: "本机服务通常无需密钥", style: .tone(NetlasTheme.Semantic.success), size: .compact)
+                } else if profileStore.apiKey(for: endpoint.id)?.trimmedNonEmpty != nil {
+                    NetlasPill(text: "已存钥匙串", style: .tone(NetlasTheme.Semantic.info), size: .compact, systemImage: "key.fill")
+                } else {
+                    Text("安全保存于 macOS 钥匙串")
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                }
+
+                Spacer()
+            }
+
+            HStack(spacing: 6) {
+                NetlasSettingsInputBox(isFocused: focusedField == .apiKey) {
+                    Group {
+                        if showAPIKeyPlaintext {
+                            TextField(
+                                endpoint.isLoopbackHost ? "留空即可（本地回环服务免密钥）" : "sk-...",
+                                text: $apiKeyDraft
+                            )
+                        } else {
+                            SecureField(
+                                endpoint.isLoopbackHost ? "留空即可（本地回环服务免密钥）" : "sk-...",
+                                text: $apiKeyDraft
+                            )
+                        }
+                    }
+                    .textFieldStyle(.plain)
+                    .font(NetlasTheme.TypeScale.bodySmall)
+                    .focused($focusedField, equals: .apiKey)
+                    .onChange(of: apiKeyDraft) { _, newValue in
+                        profileStore.setAPIKey(newValue.trimmedNonEmpty, for: endpoint.id)
+                    }
+                }
+
+                Button {
+                    showAPIKeyPlaintext.toggle()
+                } label: {
+                    Image(systemName: showAPIKeyPlaintext ? "eye.slash" : "eye")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(8), horizontalPadding: 6, verticalPadding: 5))
+                .help(showAPIKeyPlaintext ? "隐藏密钥" : "显示密钥")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func endpointModelAndProbeRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("模型与连通性")
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+
+                if !endpoint.discoveredModels.isEmpty {
+                    NetlasPill(
+                        text: "已发现 \(endpoint.discoveredModels.count) 个模型",
+                        style: .subtle,
+                        size: .compact,
+                        numeric: true
+                    )
+                }
+
+                Spacer()
+
+                Button {
+                    runProbe(for: endpoint)
+                } label: {
+                    HStack(spacing: 5) {
+                        if isProbing {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.65)
+                        } else {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(isProbing ? "正在探测…" : "探测模型")
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .accent, shape: .capsule, horizontalPadding: 10, verticalPadding: 4))
+                .disabled(isProbing || endpoint.baseURL.trimmedNonEmpty == nil)
+
+                if profileStore.endpoints.count > 1 {
+                    Button {
+                        profileStore.removeEndpoint(id: endpoint.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .destructiveGhost, shape: .circle, horizontalPadding: 5, verticalPadding: 5))
+                    .help("删除当前端点")
+                }
+            }
+
+            HStack(spacing: 8) {
+                if !endpoint.discoveredModels.isEmpty {
+                    Picker("已探测模型", selection: discoveredModelPickerBinding(for: endpoint)) {
+                        Text("选择已发现模型…").tag("")
+                        ForEach(endpoint.discoveredModels, id: \.self) { model in
+                            Text(model).tag(model)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 190)
+                }
+
+                NetlasSettingsInputBox(isFocused: focusedField == .customModel) {
+                    TextField(
+                        "模型 ID（如 gpt-4o-mini / claude-sonnet-4-5 / qwen2.5:14b）",
+                        text: endpointBinding(\.selectedModel, fallback: endpoint)
+                    )
+                    .textFieldStyle(.plain)
+                    .font(NetlasTheme.TypeScale.bodySmall)
+                    .focused($focusedField, equals: .customModel)
+                }
+            }
+
+            if let probeStatusMessage {
+                let tone = probeStatusIsError ? NetlasTheme.Semantic.overdue : NetlasTheme.Semantic.success
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: probeStatusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tone.foreground)
+                        .padding(.top, 1)
+                    Text(probeStatusMessage)
+                        .font(NetlasTheme.TypeScale.captionRegular)
+                        .foregroundStyle(tone.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(tone.background, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(tone.border, lineWidth: 0.75)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private func endpointVisionRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("视觉多模态")
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                Text("允许在隐私策略许可时直接识别截图、印章与扫描件原图")
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: endpointBinding(\.supportsVision, fallback: endpoint))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func endpointPrivacyGridRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("隐私边界")
+                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                .foregroundStyle(NetlasTheme.Text.primary)
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                ],
+                spacing: 8
+            ) {
+                ForEach(AIPrivacyMode.allCases) { mode in
+                    privacyOptionTile(mode: mode, isSelected: endpoint.privacyMode == mode) {
+                        var updated = endpoint
+                        updated.privacyMode = mode
+                        profileStore.updateEndpoint(updated)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private func privacyOptionTile(
+        mode: AIPrivacyMode,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let tone = privacyTone(for: mode)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+        return Button(action: action) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: privacyIcon(for: mode))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isSelected ? tone.foreground : NetlasTheme.Text.secondary)
+                    .frame(width: 18, height: 18)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(privacyTileTitle(for: mode))
+                            .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                            .foregroundStyle(isSelected ? tone.foreground : NetlasTheme.Text.primary)
+                        Spacer(minLength: 0)
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(tone.foreground)
+                        }
+                    }
+                    Text(privacyTileSummary(for: mode))
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? tone.background : NetlasTheme.Surface.surfaceSubtle.opacity(0.65),
+                in: shape
+            )
+            .overlay {
+                shape.strokeBorder(
+                    isSelected ? tone.border : NetlasTheme.Stroke.subtle,
+                    lineWidth: isSelected ? 1.25 : 0.75
+                )
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func endpointReasoningRow(_ endpoint: AIProviderEndpointConfig) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("思考深度")
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+                    .foregroundStyle(NetlasTheme.Text.primary)
+                Text("简单台账建议极速关闭，复杂交叉核销可选轻量或标准推理")
+                    .font(NetlasTheme.TypeScale.captionRegular)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            CapsuleSegmentedPicker(
+                items: AIReasoningBudget.allCases.map {
+                    .init(value: $0, title: shortReasoningTitle($0))
+                },
+                selection: endpointBinding(\.reasoningBudget, fallback: endpoint)
+            )
+            .padding(2)
+            .background(NetlasTheme.Control.fill, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Multi-Role Gallery Section
+
+    private var roleGallerySection: some View {
         @Bindable var bindableProfileStore = profileStore
 
-        return aiCard(title: "多角色 AI 助理档案（双署名审计来源）", systemImage: "person.3.sequence.fill") {
-            HStack(spacing: NetlasTheme.Space.s8) {
-                Toggle("按文档类型自动匹配专职 AI 角色", isOn: $bindableProfileStore.autoRouteRoles)
-                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: NetlasTheme.Space.s8) {
+                Text("AI 专职角色")
+                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
+                    .foregroundStyle(NetlasTheme.Text.secondary)
+                    .padding(.leading, 4)
+
                 Spacer()
+
                 Button {
                     isCreatingNewRole = true
                     editingRoleProfile = AIRoleProfile(
@@ -410,156 +623,154 @@ struct AISettingsView: View {
                         isEnabled: true
                     )
                 } label: {
-                    Label("新建 AI 角色", systemImage: "plus")
-                        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("新建角色")
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                    }
                 }
-                .controlSize(.small)
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .capsule, horizontalPadding: 10, verticalPadding: 4))
             }
 
-            Text("每位 AI 角色拥有独立的系统提示词、实体写入权限与可选模型覆盖，确认入库时与人工操作人共同写入防篡改审计链。")
-                .font(NetlasTheme.TypeScale.captionRegular)
-                .foregroundStyle(NetlasTheme.Text.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            NetlasSettingsGroupCard {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("按文档类型自动匹配角色")
+                            .font(NetlasTheme.TypeScale.bodySmallMedium)
+                            .foregroundStyle(NetlasTheme.Text.primary)
+                        Text("自动根据文书类型分派最合适的专职助理，确认入库时与人工操作人双署名写入审计链。")
+                            .font(NetlasTheme.TypeScale.captionRegular)
+                            .foregroundStyle(NetlasTheme.Text.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: $bindableProfileStore.autoRouteRoles)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+            }
 
-            VStack(spacing: NetlasTheme.Space.s6) {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10),
+                ],
+                spacing: 10
+            ) {
                 ForEach(profileStore.roleProfiles) { role in
-                    roleProfileRow(role)
+                    roleGalleryTile(role)
                 }
             }
         }
     }
 
-    private func roleProfileRow(_ role: AIRoleProfile) -> some View {
+    private func roleGalleryTile(_ role: AIRoleProfile) -> some View {
         let tint = operatorAvatarColor(hex: role.avatarColorHex)
-        let overrideEndpointName = role.preferredEndpointID.flatMap { id in
-            profileStore.endpoints.first(where: { $0.id == id })?.name
-        }
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let scopeLabels = role.allowedEntityTypes
+            .map { $0.displayName(vocabulary: store.vocabulary) }
+            .sorted()
 
-        return HStack(alignment: .center, spacing: NetlasTheme.Space.s8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                    .fill(tint.opacity(0.16))
-                Image(systemName: role.systemImage)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 28, height: 28)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 9) {
+                NetlasSettingsIconBadge(
+                    systemImage: role.systemImage,
+                    tint: tint,
+                    size: 28,
+                    cornerRadius: 7,
+                    symbolSize: 13
+                )
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: NetlasTheme.Space.s4) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(role.name)
                         .font(NetlasTheme.TypeScale.bodySmallSemibold)
                         .foregroundStyle(role.isEnabled ? NetlasTheme.Text.primary : NetlasTheme.Text.tertiary)
-                    NetlasPill(
-                        text: role.roleTitle,
-                        style: .tinted(tint),
-                        size: .compact
-                    )
-                    NetlasPill(
-                        text: role.builtInKind != nil ? "预设" : "自定义",
-                        style: .subtle,
-                        size: .compact
-                    )
-                }
-
-                HStack(spacing: NetlasTheme.Space.s6) {
-                    Text("权限：\(role.allowedEntityTypes.map { $0.displayName() }.sorted().joined(separator: "、"))")
+                        .lineLimit(1)
+                    Text(role.roleTitle)
                         .font(NetlasTheme.TypeScale.captionCompactRegular)
                         .foregroundStyle(NetlasTheme.Text.secondary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                }
 
-                    if let overrideEndpointName {
-                        Text("· 端点：\(overrideEndpointName)")
-                            .font(NetlasTheme.TypeScale.captionCompact)
-                            .foregroundStyle(NetlasTheme.Text.tertiary)
+                Spacer(minLength: 4)
+
+                Toggle("", isOn: Binding(
+                    get: { role.isEnabled },
+                    set: { newVal in
+                        var updated = role
+                        updated.isEnabled = newVal
+                        profileStore.upsertRoleProfile(updated)
                     }
-                    if let modelOverride = role.preferredModelOverride.trimmedNonEmpty {
-                        Text("· 模型：\(modelOverride)")
-                            .font(NetlasTheme.TypeScale.captionCompact)
-                            .foregroundStyle(NetlasTheme.Text.tertiary)
-                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+            }
+
+            HStack(spacing: 4) {
+                ForEach(Array(scopeLabels.prefix(4)), id: \.self) { label in
+                    NetlasPill(text: label, style: .subtle, size: .compact)
+                }
+                if scopeLabels.count > 4 {
+                    NetlasPill(text: "+\(scopeLabels.count - 4)", style: .subtle, size: .compact, numeric: true)
                 }
             }
 
-            Spacer(minLength: NetlasTheme.Space.s4)
+            Divider().opacity(0.4)
 
-            Toggle("", isOn: Binding(
-                get: { role.isEnabled },
-                set: { newVal in
-                    var updated = role
-                    updated.isEnabled = newVal
-                    profileStore.upsertRoleProfile(updated)
+            HStack(spacing: 6) {
+                Text(role.builtInKind != nil ? "内置预设" : "自定义角色")
+                    .font(NetlasTheme.TypeScale.captionCompactRegular)
+                    .foregroundStyle(NetlasTheme.Text.tertiary)
+
+                if let modelOverride = role.preferredModelOverride.trimmedNonEmpty {
+                    Text("· \(modelOverride)")
+                        .font(NetlasTheme.TypeScale.captionCompact)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
 
-            Button("编辑") {
-                isCreatingNewRole = false
-                editingRoleProfile = role
-            }
-            .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(NetlasTheme.Radius.sm)))
-            .font(NetlasTheme.TypeScale.caption)
+                Spacer(minLength: 4)
 
-            if role.builtInKind != nil {
-                Button("恢复预设") {
-                    profileStore.resetBuiltInRoleProfile(id: role.id)
+                if role.builtInKind == nil {
+                    Button {
+                        pendingDeleteRole = role
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .destructiveGhost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
+                    .help("删除自定义角色")
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm)))
+
+                Button("编辑") {
+                    isCreatingNewRole = false
+                    editingRoleProfile = role
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .capsule, horizontalPadding: 9, verticalPadding: 3))
                 .font(NetlasTheme.TypeScale.caption)
-                .foregroundStyle(NetlasTheme.Text.secondary)
-            } else {
-                Button {
-                    pendingDeleteRole = role
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(NetlasInteractiveButtonStyle(role: .destructiveGhost, shape: .circle, horizontalPadding: 5, verticalPadding: 5))
-                .help("删除角色")
             }
         }
-        .padding(.horizontal, NetlasTheme.Space.s8)
-        .padding(.vertical, NetlasTheme.Space.s6)
-        .background(
-            NetlasTheme.Surface.surfaceSubtle,
-            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-        )
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NetlasTheme.Surface.surfaceRaised, in: shape)
         .overlay {
-            RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
+            shape.strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
         }
+        .opacity(role.isEnabled ? 1.0 : 0.72)
     }
 
-    private func aiCard<Content: View>(
-        title: String,
-        systemImage: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: NetlasTheme.Space.s8) {
-            HStack(spacing: NetlasTheme.Space.s6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text(title)
-                    .font(NetlasTheme.TypeScale.bodySmallSemibold)
-                    .foregroundStyle(NetlasTheme.Text.primary)
-            }
-            content()
-        }
-        .padding(NetlasTheme.Space.s12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            NetlasTheme.Surface.surface,
-            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: NetlasTheme.Radius.lg, style: .continuous)
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-        }
+    private var rowDivider: some View {
+        Divider()
+            .opacity(0.45)
+            .padding(.leading, 14)
     }
+
+    // MARK: - Helpers & Bindings
 
     private func syncAPIKeyDraft() {
         if let id = activeEndpoint?.id {
@@ -615,7 +826,7 @@ struct AISettingsView: View {
         probeStatusMessage = nil
         probeStatusIsError = false
         let rawURL = endpoint.baseURL
-        let key = apiKeyDraft.trimmedNonEmpty
+        let key = profileStore.apiKey(for: endpoint.id)?.trimmedNonEmpty ?? apiKeyDraft.trimmedNonEmpty
         let endpointID = endpoint.id
 
         Task { @MainActor in
@@ -638,13 +849,29 @@ struct AISettingsView: View {
                     }
                     profileStore.updateEndpoint(updated)
                 }
-                probeStatusMessage = "探测成功 · 延迟 \(elapsedMs)ms · 发现 \(outcome.models.count) 个模型 · 协议：\(outcome.protocolKind.label)"
+                probeStatusMessage = "连接正常 · 发现 \(outcome.models.count) 个模型 · \(elapsedMs)ms · \(shortProtocolTitle(outcome.protocolKind))"
                 probeStatusIsError = false
             } catch {
                 probeStatusMessage = error.localizedDescription
                 probeStatusIsError = true
             }
             isProbing = false
+        }
+    }
+
+    private func shortProtocolTitle(_ proto: AIProviderProtocol) -> String {
+        switch proto {
+        case .openAICompatible: return "OpenAI 兼容"
+        case .anthropicMessages: return "Claude"
+        case .ollamaNative: return "Ollama"
+        }
+    }
+
+    private func shortReasoningTitle(_ budget: AIReasoningBudget) -> String {
+        switch budget {
+        case .none: return "极速关闭"
+        case .low: return "轻量"
+        case .medium: return "标准"
         }
     }
 
@@ -656,21 +883,43 @@ struct AISettingsView: View {
         }
     }
 
-    private func privacyDescription(for mode: AIPrivacyMode) -> String {
+    private func privacyIcon(for mode: AIPrivacyMode) -> String {
         switch mode {
-        case .localOffline:
-            return "数据仅在本地回环服务（如 Ollama / LM Studio）处理，绝不离开本机。"
-        case .cloudRedactedPII:
-            return "发送前在本地自动将身份证号、手机号、银行卡号、统一社会信用代码替换为脱敏占位符，响应返回后在本地无损回填；不上传原图。"
-        case .cloudRawTextOnly:
-            return "仅上传本地 OCR/文本解析后的文字内容，不上传截图或扫描件图像像素。"
-        case .cloudFullMultimodal:
-            return "向云端模型发送压缩后的关键页图像与原文，适合复杂印章、排版表格与低清扫描件。"
+        case .localOffline: return "lock.shield.fill"
+        case .cloudRedactedPII: return "shield.lefthalf.filled"
+        case .cloudRawTextOnly: return "doc.text.fill"
+        case .cloudFullMultimodal: return "photo.on.rectangle.angled"
+        }
+    }
+
+    private func privacyTileTitle(for mode: AIPrivacyMode) -> String {
+        switch mode {
+        case .localOffline: return "本机离线"
+        case .cloudRedactedPII: return "云端脱敏 PII"
+        case .cloudRawTextOnly: return "云端纯文本"
+        case .cloudFullMultimodal: return "云端多模态"
+        }
+    }
+
+    private func privacyTileSummary(for mode: AIPrivacyMode) -> String {
+        switch mode {
+        case .localOffline: return "仅调用本机回环服务，数据不出网"
+        case .cloudRedactedPII: return "上传前自动脱敏证件/银行/手机并本地回填"
+        case .cloudRawTextOnly: return "仅上传 OCR 提取文字，不传图像像素"
+        case .cloudFullMultimodal: return "发送压缩关键页图像与原文，适合复杂印章"
         }
     }
 }
 
+// MARK: - Refined Role Profile Editor Sheet
+
 private struct AIRoleProfileEditorSheet: View {
+    private enum EditorFocus: Hashable {
+        case name
+        case roleTitle
+        case modelOverride
+    }
+
     let store: AppStore
     let isNew: Bool
     let onSave: (AIRoleProfile) -> Void
@@ -680,6 +929,7 @@ private struct AIRoleProfileEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: AIRoleProfile
+    @FocusState private var focusedField: EditorFocus?
 
     private static let colorPalette: [String] = [
         "#3B6EA5", "#B85D3B", "#2E7D6B", "#7A5EA7",
@@ -712,55 +962,80 @@ private struct AIRoleProfileEditorSheet: View {
     var body: some View {
         let tint = operatorAvatarColor(hex: draft.avatarColorHex)
 
-        ModalSheetChrome(footerVerticalPadding: 11) {
-            HStack(spacing: NetlasTheme.Space.s8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                        .fill(tint.opacity(0.18))
-                    Image(systemName: draft.systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-                .frame(width: 32, height: 32)
+        VStack(spacing: 0) {
+            HStack(spacing: NetlasTheme.Space.s12) {
+                NetlasSettingsIconBadge(
+                    systemImage: draft.systemImage,
+                    tint: tint,
+                    size: 32,
+                    cornerRadius: 8,
+                    symbolSize: 15
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isNew ? "新建 AI 角色" : "编辑 AI 角色")
-                        .font(NetlasTheme.TypeScale.title)
-                    Text(draft.builtInKind != nil ? "内置专职角色（可自定义提示词与模型覆盖，随时可恢复预设）" : "自定义专职 AI 助理")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(NetlasTheme.Text.primary)
+                    Text(draft.builtInKind != nil ? "内置专职角色，可自定义提示词与模型覆盖" : "自定义专职 AI 助理")
                         .font(NetlasTheme.TypeScale.captionRegular)
                         .foregroundStyle(NetlasTheme.Text.secondary)
                 }
+
                 Spacer()
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(NetlasTheme.Text.secondary)
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 6, verticalPadding: 6))
+                .keyboardShortcut(.cancelAction)
             }
-        } content: {
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider().opacity(0.45)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: NetlasTheme.Space.s12) {
-                    HStack(spacing: NetlasTheme.Space.s8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("角色名称")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("如：案卷录入助手", text: $draft.name)
-                                .textFieldStyle(.roundedBorder)
-                                .font(NetlasTheme.TypeScale.bodySmall)
-                        }
+                VStack(alignment: .leading, spacing: 16) {
+                    NetlasSettingsGroupCard(title: "基本档案") {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("角色名称")
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                NetlasSettingsInputBox(isFocused: focusedField == .name) {
+                                    TextField("如：案卷录入助手", text: $draft.name)
+                                        .textFieldStyle(.plain)
+                                        .font(NetlasTheme.TypeScale.bodySmall)
+                                        .focused($focusedField, equals: .name)
+                                }
+                            }
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("职责头衔")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField("如：立案与主体建档", text: $draft.roleTitle)
-                                .textFieldStyle(.roundedBorder)
-                                .font(NetlasTheme.TypeScale.bodySmall)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("职责头衔")
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                NetlasSettingsInputBox(isFocused: focusedField == .roleTitle) {
+                                    TextField("如：立案与主体建档", text: $draft.roleTitle)
+                                        .textFieldStyle(.plain)
+                                        .font(NetlasTheme.TypeScale.bodySmall)
+                                        .focused($focusedField, equals: .roleTitle)
+                                }
+                            }
                         }
-                    }
+                        .padding(14)
 
-                    HStack(alignment: .top, spacing: NetlasTheme.Space.s16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("角色标识色")
+                        Divider().opacity(0.45).padding(.leading, 14)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("标识色与图标")
                                 .font(NetlasTheme.TypeScale.caption)
                                 .foregroundStyle(NetlasTheme.Text.secondary)
-                            HStack(spacing: 6) {
+
+                            HStack(spacing: 8) {
                                 ForEach(Self.colorPalette, id: \.self) { hex in
                                     let isSelected = draft.avatarColorHex.caseInsensitiveCompare(hex) == .orderedSame
                                     Button {
@@ -776,167 +1051,187 @@ private struct AIRoleProfileEditorSheet: View {
                                             }
                                             .overlay {
                                                 if isSelected {
-                                                    Circle().strokeBorder(operatorAvatarColor(hex: hex), lineWidth: 1).padding(-2)
+                                                    Circle()
+                                                        .strokeBorder(operatorAvatarColor(hex: hex), lineWidth: 1)
+                                                        .padding(-2)
                                                 }
                                             }
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                        }
 
-                        Spacer(minLength: 0)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("角色图标")
-                            .font(NetlasTheme.TypeScale.caption)
-                            .foregroundStyle(NetlasTheme.Text.secondary)
-                        HStack(spacing: 6) {
-                            ForEach(Self.iconChoices, id: \.self) { symbol in
-                                let isSelected = draft.systemImage == symbol
-                                Button {
-                                    draft.systemImage = symbol
-                                } label: {
-                                    Image(systemName: symbol)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(isSelected ? tint : NetlasTheme.Text.secondary)
-                                        .frame(width: 28, height: 28)
-                                        .background(
-                                            isSelected ? tint.opacity(0.18) : NetlasTheme.Control.fill,
-                                            in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                                        )
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: NetlasTheme.Radius.sm, style: .continuous)
-                                                .strokeBorder(isSelected ? tint : NetlasTheme.Stroke.subtle, lineWidth: isSelected ? 1 : 0.75)
-                                        }
+                            HStack(spacing: 6) {
+                                ForEach(Self.iconChoices, id: \.self) { symbol in
+                                    let isSelected = draft.systemImage == symbol
+                                    Button {
+                                        draft.systemImage = symbol
+                                    } label: {
+                                        Image(systemName: symbol)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(isSelected ? tint : NetlasTheme.Text.secondary)
+                                            .frame(width: 28, height: 28)
+                                            .background(
+                                                isSelected ? tint.opacity(0.18) : NetlasTheme.Control.fill,
+                                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            )
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? tint : NetlasTheme.Stroke.subtle,
+                                                        lineWidth: isSelected ? 1 : 0.75
+                                                    )
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(14)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("系统提示词 (System Prompt)")
-                            .font(NetlasTheme.TypeScale.caption)
-                            .foregroundStyle(NetlasTheme.Text.secondary)
+                    NetlasSettingsGroupCard(title: "系统提示词 (System Prompt)", contentPadding: 12) {
                         TextEditor(text: $draft.systemPrompt)
                             .font(NetlasTheme.TypeScale.bodySmall)
-                            .frame(minHeight: 110, maxHeight: 150)
-                            .padding(6)
+                            .scrollContentBackground(.hidden)
+                            .frame(minHeight: 108, maxHeight: 148)
+                            .padding(8)
                             .background(
                                 NetlasTheme.Surface.input,
-                                in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                             .overlay {
-                                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
-                                    .strokeBorder(NetlasTheme.Stroke.standard, lineWidth: 0.75)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
                             }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("允许提议变更的实体范围")
-                            .font(NetlasTheme.TypeScale.caption)
-                            .foregroundStyle(NetlasTheme.Text.secondary)
-                        LazyVGrid(
-                            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                            alignment: .leading,
-                            spacing: 6
-                        ) {
-                            ForEach(AuditEntityType.allCases, id: \.self) { entityType in
-                                Toggle(
-                                    entityType.displayName(vocabulary: store.vocabulary),
-                                    isOn: Binding(
-                                        get: { draft.allowedEntityTypes.contains(entityType) },
-                                        set: { isOn in
-                                            if isOn {
-                                                draft.allowedEntityTypes.insert(entityType)
-                                            } else {
-                                                draft.allowedEntityTypes.remove(entityType)
+                    NetlasSettingsGroupCard(title: "实体写入权限与模型覆盖") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("允许提议变更的实体范围")
+                                .font(NetlasTheme.TypeScale.caption)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                                alignment: .leading,
+                                spacing: 6
+                            ) {
+                                ForEach(AuditEntityType.allCases, id: \.self) { entityType in
+                                    Toggle(
+                                        entityType.displayName(vocabulary: store.vocabulary),
+                                        isOn: Binding(
+                                            get: { draft.allowedEntityTypes.contains(entityType) },
+                                            set: { isOn in
+                                                if isOn {
+                                                    draft.allowedEntityTypes.insert(entityType)
+                                                } else {
+                                                    draft.allowedEntityTypes.remove(entityType)
+                                                }
                                             }
-                                        }
+                                        )
                                     )
-                                )
-                                .font(NetlasTheme.TypeScale.caption)
-                                .toggleStyle(.checkbox)
-                            }
-                        }
-                    }
-
-                    HStack(spacing: NetlasTheme.Space.s8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("专属端点覆盖（可选）")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("专属端点覆盖", selection: $draft.preferredEndpointID) {
-                                Text("跟随默认端点").tag(Optional<UUID>.none)
-                                ForEach(store.aiProfileStore.endpoints) { ep in
-                                    Text(ep.name).tag(Optional(ep.id))
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .toggleStyle(.checkbox)
                                 }
                             }
-                            .labelsHidden()
                         }
+                        .padding(14)
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("专属模型 ID 覆盖（可选）")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            TextField(
-                                "留空则使用端点默认模型",
-                                text: Binding(
-                                    get: { draft.preferredModelOverride ?? "" },
-                                    set: { draft.preferredModelOverride = $0.trimmedNonEmpty }
-                                )
+                        Divider().opacity(0.45).padding(.leading, 14)
+
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("专属端点覆盖")
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                Picker("专属端点覆盖", selection: $draft.preferredEndpointID) {
+                                    Text("跟随默认端点").tag(Optional<UUID>.none)
+                                    ForEach(store.aiProfileStore.endpoints) { ep in
+                                        Text(ep.name).tag(Optional(ep.id))
+                                    }
+                                }
+                                .labelsHidden()
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("专属模型 ID 覆盖")
+                                    .font(NetlasTheme.TypeScale.caption)
+                                    .foregroundStyle(NetlasTheme.Text.secondary)
+                                NetlasSettingsInputBox(isFocused: focusedField == .modelOverride) {
+                                    TextField(
+                                        "留空则使用端点默认模型",
+                                        text: Binding(
+                                            get: { draft.preferredModelOverride ?? "" },
+                                            set: { draft.preferredModelOverride = $0.trimmedNonEmpty }
+                                        )
+                                    )
+                                    .textFieldStyle(.plain)
+                                    .font(NetlasTheme.TypeScale.bodySmall)
+                                    .focused($focusedField, equals: .modelOverride)
+                                }
+                            }
+                        }
+                        .padding(14)
+
+                        Divider().opacity(0.45).padding(.leading, 14)
+
+                        HStack(spacing: 12) {
+                            Text("思考深度")
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                                .foregroundStyle(NetlasTheme.Text.primary)
+
+                            CapsuleSegmentedPicker(
+                                items: AIReasoningBudget.allCases.map {
+                                    .init(value: $0, title: shortBudgetLabel($0))
+                                },
+                                selection: $draft.defaultReasoningBudget
                             )
-                            .textFieldStyle(.roundedBorder)
-                            .font(NetlasTheme.TypeScale.bodySmall)
-                        }
-                    }
-
-                    HStack(spacing: NetlasTheme.Space.s12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("角色思考预算")
-                                .font(NetlasTheme.TypeScale.caption)
-                                .foregroundStyle(NetlasTheme.Text.secondary)
-                            Picker("角色思考预算", selection: $draft.defaultReasoningBudget) {
-                                ForEach(AIReasoningBudget.allCases) { b in
-                                    Text(b.label).tag(b)
-                                }
+                            .padding(2)
+                            .background(NetlasTheme.Control.fill, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
                             }
-                            .labelsHidden()
-                            .frame(width: 180)
+
+                            Spacer()
+
+                            Toggle("启用", isOn: $draft.isEnabled)
+                                .font(NetlasTheme.TypeScale.bodySmallMedium)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
                         }
-
-                        Spacer()
-
-                        Toggle("启用该角色", isOn: $draft.isEnabled)
-                            .font(NetlasTheme.TypeScale.bodySmallMedium)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        .padding(14)
                     }
                 }
                 .padding(20)
             }
-        } footer: {
-            HStack {
+
+            Divider().opacity(0.45)
+
+            HStack(spacing: 8) {
                 if !isNew {
                     if draft.builtInKind != nil {
                         Button("恢复预设") {
                             onResetBuiltIn(draft.id)
                             dismiss()
                         }
-                        .controlSize(.small)
+                        .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(8)))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                     } else {
-                        Button("删除角色", role: .destructive) {
+                        Button("删除角色") {
                             onDeleteCustom(draft.id)
                             dismiss()
                         }
-                        .controlSize(.small)
+                        .buttonStyle(NetlasInteractiveButtonStyle(role: .destructive, shape: .roundedRect(8)))
+                        .font(NetlasTheme.TypeScale.bodySmallMedium)
                     }
                 }
+
                 Spacer()
+
                 Button("取消") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                    .buttonStyle(NetlasInteractiveButtonStyle(role: .subtle, shape: .roundedRect(8)))
+                    .font(NetlasTheme.TypeScale.bodySmallMedium)
+
                 Button("保存角色") {
                     onSave(draft)
                     dismiss()
@@ -945,8 +1240,19 @@ private struct AIRoleProfileEditorSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(NetlasTheme.Surface.headerBar)
         }
-        .frame(width: 540, height: 590)
+        .frame(width: 560, height: 600)
         .background(WarmCanvasBackground())
+    }
+
+    private func shortBudgetLabel(_ budget: AIReasoningBudget) -> String {
+        switch budget {
+        case .none: return "极速关闭"
+        case .low: return "轻量"
+        case .medium: return "标准"
+        }
     }
 }

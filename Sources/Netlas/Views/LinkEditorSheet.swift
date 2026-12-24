@@ -293,6 +293,7 @@ struct LinkEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: isEditing ? "保存" : "添加",

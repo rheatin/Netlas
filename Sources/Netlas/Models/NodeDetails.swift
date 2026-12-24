@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 截止时间性质：普通计划时间 vs 不可逾越的法定死线。
-enum DeadlineKind: String, Codable, CaseIterable, Identifiable {
+enum DeadlineKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case planned
     case statutory
 
@@ -24,7 +24,7 @@ enum DeadlineKind: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 节点内嵌清单项（如庭前核对项、证据提交清单）。
-struct ChecklistItem: Identifiable, Codable, Hashable {
+struct ChecklistItem: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var title: String
     var isDone: Bool

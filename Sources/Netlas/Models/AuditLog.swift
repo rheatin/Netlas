@@ -105,6 +105,7 @@ enum AuditActionSource: String, Codable, CaseIterable, Sendable {
 
     case importLedger
     case importBackup
+    case aiDocumentIngest
     case loadDemo
     case resetWorkspace
 
@@ -152,6 +153,7 @@ enum AuditActionSource: String, Codable, CaseIterable, Sendable {
         case .switchTemplate: return "切换行业模板"
         case .importLedger: return "导入案件台账"
         case .importBackup: return "导入备份恢复"
+        case .aiDocumentIngest: return "AI 智能识别入库"
         case .loadDemo: return "载入示范数据"
         case .resetWorkspace: return "重置为空白工作区"
         case .undo: return "撤销操作"
@@ -198,6 +200,8 @@ enum AuditActionSource: String, Codable, CaseIterable, Sendable {
             return "square.grid.2x2"
         case .importLedger, .importBackup:
             return "square.and.arrow.down"
+        case .aiDocumentIngest:
+            return "sparkles"
         case .loadDemo, .resetWorkspace:
             return "arrow.triangle.2.circlepath"
         case .undo:
@@ -442,6 +446,7 @@ struct ChainedAuditRecord: Codable, Equatable, Sendable {
     var entryID: UUID?
     var recordedAtEpochMillis: Int64
     var actor: AuditActorSnapshot
+    var delegatedActor: AuditDelegatedActorSnapshot?
     var source: AuditActionSource?
     var revertedTargetEntryID: UUID?
     var isRedacted: Bool
@@ -461,6 +466,7 @@ struct ChainedAuditRecord: Codable, Equatable, Sendable {
         entryID: UUID? = nil,
         recordedAtEpochMillis: Int64,
         actor: AuditActorSnapshot,
+        delegatedActor: AuditDelegatedActorSnapshot? = nil,
         source: AuditActionSource? = nil,
         revertedTargetEntryID: UUID? = nil,
         isRedacted: Bool = false,
@@ -478,6 +484,7 @@ struct ChainedAuditRecord: Codable, Equatable, Sendable {
         self.entryID = entryID
         self.recordedAtEpochMillis = recordedAtEpochMillis
         self.actor = actor
+        self.delegatedActor = delegatedActor
         self.source = source
         self.revertedTargetEntryID = revertedTargetEntryID
         self.isRedacted = isRedacted
@@ -488,6 +495,55 @@ struct ChainedAuditRecord: Codable, Equatable, Sendable {
         self.annotationPayload = annotationPayload
         self.redactionPayload = redactionPayload
         self.checkpointPayload = checkpointPayload
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case formatVersion, sequence, kind, entryID, recordedAtEpochMillis
+        case actor, delegatedActor, source, revertedTargetEntryID, isRedacted
+        case payloadCommitment, previousHash, recordHash
+        case entryPayload, annotationPayload, redactionPayload, checkpointPayload
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.formatVersion = try container.decode(Int.self, forKey: .formatVersion)
+        self.sequence = try container.decode(UInt64.self, forKey: .sequence)
+        self.kind = try container.decode(AuditRecordKind.self, forKey: .kind)
+        self.entryID = try container.decodeIfPresent(UUID.self, forKey: .entryID)
+        self.recordedAtEpochMillis = try container.decode(Int64.self, forKey: .recordedAtEpochMillis)
+        self.actor = try container.decode(AuditActorSnapshot.self, forKey: .actor)
+        self.delegatedActor = try container.decodeIfPresent(AuditDelegatedActorSnapshot.self, forKey: .delegatedActor)
+        self.source = container.decodeOptionalEnum(AuditActionSource.self, forKey: .source)
+        self.revertedTargetEntryID = try container.decodeIfPresent(UUID.self, forKey: .revertedTargetEntryID)
+        self.isRedacted = try container.decodeIfPresent(Bool.self, forKey: .isRedacted) ?? false
+        self.payloadCommitment = try container.decode(String.self, forKey: .payloadCommitment)
+        self.previousHash = try container.decode(String.self, forKey: .previousHash)
+        self.recordHash = try container.decode(String.self, forKey: .recordHash)
+        self.entryPayload = try container.decodeIfPresent(AuditEntryPayload.self, forKey: .entryPayload)
+        self.annotationPayload = try container.decodeIfPresent(AuditAnnotationRecord.self, forKey: .annotationPayload)
+        self.redactionPayload = try container.decodeIfPresent(AuditRedactionRecord.self, forKey: .redactionPayload)
+        self.checkpointPayload = try container.decodeIfPresent(AuditCheckpointRecord.self, forKey: .checkpointPayload)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(formatVersion, forKey: .formatVersion)
+        try container.encode(sequence, forKey: .sequence)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(entryID, forKey: .entryID)
+        try container.encode(recordedAtEpochMillis, forKey: .recordedAtEpochMillis)
+        try container.encode(actor, forKey: .actor)
+        try container.encodeIfPresent(delegatedActor, forKey: .delegatedActor)
+        try container.encodeIfPresent(source, forKey: .source)
+        try container.encodeIfPresent(revertedTargetEntryID, forKey: .revertedTargetEntryID)
+        try container.encode(isRedacted, forKey: .isRedacted)
+        try container.encode(payloadCommitment, forKey: .payloadCommitment)
+        try container.encode(previousHash, forKey: .previousHash)
+        try container.encode(recordHash, forKey: .recordHash)
+        try container.encodeIfPresent(entryPayload, forKey: .entryPayload)
+        try container.encodeIfPresent(annotationPayload, forKey: .annotationPayload)
+        try container.encodeIfPresent(redactionPayload, forKey: .redactionPayload)
+        try container.encodeIfPresent(checkpointPayload, forKey: .checkpointPayload)
     }
 }
 
@@ -537,6 +593,7 @@ enum AuditHashChain {
         entryID: UUID?,
         recordedAtEpochMillis: Int64,
         actor: AuditActorSnapshot,
+        delegatedActor: AuditDelegatedActorSnapshot? = nil,
         source: AuditActionSource?,
         revertedTargetEntryID: UUID?,
         payloadCommitment: String,
@@ -545,7 +602,12 @@ enum AuditHashChain {
         let encoder = makeCanonicalEncoder()
         let actorBytes = try encoder.encode(actor)
         let actorCanonicalJSON = String(decoding: actorBytes, as: UTF8.self)
-        let header = "netlas.audit.record.v1|\(formatVersion)|\(sequence)|\(kind.rawValue)|\(entryID?.uuidString ?? "")|\(recordedAtEpochMillis)|\(actorCanonicalJSON)|\(source?.rawValue ?? "")|\(revertedTargetEntryID?.uuidString ?? "")|\(payloadCommitment)|\(previousHash)"
+        var header = "netlas.audit.record.v1|\(formatVersion)|\(sequence)|\(kind.rawValue)|\(entryID?.uuidString ?? "")|\(recordedAtEpochMillis)|\(actorCanonicalJSON)|\(source?.rawValue ?? "")|\(revertedTargetEntryID?.uuidString ?? "")|\(payloadCommitment)|\(previousHash)"
+        if let delegatedActor {
+            let delegatedBytes = try encoder.encode(delegatedActor)
+            let delegatedCanonicalJSON = String(decoding: delegatedBytes, as: UTF8.self)
+            header += "|\(delegatedCanonicalJSON)"
+        }
         return sha256Hex(Data(header.utf8))
     }
 
@@ -554,6 +616,7 @@ enum AuditHashChain {
         entryID: UUID,
         recordedAtEpochMillis: Int64,
         actor: AuditActorSnapshot,
+        delegatedActor: AuditDelegatedActorSnapshot? = nil,
         source: AuditActionSource,
         revertedTargetEntryID: UUID? = nil,
         previousHash: String,
@@ -567,6 +630,7 @@ enum AuditHashChain {
             entryID: entryID,
             recordedAtEpochMillis: recordedAtEpochMillis,
             actor: actor,
+            delegatedActor: delegatedActor,
             source: source,
             revertedTargetEntryID: revertedTargetEntryID,
             payloadCommitment: commitment,
@@ -579,6 +643,7 @@ enum AuditHashChain {
             entryID: entryID,
             recordedAtEpochMillis: recordedAtEpochMillis,
             actor: actor,
+            delegatedActor: delegatedActor,
             source: source,
             revertedTargetEntryID: revertedTargetEntryID,
             isRedacted: false,
@@ -897,6 +962,7 @@ enum AuditHashChain {
                 entryID: record.entryID,
                 recordedAtEpochMillis: record.recordedAtEpochMillis,
                 actor: record.actor,
+                delegatedActor: record.delegatedActor,
                 source: record.source,
                 revertedTargetEntryID: record.revertedTargetEntryID,
                 payloadCommitment: record.payloadCommitment,
@@ -953,6 +1019,7 @@ struct AuditLogEntry: Identifiable, Codable, Equatable, Sendable {
         Date(timeIntervalSince1970: Double(recordedAtEpochMillis) / 1000.0)
     }
     var actor: AuditActorSnapshot
+    var delegatedActor: AuditDelegatedActorSnapshot? = nil
     var source: AuditActionSource
     var revertedTargetEntryID: UUID?
     var relatedProjectIDs: [UUID]

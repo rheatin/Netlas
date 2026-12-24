@@ -948,6 +948,22 @@ enum AppDataDiffEngine {
                 ))
             }
         }
+        if b.vouchers != a.vouchers {
+            var oldVal = formatVouchers(b.vouchers, includeDetails: false)
+            var newVal = formatVouchers(a.vouchers, includeDetails: false)
+            if oldVal == newVal {
+                oldVal = formatVouchers(b.vouchers, includeDetails: true)
+                newVal = formatVouchers(a.vouchers, includeDetails: true)
+            }
+            if oldVal != newVal {
+                fields.append(AuditFieldChange(
+                    fieldKey: "vouchers",
+                    fieldLabel: "财务票据",
+                    oldValue: oldVal,
+                    newValue: newVal
+                ))
+            }
+        }
         if b.customFields != a.customFields {
             let oldVal = formatCustomFields(b.customFields)
             let newVal = formatCustomFields(a.customFields)
@@ -980,6 +996,9 @@ enum AppDataDiffEngine {
         }
         if let partiesText = formatParties(p.parties, personNames: personNames) {
             fields.append(AuditFieldChange(fieldKey: "parties", fieldLabel: vocabulary.stakeholderLabel, oldValue: nil, newValue: partiesText))
+        }
+        if let vouchersText = formatVouchers(p.vouchers, includeDetails: false) {
+            fields.append(AuditFieldChange(fieldKey: "vouchers", fieldLabel: "财务票据", oldValue: nil, newValue: vouchersText))
         }
         return fields
     }
@@ -1369,6 +1388,32 @@ enum AppDataDiffEngine {
         return parts.isEmpty ? nil : parts.joined(separator: "，")
     }
 
+    private static func formatVouchers(_ vouchers: [FinancialVoucher], includeDetails: Bool) -> String? {
+        guard !vouchers.isEmpty else { return nil }
+        let total = vouchers.reduce(0.0) { sum, voucher in
+            guard voucher.amount.isFinite, voucher.amount >= 0 else { return sum }
+            return sum + voucher.amount
+        }
+        let fulfilled = vouchers.reduce(0.0) { sum, voucher in
+            guard voucher.countsTowardFulfilled, voucher.amount.isFinite, voucher.amount >= 0 else { return sum }
+            return sum + voucher.amount
+        }
+        var summary = "共 \(vouchers.count) 张，合计 \(formatCurrency(total))"
+        if abs(fulfilled - total) > 0.005 {
+            summary += "（计入履行 \(formatCurrency(fulfilled))）"
+        }
+        guard includeDetails else { return summary }
+        let details = vouchers.map { voucher -> String in
+            var parts = [voucher.kind.label, "\(voucher.direction.label) \(formatCurrency(voucher.amount))"]
+            if let num = voucher.voucherNumber.trimmedNonEmpty { parts.append("#\(num)") }
+            if let cp = voucher.counterpartyName.trimmedNonEmpty { parts.append(cp) }
+            if !voucher.countsTowardFulfilled { parts.append("不计履行") }
+            if let note = voucher.note.trimmedNonEmpty { parts.append(note) }
+            return parts.joined(separator: " ")
+        }.joined(separator: "；")
+        return "\(summary)：\(details)"
+    }
+
     private static func attachmentPathHint(_ rawPath: String) -> String {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -1522,6 +1567,16 @@ enum AppDataDiffEngine {
             return "导入案件台账（涉及 \(pCount) 个\(vocabulary.projectNoun)）"
         case .importBackup:
             return "导入备份恢复工作区"
+        case .aiDocumentIngest:
+            let pCount = changes.filter { $0.entityType == .project }.count
+            let nCount = nodeChanges.count
+            var parts: [String] = []
+            if pCount > 0 { parts.append("\(pCount) 个\(vocabulary.projectNoun)") }
+            if nCount > 0 { parts.append("\(nCount) 个节点") }
+            if parts.isEmpty {
+                return "AI 智能识别入库"
+            }
+            return "AI 智能识别入库（\(parts.joined(separator: "、"))）"
         case .loadDemo:
             return "载入行业示范数据"
         case .resetWorkspace:
@@ -1627,6 +1682,10 @@ enum AuditRevertEngine {
             return .failure(revertError)
         } catch {
             return .failure(.corruptPayload(error.localizedDescription))
+        }
+
+        if entry.source == .aiDocumentIngest {
+            updatedData.ingestedDocuments.removeAll { $0.auditEntryID == entry.id }
         }
 
         updatedData = updatedData.sanitized()
@@ -2577,6 +2636,7 @@ enum AuditRevertEngine {
             merged.currentProceedingID = merged.proceedings.last?.id
         }
         mergeField(\.financials, label: "标的与财务", before: before, after: after, live: live, into: &merged, entityTitle: entityTitle, warnings: &warnings)
+        mergeField(\.vouchers, label: "财务票据", before: before, after: after, live: live, into: &merged, entityTitle: entityTitle, warnings: &warnings)
         mergeField(\.handlers, label: "经办人员", before: before, after: after, live: live, into: &merged, entityTitle: entityTitle, warnings: &warnings)
         return merged
     }

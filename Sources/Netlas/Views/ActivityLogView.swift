@@ -36,6 +36,12 @@ struct ActivityLogView: View {
         }
     }
 
+    private enum ActorFilterSelection: Hashable {
+        case human(UUID)
+        case allAIDelegated
+        case aiProfile(UUID, String)
+    }
+
     private struct ActorFilterOption: Identifiable, Hashable {
         let actorID: UUID
         let displayName: String
@@ -43,6 +49,14 @@ struct ActivityLogView: View {
         let avatarColorHex: String
         let isSystem: Bool
         var id: UUID { actorID }
+    }
+
+    private struct AIRoleFilterOption: Identifiable, Hashable {
+        let profileID: UUID
+        let displayName: String
+        let roleTitle: String
+        let avatarColorHex: String
+        var id: UUID { profileID }
     }
 
     private struct DaySection: Identifiable {
@@ -67,7 +81,7 @@ struct ActivityLogView: View {
     let store: AppStore
 
     @State private var searchText = ""
-    @State private var selectedActorID: UUID?
+    @State private var selectedActorFilter: ActorFilterSelection?
     @State private var kindFilter: EntryKindFilter = .all
     @State private var showSystemSideEffects = false
 
@@ -93,7 +107,7 @@ struct ActivityLogView: View {
 
     private var hasActiveFilters: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || selectedActorID != nil
+            || selectedActorFilter != nil
             || kindFilter != .all
             || store.activityFilterEntityID != nil
             || effectiveProjectID != nil
@@ -130,6 +144,31 @@ struct ActivityLogView: View {
         }
     }
 
+    private var aiRoleFilterOptions: [AIRoleFilterOption] {
+        var map: [UUID: AIRoleFilterOption] = [:]
+        for role in store.aiProfileStore.roleProfiles {
+            map[role.id] = AIRoleFilterOption(
+                profileID: role.id,
+                displayName: role.name,
+                roleTitle: role.roleTitle,
+                avatarColorHex: role.avatarColorHex
+            )
+        }
+        for entry in store.auditStore.entries {
+            if let delegated = entry.delegatedActor, map[delegated.profileID] == nil {
+                map[delegated.profileID] = AIRoleFilterOption(
+                    profileID: delegated.profileID,
+                    displayName: delegated.displayName,
+                    roleTitle: delegated.roleTitle,
+                    avatarColorHex: delegated.avatarColorHex
+                )
+            }
+        }
+        return map.values.sorted { lhs, rhs in
+            lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
     private var filteredEntries: [AuditLogEntry] {
         _ = store.auditStore.auditRevision
         let baseEntries: [AuditLogEntry]
@@ -156,8 +195,15 @@ struct ActivityLogView: View {
                 return false
             }
 
-            if let selectedActorID, entry.actor.actorID != selectedActorID {
-                return false
+            if let filter = selectedActorFilter {
+                switch filter {
+                case .human(let actorID):
+                    if entry.actor.actorID != actorID { return false }
+                case .allAIDelegated:
+                    if entry.delegatedActor == nil { return false }
+                case .aiProfile(let profileID, _):
+                    if entry.delegatedActor?.profileID != profileID { return false }
+                }
             }
 
             switch kindFilter {
@@ -313,7 +359,7 @@ struct ActivityLogView: View {
                 }
                 .onChange(of: store.activityNavigationToken) { _, _ in
                     searchText = ""
-                    selectedActorID = nil
+                    selectedActorFilter = nil
                     kindFilter = .all
                     if let highlightID = store.activityHighlightEntryID {
                         DispatchQueue.main.async {
@@ -909,19 +955,33 @@ struct ActivityLogView: View {
     }
 
     private var actorFilterMenu: some View {
-        let selectedActor = selectedActorID.flatMap { id in
-            actorOptions.first(where: { $0.actorID == id })
+        let menuTitle: String
+        let menuIcon: String
+        switch selectedActorFilter {
+        case .none:
+            menuTitle = "全部操作人"
+            menuIcon = "person.2"
+        case .human(let id):
+            menuTitle = actorOptions.first(where: { $0.actorID == id })?.displayName ?? "指定操作人"
+            menuIcon = "person.fill"
+        case .allAIDelegated:
+            menuTitle = "全部 AI 辅助记录"
+            menuIcon = "sparkles"
+        case .aiProfile(let id, let fallbackName):
+            menuTitle = aiRoleFilterOptions.first(where: { $0.profileID == id })?.displayName ?? fallbackName
+            menuIcon = "sparkles"
         }
+
         return CapsuleMenuButton(
-            title: selectedActor?.displayName ?? "全部操作人",
-            leadingSystemImage: selectedActor == nil ? "person.2" : "person.fill",
-            isActive: selectedActor != nil,
-            maxTextWidth: 120,
-            popoverMinWidth: 200,
-            popoverMaxWidth: 260
+            title: menuTitle,
+            leadingSystemImage: menuIcon,
+            isActive: selectedActorFilter != nil,
+            maxTextWidth: 140,
+            popoverMinWidth: 220,
+            popoverMaxWidth: 280
         ) { dismiss in
             Button {
-                selectedActorID = nil
+                selectedActorFilter = nil
                 clearHighlight()
                 dismiss()
             } label: {
@@ -933,7 +993,7 @@ struct ActivityLogView: View {
                     Text("全部操作人")
                         .font(NetlasTheme.TypeScale.bodySmall)
                     Spacer()
-                    if selectedActorID == nil {
+                    if selectedActorFilter == nil {
                         Image(systemName: "checkmark")
                             .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
@@ -949,7 +1009,7 @@ struct ActivityLogView: View {
 
             ForEach(actorOptions) { option in
                 Button {
-                    selectedActorID = option.actorID
+                    selectedActorFilter = .human(option.actorID)
                     clearHighlight()
                     dismiss()
                 } label: {
@@ -970,7 +1030,80 @@ struct ActivityLogView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
-                        if selectedActorID == option.actorID {
+                        if selectedActorFilter == .human(option.actorID) {
+                            Image(systemName: "checkmark")
+                                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, NetlasTheme.Space.s8)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().padding(.vertical, 2)
+
+            Text("AI 辅助署名")
+                .font(NetlasTheme.TypeScale.captionCompact)
+                .foregroundStyle(NetlasTheme.Text.tertiary)
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.top, 2)
+                .padding(.bottom, 2)
+
+            Button {
+                selectedActorFilter = .allAIDelegated
+                clearHighlight()
+                dismiss()
+            } label: {
+                HStack(spacing: NetlasTheme.Space.s8) {
+                    Image(systemName: "sparkles")
+                        .font(NetlasTheme.TypeScale.caption)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 18)
+                    Text("全部 AI 辅助记录")
+                        .font(NetlasTheme.TypeScale.bodySmall)
+                    Spacer()
+                    if selectedActorFilter == .allAIDelegated {
+                        Image(systemName: "checkmark")
+                            .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, NetlasTheme.Space.s8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            ForEach(aiRoleFilterOptions) { aiRole in
+                let targetFilter = ActorFilterSelection.aiProfile(aiRole.profileID, aiRole.displayName)
+                Button {
+                    selectedActorFilter = targetFilter
+                    clearHighlight()
+                    dismiss()
+                } label: {
+                    HStack(spacing: NetlasTheme.Space.s8) {
+                        ZStack {
+                            Circle()
+                                .fill(operatorAvatarColor(hex: aiRole.avatarColorHex).opacity(0.18))
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(operatorAvatarColor(hex: aiRole.avatarColorHex))
+                        }
+                        .frame(width: 16, height: 16)
+                        Text(aiRole.displayName)
+                            .font(NetlasTheme.TypeScale.bodySmall)
+                            .lineLimit(1)
+                        if let title = aiRole.roleTitle.trimmedNonEmpty {
+                            Text(title)
+                                .font(NetlasTheme.TypeScale.captionCompact)
+                                .foregroundStyle(NetlasTheme.Text.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if case .aiProfile(let selectedID, _) = selectedActorFilter, selectedID == aiRole.profileID {
                             Image(systemName: "checkmark")
                                 .font(NetlasTheme.TypeScale.caption.weight(.semibold))
                                 .foregroundStyle(Color.accentColor)
@@ -1183,7 +1316,7 @@ struct ActivityLogView: View {
 
     private func clearAllFilters() {
         searchText = ""
-        selectedActorID = nil
+        selectedActorFilter = nil
         kindFilter = .all
         resetToFullRepositoryScope()
     }
@@ -1222,6 +1355,12 @@ struct ActivityLogView: View {
         if entry.actor.displayName.localizedCaseInsensitiveContains(query) { return true }
         if let liveRole = resolvedActor.roleTitle, liveRole.localizedCaseInsensitiveContains(query) { return true }
         if let snapRole = entry.actor.roleTitle, snapRole.localizedCaseInsensitiveContains(query) { return true }
+        if let delegated = entry.delegatedActor {
+            if delegated.displayName.localizedCaseInsensitiveContains(query) { return true }
+            if delegated.roleTitle.localizedCaseInsensitiveContains(query) { return true }
+            if delegated.modelIdentifier.localizedCaseInsensitiveContains(query) { return true }
+            if delegated.providerKind.localizedCaseInsensitiveContains(query) { return true }
+        }
         if entry.source.label.localizedCaseInsensitiveContains(query) { return true }
         for ann in entry.annotations {
             let resolvedAuthor = resolvedAuditActor(for: ann.author, in: store.operatorStore)
@@ -1427,6 +1566,13 @@ private struct ActivityLogEntryCard: View {
                     roleBadge
                         .fixedSize(horizontal: true, vertical: false)
                 }
+                if let delegated = entry.delegatedActor {
+                    Text("· 经由")
+                        .font(NetlasTheme.TypeScale.captionCompactRegular)
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                        .fixedSize()
+                    DelegatedAIActorBadge(delegated: delegated, compact: true)
+                }
                 sourceBadge
                 if let statutoryRiskBadge {
                     statutoryRiskBadge
@@ -1448,6 +1594,13 @@ private struct ActivityLogEntryCard: View {
                     actorNameView(actor)
                     if let roleBadge {
                         roleBadge
+                    }
+                    if let delegated = entry.delegatedActor {
+                        Text("· 经由")
+                            .font(NetlasTheme.TypeScale.captionCompactRegular)
+                            .foregroundStyle(NetlasTheme.Text.tertiary)
+                            .fixedSize()
+                        DelegatedAIActorBadge(delegated: delegated, compact: true)
                     }
 
                     Spacer(minLength: 8)
@@ -2230,7 +2383,6 @@ struct SelectiveRevertConfirmSheet: View {
         }
         .frame(width: 520)
         .frame(minHeight: 320, maxHeight: 580)
-        .background(WarmCanvasBackground())
         .onAppear {
             preflightResult = computePreflightResult()
         }

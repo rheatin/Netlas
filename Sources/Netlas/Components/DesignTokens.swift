@@ -737,3 +737,45 @@ extension View {
         }
     }
 }
+
+// MARK: - Liquid Glass Modal Sheet Chrome
+
+/// 统一 macOS 26 Tahoe Liquid Glass 弹窗底板：
+/// 清除系统不透明灰框（`.presentationBackground(.clear)`），并以 `.ultraThinMaterial`
+/// + 自适应柔雾层 + `.glassEffect(.regular, in: .rect)` + 顶部微高光边提供明暗双模式高对比度通透感。
+struct NetlasLiquidGlassSheetModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                    Rectangle()
+                        .fill(
+                            NetlasTheme.Surface.surfaceRaised
+                                .opacity(colorScheme == .dark ? 0.56 : 0.74)
+                        )
+                }
+                .glassEffect(.regular, in: .rect)
+                .ignoresSafeArea()
+            }
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(
+                        Color.white.opacity(colorScheme == .dark ? 0.14 : 0.72)
+                    )
+                    .frame(height: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .presentationBackground(.clear)
+    }
+}
+
+extension View {
+    /// 应用 Netlas 统一的 macOS 26 Tahoe Liquid Glass 弹窗底板。
+    func netlasLiquidGlassSheet() -> some View {
+        modifier(NetlasLiquidGlassSheetModifier())
+    }
+}

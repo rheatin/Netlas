@@ -18,6 +18,43 @@ struct ReleaseChangelogEntry: Identifiable, Equatable {
 enum ReleaseChangelog {
     static let entries: [ReleaseChangelogEntry] = [
         ReleaseChangelogEntry(
+            version: "0.8.0",
+            date: "2026-12-24",
+            headline: "原生悬浮 Liquid Glass AI 卷宗助理、macOS 26 Tahoe 双栏设置重构、全站弹窗毛玻璃统一与侧栏诉讼地位筛选",
+            highlights: [
+                ReleaseHighlight(
+                    id: "0.8.0-ai-ingestion",
+                    category: "AI 助理",
+                    title: "全链路 AI 卷宗解析与自然语言入库",
+                    detail: "支持 OpenAI / Anthropic / Gemini / Ollama 多协议端点、Keychain 密钥托管与发包前 PII 合规脱敏；本地直接解析 PDF、扫描件 Vision OCR 与 Excel/CSV 台账，提供 5 类智能分流、跨文档实体对齐、法定死线推算、双署名审计溯源与原子化批量入库。"
+                ),
+                ReleaseHighlight(
+                    id: "0.8.0-ai-floating-panel",
+                    category: "悬浮体验",
+                    title: "Liquid Glass 悬浮 AI 面板与全窗口静默拖放",
+                    detail: "将 AI 助手升级为原生悬浮毛玻璃面板（⌘⇧I / ⌥⌘V），采用 Spotlight 渐进式变形交互；在主窗口任意位置直接拖入文书文件，或从浏览器/微信/ERP 拖入选中文本即可自动唤起解析。"
+                ),
+                ReleaseHighlight(
+                    id: "0.8.0-tahoe-settings",
+                    category: "设置中心",
+                    title: "macOS 26 Tahoe 双栏设置与 AI 角色库重构",
+                    detail: "重构工作区设置与 AI 设置页面，采用左栏分组导航与分组卡片排布；支持粘贴端点地址自动探测协议与模型列表，并新增双列 AI 角色卡片墙与自定义指令编辑器。"
+                ),
+                ReleaseHighlight(
+                    id: "0.8.0-liquid-glass-modals",
+                    category: "视觉统一",
+                    title: "全站弹窗 Liquid Glass 工艺统一与侧栏底坞精简",
+                    detail: "全站 12 处业务弹窗与 ⌘K 快捷跳转统一升级为透底 Liquid Glass 表面、0.75pt 顶光高光边与一致边距；移除侧栏底坞重复 AI 按钮，让左下角操作人姓名完整显示。"
+                ),
+                ReleaseHighlight(
+                    id: "0.8.0-sidebar-search",
+                    category: "侧栏检索",
+                    title: "侧栏搜索与筛选命令栏合一及诉讼地位筛选",
+                    detail: "将侧栏搜索框与筛选操作收拢为统一命令栏，并新增按诉讼地位（原告、被告、被执行人等）快速过滤案件的能力。"
+                ),
+            ]
+        ),
+        ReleaseChangelogEntry(
             version: "0.7.2",
             date: "2026-12-22",
             headline: "网络图视口固定浮动案名与显隐开关、诉讼地位语义统一配色与完整下拉展示",

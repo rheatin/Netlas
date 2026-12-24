@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 节点状态：标签、图标与语义色唯一出处。
 /// 状态不只靠颜色：图标 + 文字标签让色盲用户也能分辨。
-enum NodeStatus: String, Codable, CaseIterable, Identifiable {
+enum NodeStatus: String, Codable, CaseIterable, Identifiable, Sendable {
     case notStarted
     case inProgress
     case waiting

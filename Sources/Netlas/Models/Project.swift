@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 项目配色：存枚举 rawValue，视图层再映射到 SwiftUI Color。
 /// `.custom` 的具体色值单独存放在 `Project.customColorHex`。
-enum ProjectColor: String, Codable, CaseIterable, Identifiable {
+enum ProjectColor: String, Codable, CaseIterable, Identifiable, Sendable {
     case blue
     case purple
     case green
@@ -78,7 +78,7 @@ enum RGBHex {
 
 /// 当事人诉讼地位（法律模板）：单选，与归属正交。
 /// 第三人暂不区分有无独立请求权，保持单项，避免过度建模。
-enum PartyRole: String, Codable, CaseIterable, Identifiable {
+enum PartyRole: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case plaintiff
     case defendant
     case thirdParty
@@ -107,7 +107,7 @@ enum PartyRole: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 当事人归属（办案视角的站队标记）：与诉讼地位正交——原告可能是我方，也可能是对方。
-enum PartySide: String, Codable, CaseIterable, Identifiable {
+enum PartySide: String, Codable, CaseIterable, Identifiable, Sendable {
     case ours
     case opposing
     case other
@@ -124,7 +124,7 @@ enum PartySide: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 项目 / 案件：一条时间轴泳道对应一个项目/案件。
-struct Project: Identifiable, Codable, Hashable {
+struct Project: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var name: String
     var color: ProjectColor
@@ -188,6 +188,8 @@ struct Project: Identifiable, Codable, Hashable {
     var financials: CaseFinancials?
     /// 经办人员引用（我方代理律师 / 对方代理律师 / 内部项目联系人）。
     var handlers: [CaseHandlerReference]
+    /// 案件关联的结构化财务票据（发票 / 收据 / 银行回单 / 诉讼费票据等）。
+    var vouchers: [FinancialVoucher]
 
     init(
         id: UUID = UUID(),
@@ -217,7 +219,8 @@ struct Project: Identifiable, Codable, Hashable {
         proceedings: [CaseProceeding] = [],
         currentProceedingID: UUID? = nil,
         financials: CaseFinancials? = nil,
-        handlers: [CaseHandlerReference] = []
+        handlers: [CaseHandlerReference] = [],
+        vouchers: [FinancialVoucher] = []
     ) {
         let resolvedStatus = caseStatus ?? (isArchived ? .closed : .active)
         self.id = id
@@ -248,6 +251,7 @@ struct Project: Identifiable, Codable, Hashable {
         self.currentProceedingID = currentProceedingID ?? proceedings.last?.id
         self.financials = financials
         self.handlers = handlers
+        self.vouchers = vouchers
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -255,7 +259,7 @@ struct Project: Identifiable, Codable, Hashable {
         case folderPath, folderBookmarkData, customFields
         case archiveNumber, caseStatus, businessProject, causeOfAction, caseSummary
         case registrationUnit, registrationUnitClosed, registrationDate
-        case riskHighlights, extraNote, proceedings, currentProceedingID, financials, handlers
+        case riskHighlights, extraNote, proceedings, currentProceedingID, financials, handlers, vouchers
     }
 
     init(from decoder: Decoder) throws {
@@ -295,10 +299,21 @@ struct Project: Identifiable, Codable, Hashable {
         self.currentProceedingID = try container.decodeIfPresent(UUID.self, forKey: .currentProceedingID)
         self.financials = try container.decodeIfPresent(CaseFinancials.self, forKey: .financials)
         self.handlers = try container.decodeIfPresent([CaseHandlerReference].self, forKey: .handlers) ?? []
+        self.vouchers = try container.decodeIfPresent([FinancialVoucher].self, forKey: .vouchers) ?? []
     }
 }
 
 extension Project {
+    /// 计入已履行金额的财务票据总额（仅汇总 `countsTowardFulfilled` 且金额非负有限的票据）。
+    var fulfilledVoucherSum: Double {
+        vouchers.reduce(0) { sum, voucher in
+            guard voucher.countsTowardFulfilled, voucher.amount.isFinite, voucher.amount >= 0 else {
+                return sum
+            }
+            return sum + voucher.amount
+        }
+    }
+
     /// 视图层统一入口：预设色或自定义色的最终显示颜色。
     var displayColor: Color { color.resolvedColor(customHex: customColorHex) }
 
@@ -498,6 +513,8 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
     var personIDs: Set<UUID> = []
     /// 案件状态筛选（默认全部在办，即在办 + 履行监控中，不含已结归档）。
     var statusFilter: CaseStatusFilter = .allActive
+    /// 诉讼身份多选筛选（空表示不限；非空时按 `project.effectivePartyRole` 取并集匹配）。
+    var partyRoles: Set<PartyRole> = []
 
     var trimmedSearch: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -507,10 +524,11 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         hasFilterCriteria || !selectedProjectIDs.isEmpty
     }
 
-    /// 统一筛选弹窗内启用的非默认维度数（时间、人员、状态、单位、项目、阶段各计 1 维）。
+    /// 统一筛选弹窗内启用的非默认维度数（时间、身份、人员、状态、单位、项目、阶段各计 1 维）。
     var activePopoverCriteriaCount: Int {
         var count = 0
         if timePreset != .all { count += 1 }
+        if !partyRoles.isEmpty { count += 1 }
         if !personIDs.isEmpty { count += 1 }
         if statusFilter != .allActive { count += 1 }
         if unit != nil { count += 1 }
@@ -519,7 +537,7 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
         return count
     }
 
-    /// 关键词、单位、阶段、业务项目、仅待办、时间、人员与状态是否至少有一项启用。多选集合不算筛选条件。
+    /// 关键词、单位、阶段、业务项目、仅待办、时间、人员、身份与状态是否至少有一项启用。多选集合不算筛选条件。
     var hasFilterCriteria: Bool {
         !trimmedSearch.isEmpty
             || unit != nil
@@ -527,6 +545,7 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
             || businessProject != nil
             || onlyWithActionableNodes
             || timePreset != .all
+            || !partyRoles.isEmpty
             || !personIDs.isEmpty
             || statusFilter != .allActive
     }
@@ -650,6 +669,14 @@ struct SidebarCaseFilter: Equatable, Hashable, Sendable {
                 parts.append("\(first) 等 \(personIDs.count) 人")
             } else {
                 parts.append("\(personIDs.count) 位人员")
+            }
+        }
+        if !partyRoles.isEmpty {
+            let ordered = PartyRole.allCases.filter { partyRoles.contains($0) }
+            if ordered.count <= 2 {
+                parts.append(ordered.map(\.label).joined(separator: "/"))
+            } else {
+                parts.append("\(ordered[0].label) 等 \(ordered.count) 身份")
             }
         }
         if let unit {

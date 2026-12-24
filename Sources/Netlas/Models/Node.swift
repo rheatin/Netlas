@@ -2,7 +2,7 @@ import Foundation
 
 /// 时间轴上的一个节点。纯数据结构，不依赖 UI。
 /// 依赖与跨案关联从 v2 起统一存于 `AppData.links`（单一事实源）。
-struct Node: Identifiable, Codable, Hashable {
+struct Node: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var title: String
     var projectID: UUID

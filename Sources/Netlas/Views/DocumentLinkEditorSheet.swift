@@ -77,6 +77,7 @@ struct DocumentLinkEditorSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: link == nil ? "添加" : "保存",

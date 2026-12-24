@@ -1552,6 +1552,7 @@ private struct MergePersonSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: "确认无损合并",

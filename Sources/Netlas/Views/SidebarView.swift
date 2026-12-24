@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SidebarCaseSortOrder: String, CaseIterable, Identifiable {
     case defaultOrder
@@ -27,6 +28,7 @@ struct SidebarView: View {
     @Bindable var store: AppStore
     @Binding var currentView: AppView
     @Environment(\.showOnboardingTour) private var showOnboardingTour
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var lastNonInboxView: AppView = .network
     @FocusState private var isSearchFocused: Bool
@@ -56,15 +58,6 @@ struct SidebarView: View {
         let statsByProject = projectNodeStatsByID(now: now)
         let focusedGroup = store.activeCaseGroup
 
-        let dimensionPool = store.caseFilter.statusFilter == .includingArchived
-            ? store.data.projects
-            : activeCases
-        let availableUnits = unitItems(from: dimensionPool)
-        let availableBusinessProjects = store.availableBusinessProjects(in: dimensionPool)
-        let availableStages = store.availableCaseStages(in: dimensionPool)
-        let unassignedCount = dimensionPool.filter {
-            projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
-        }.count
         let filteredActiveCases: [Project] = {
             if let focusedGroup {
                 let activeByID = Dictionary(uniqueKeysWithValues: activeCases.map { ($0.id, $0) })
@@ -99,6 +92,15 @@ struct SidebarView: View {
         }()
         let urgentCount = store.urgentBadgeCount(now: now)
         let hasOverdue = !store.overdueNodes(now: now).isEmpty
+        let showsScopeBars = AppView.workspaceViews.contains(currentView) || currentView == .inbox
+        let hasFilterChips = !store.data.projects.isEmpty && store.caseFilter.activePopoverCriteriaCount > 0
+        let hasSecondaryHeaderStrip = hasFilterChips || (showsScopeBars && (
+            focusedGroup != nil
+            || store.caseFilter.isActive
+            || isMultiSelectMode
+            || !store.caseFilter.selectedProjectIDs.isEmpty
+            || showOnboardingTour
+        ))
 
         ScrollView(.vertical, showsIndicators: true) {
             LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s2) {
@@ -264,27 +266,16 @@ struct SidebarView: View {
             .padding(.top, NetlasTheme.Space.s2)
             .padding(.bottom, 60)
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .background(NetlasTheme.Surface.headerBar)
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
-                // 默认态只有：搜索框 + 单行筛选/仅待办，活跃提示只在真正生效时出现。
-                VStack(spacing: 0) {
-                    searchBar
-                    if !store.data.projects.isEmpty {
-                        filterControlsBar(
-                            availableUnits: availableUnits,
-                            unassignedCount: unassignedCount,
-                            availableBusinessProjects: availableBusinessProjects,
-                            availableStages: availableStages
-                        )
-                        if store.caseFilter.activePopoverCriteriaCount > 0 {
-                            activeFilterChipsStrip
-                        }
-                    }
+                unifiedCommandBar(hasSecondaryHeaderStrip: hasSecondaryHeaderStrip)
+                if hasFilterChips {
+                    activeFilterChipsStrip
                 }
-                .onboardingTourAnchor(.sidebarFilters)
-                if AppView.workspaceViews.contains(currentView) || currentView == .inbox {
+                if showsScopeBars {
                     if let focusedGroup {
                         scopeHairline
                         groupScopeBar(focusedGroup)
@@ -308,9 +299,11 @@ struct SidebarView: View {
             }
             .background(NetlasTheme.Surface.headerBar)
             .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(NetlasTheme.Stroke.subtle)
-                    .frame(height: 1)
+                if hasSecondaryHeaderStrip {
+                    Rectangle()
+                        .fill(NetlasTheme.Stroke.subtle.opacity(0.65))
+                        .frame(height: 0.75)
+                }
             }
         }
         .overlay(alignment: .bottom) {
@@ -413,110 +406,107 @@ struct SidebarView: View {
             .padding(.horizontal, NetlasTheme.Space.s8)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: NetlasTheme.Space.s6) {
+    private func unifiedCommandBar(hasSecondaryHeaderStrip: Bool) -> some View {
+        let popoverCount = store.caseFilter.activePopoverCriteriaCount
+        return HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(NetlasTheme.TypeScale.bodySmall)
-                .foregroundStyle(NetlasTheme.Text.secondary)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    isSearchFocused || !store.caseFilter.searchText.isEmpty
+                        ? Color.accentColor
+                        : NetlasTheme.Text.tertiary
+                )
 
             TextField(
-                "筛选\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)或单位…",
+                "搜索\(store.vocabulary.projectNoun)…",
                 text: $store.caseFilter.searchText
             )
-                .textFieldStyle(.plain)
-                .font(NetlasTheme.TypeScale.bodyMedium)
-                .help("支持搜索\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号、单位或当事人")
-                .focused($isSearchFocused)
-                .onAppear {
-                    DispatchQueue.main.async {
-                        isSearchFocused = false
-                        (NSApp.keyWindow ?? NSApp.mainWindow)?.makeFirstResponder(nil)
-                    }
+            .textFieldStyle(.plain)
+            .font(NetlasTheme.TypeScale.bodySmall)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .focused($isSearchFocused)
+            .help("支持搜索\(store.vocabulary.projectNoun)、\(store.vocabulary.codeLabel)、项目、档案号、单位或当事人")
+            .onAppear {
+                DispatchQueue.main.async {
+                    isSearchFocused = false
+                    (NSApp.keyWindow ?? NSApp.mainWindow)?.makeFirstResponder(nil)
                 }
+            }
 
             if !store.caseFilter.searchText.isEmpty {
                 Button {
                     store.caseFilter.searchText = ""
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(NetlasTheme.Text.secondary)
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NetlasTheme.Text.tertiary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(NetlasInteractiveButtonStyle(
-                    role: .ghost,
-                    shape: .circle,
-                    horizontalPadding: 4,
-                    verticalPadding: 4
-                ))
+                .buttonStyle(.plain)
                 .help("清空筛选")
             }
+
+            if !store.data.projects.isEmpty {
+                Rectangle()
+                    .fill(NetlasTheme.Stroke.subtle)
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, 2)
+
+                HStack(spacing: 3) {
+                    SidebarInlineFilterButton(
+                        popoverCount: popoverCount,
+                        isPresented: $showFilterPopover
+                    ) {
+                        SidebarFilterPopover(
+                            store: store,
+                            onDismiss: { showFilterPopover = false }
+                        )
+                    }
+                    .help("按时间范围、诉讼身份、办理状态与案件维度全局筛选")
+
+                    SidebarInlineTodoToggle(
+                        isActive: store.caseFilter.onlyWithActionableNodes
+                    ) {
+                        store.caseFilter.onlyWithActionableNodes.toggle()
+                    }
+                    .help("仅显示有未完成节点的案件")
+                }
+                .fixedSize()
+            }
         }
-        .padding(.horizontal, NetlasTheme.Space.s12)
-        .padding(.vertical, NetlasTheme.Space.s6)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .frame(height: 32)
         .background(NetlasTheme.Surface.input, in: Capsule())
         .overlay {
-            Capsule()
-                .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 0.75)
-        }
-        .padding(.horizontal, NetlasTheme.Space.s8)
-        .padding(.top, NetlasTheme.Space.s8)
-        .padding(.bottom, NetlasTheme.Space.s6)
-    }
-
-    private func filterControlsBar(
-        availableUnits: [SidebarUnitItem],
-        unassignedCount: Int,
-        availableBusinessProjects: [(name: String, count: Int)],
-        availableStages: [(stage: String, count: Int)]
-    ) -> some View {
-        let popoverCount = store.caseFilter.activePopoverCriteriaCount
-        return HStack(spacing: NetlasTheme.Space.s6) {
-            SidebarFilterTriggerButton(
-                title: popoverCount > 0 ? "筛选 · \(popoverCount)" : "筛选",
-                isActive: popoverCount > 0,
-                isPresented: $showFilterPopover
-            ) {
-                SidebarFilterPopover(
-                    store: store,
-                    availableUnits: availableUnits,
-                    unassignedCount: unassignedCount,
-                    availableBusinessProjects: availableBusinessProjects,
-                    availableStages: availableStages,
-                    onDismiss: { showFilterPopover = false }
-                )
-            }
-            .help("按时间范围、涉及人员、办理状态与案件维度全局筛选")
-
-            CapsuleFilterToggle(
-                title: "仅待办",
-                isActive: store.caseFilter.onlyWithActionableNodes,
-                horizontalPadding: NetlasTheme.Space.s8
-            ) {
-                store.caseFilter.onlyWithActionableNodes.toggle()
-            }
-            .help("仅显示有未完成节点的案件")
-
-            Spacer(minLength: NetlasTheme.Space.s4)
-
-            if store.caseFilter.hasFilterCriteria {
-                Button("重置") {
-                    store.resetCaseFilter()
-                    isMultiSelectMode = false
-                }
-                .buttonStyle(NetlasInteractiveButtonStyle(
-                    role: .ghost,
-                    shape: .roundedRect(NetlasTheme.Radius.sm),
-                    horizontalPadding: NetlasTheme.Space.s6,
-                    verticalPadding: NetlasTheme.Space.s4
-                ))
-                .font(NetlasTheme.TypeScale.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-                .fixedSize()
-                .help("清除所有筛选条件并恢复全部在办案件")
+            if isSearchFocused {
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.68), lineWidth: 1.25)
+            } else {
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.12 : 0.72),
+                                NetlasTheme.Stroke.subtle,
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
             }
         }
-        .padding(.horizontal, NetlasTheme.Space.s8)
-        .padding(.bottom, popoverCount > 0 ? NetlasTheme.Space.s6 : NetlasTheme.Space.s8)
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.18 : 0.045),
+            radius: 2.5,
+            y: 1
+        )
+        .onboardingTourAnchor(.sidebarFilters)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, hasSecondaryHeaderStrip ? 6 : 8)
     }
 
     private var activeFilterChipsStrip: some View {
@@ -551,6 +541,15 @@ struct SidebarView: View {
                         title: person?.name ?? personNameMap[personID] ?? "未知人员"
                     ) {
                         store.caseFilter.personIDs.remove(personID)
+                    }
+                }
+
+                ForEach(PartyRole.allCases.filter { store.caseFilter.partyRoles.contains($0) }) { role in
+                    SidebarActiveFilterChip(
+                        systemImage: "person.text.rectangle",
+                        title: role.label
+                    ) {
+                        store.caseFilter.partyRoles.remove(role)
                     }
                 }
 
@@ -590,7 +589,7 @@ struct SidebarView: View {
                     }
                 }
             }
-            .padding(.horizontal, NetlasTheme.Space.s8)
+            .padding(.horizontal, 10)
         }
         .padding(.bottom, NetlasTheme.Space.s6)
     }
@@ -618,6 +617,9 @@ struct SidebarView: View {
             Spacer(minLength: 4)
 
             if selectedCount > 0 {
+                if store.caseFilter.hasFilterCriteria {
+                    resetFilterButton
+                }
                 Button("取消多选") {
                     store.clearCaseSelection()
                     isMultiSelectMode = false
@@ -636,10 +638,29 @@ struct SidebarView: View {
                 .foregroundStyle(Color.accentColor)
                 .fixedSize()
                 .help("退出多选模式")
+            } else if store.caseFilter.hasFilterCriteria {
+                resetFilterButton
             }
         }
         .padding(.horizontal, NetlasTheme.Space.s8)
         .padding(.bottom, NetlasTheme.Space.s6)
+    }
+
+    private var resetFilterButton: some View {
+        Button("重置") {
+            store.resetCaseFilter()
+            isMultiSelectMode = false
+        }
+        .buttonStyle(NetlasInteractiveButtonStyle(
+            role: .ghost,
+            shape: .capsule,
+            horizontalPadding: NetlasTheme.Space.s6,
+            verticalPadding: NetlasTheme.Space.s2
+        ))
+        .font(NetlasTheme.TypeScale.caption.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .fixedSize()
+        .help("清除所有筛选条件并恢复全部在办案件")
     }
 
     private func groupScopeBar(_ group: SavedCaseGroup) -> some View {
@@ -1056,6 +1077,12 @@ struct SidebarView: View {
             },
             onDelete: {
                 pendingDeleteProject = project
+            },
+            onOpenAIWorkbench: {
+                store.openAIWorkbench(lockingProjectID: project.id)
+            },
+            onDropFiles: { providers in
+                store.handleAIDrop(providers: providers, lockingProjectID: project.id)
             }
         )
     }
@@ -1142,12 +1169,6 @@ struct SidebarView: View {
         }
     }
 
-    private func projectUnitKey(_ project: Project) -> String {
-        let unit = project.ledgerRegistrationUnit?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return unit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : unit
-    }
-
     private func savedGroupValidCount(_ group: SavedCaseGroup) -> Int {
         group.projectIDs.reduce(into: 0) { count, projectID in
             guard let project = store.project(with: projectID), !project.isArchived else {
@@ -1159,25 +1180,6 @@ struct SidebarView: View {
 
     private func isSavedGroupSelected(_ group: SavedCaseGroup) -> Bool {
         AppView.workspaceViews.contains(currentView) && store.focusedCaseGroupID == group.id
-    }
-
-    private func unitItems(from projects: [Project]) -> [SidebarUnitItem] {
-        let grouped = Dictionary(
-            grouping: projects.filter {
-                projectUnitKey($0) != SidebarCaseFilter.unassignedUnitKey
-            },
-            by: projectUnitKey
-        )
-        return grouped.map {
-            SidebarUnitItem(unit: $0.key, count: $0.value.count)
-        }.sorted(by: unitItemSort)
-    }
-
-    private func unitItemSort(_ lhs: SidebarUnitItem, _ rhs: SidebarUnitItem) -> Bool {
-        if lhs.unit == SidebarCaseFilter.unassignedUnitKey { return false }
-        if rhs.unit == SidebarCaseFilter.unassignedUnitKey { return true }
-        if lhs.count != rhs.count { return lhs.count > rhs.count }
-        return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
     }
 
     // MARK: - Cached Row Stats
@@ -1227,10 +1229,9 @@ private struct SidebarUnitItem: Identifiable {
     var id: String { unit }
 }
 
-/// 侧栏顶部「筛选」24pt 胶囊触发按钮（与 `CapsuleMenuButton` 几何、描边与悬停态完全一致）。
-private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
-    let title: String
-    let isActive: Bool
+/// 侧栏内嵌于命令胶囊右侧的 24pt 全局筛选触发器（无激活条件时仅图标，有条件时展开计数徽标）。
+private struct SidebarInlineFilterButton<PopoverContent: View>: View {
+    let popoverCount: Int
     @Binding var isPresented: Bool
     @ViewBuilder let popoverContent: () -> PopoverContent
 
@@ -1240,38 +1241,99 @@ private struct SidebarFilterTriggerButton<PopoverContent: View>: View {
         Button {
             isPresented.toggle()
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-
-                Text(title)
-                    .font(isActive ? NetlasTheme.TypeScale.caption.weight(.semibold) : NetlasTheme.TypeScale.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(isActive ? Color.accentColor : NetlasTheme.Text.primary.opacity(0.84))
-                    .lineLimit(1)
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(isActive ? Color.accentColor.opacity(0.85) : NetlasTheme.Text.secondary)
+            Group {
+                if popoverCount > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("\(popoverCount)")
+                            .font(.system(size: 11, weight: .bold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .frame(height: 24)
+                    .background(
+                        Capsule().fill(
+                            Color.accentColor.opacity(isHovered || isPresented ? 0.22 : 0.16)
+                        )
+                    )
+                    .overlay {
+                        Capsule().strokeBorder(Color.accentColor.opacity(0.36), lineWidth: 0.75)
+                    }
+                } else {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            isHovered || isPresented
+                                ? NetlasTheme.Text.primary
+                                : NetlasTheme.Text.secondary
+                        )
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Capsule().fill(
+                                isHovered || isPresented ? NetlasTheme.Control.hover : Color.clear
+                            )
+                        )
+                }
             }
-            .padding(.horizontal, 9)
-            .frame(height: 24)
-            .background(
-                Capsule().fill(
-                    isActive
-                        ? Color.accentColor.opacity(isHovered || isPresented ? 0.20 : 0.14)
-                        : (isHovered || isPresented ? NetlasTheme.Control.hover : NetlasTheme.Control.fill)
-                )
-            )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
         .onHover { isHovered = $0 }
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             popoverContent()
         }
+    }
+}
+
+/// 侧栏内嵌于命令胶囊右侧的 24pt「待办」快捷切换胶囊。
+private struct SidebarInlineTodoToggle: View {
+    let isActive: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isActive {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                }
+
+                Text("待办")
+                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(
+                        isActive
+                            ? Color.accentColor
+                            : (isHovered ? NetlasTheme.Text.primary : NetlasTheme.Text.secondary)
+                    )
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .background(
+                Capsule().fill(
+                    isActive
+                        ? Color.accentColor.opacity(isHovered ? 0.22 : 0.16)
+                        : (isHovered ? NetlasTheme.Control.hover : NetlasTheme.Control.fill.opacity(0.65))
+                )
+            )
+            .overlay {
+                Capsule().strokeBorder(
+                    isActive ? Color.accentColor.opacity(0.38) : Color.clear,
+                    lineWidth: 0.75
+                )
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .animation(NetlasTheme.Motion.hover, value: isHovered)
     }
 }
 
@@ -1316,37 +1378,33 @@ private struct SidebarActiveFilterChip: View {
     }
 }
 
-/// 侧栏统一全局筛选弹窗：时间范围 / 涉及人员 / 办理状态 / 案件维度。
+/// 侧栏统一全局筛选弹窗：时间范围 / 诉讼身份 / 办理状态 / 案件维度。
 private struct SidebarFilterPopover: View {
     @Bindable var store: AppStore
-    let availableUnits: [SidebarUnitItem]
-    let unassignedCount: Int
-    let availableBusinessProjects: [(name: String, count: Int)]
-    let availableStages: [(stage: String, count: Int)]
     let onDismiss: () -> Void
 
-    @State private var personSearchText = ""
+    @State private var availableUnits: [SidebarUnitItem] = []
+    @State private var unassignedCount: Int = 0
+    @State private var availableStages: [(stage: String, count: Int)] = []
     @State private var showStartDatePicker = false
     @State private var showEndDatePicker = false
 
     private let popoverWidth: CGFloat = 332
-    private let maxBodyHeight: CGFloat = 572
 
     var body: some View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-            ViewThatFits(in: .vertical) {
-                sectionsBody
-                ScrollView(.vertical, showsIndicators: true) {
-                    sectionsBody
-                }
-                .frame(height: maxBodyHeight)
-            }
-            .frame(maxHeight: maxBodyHeight)
+            sectionsBody
         }
         .frame(width: popoverWidth)
-        .frame(maxHeight: 620)
+        .onAppear { refreshDimensionOptions() }
+        .onChange(of: store.dataRevision) { _, _ in
+            refreshDimensionOptions()
+        }
+        .onChange(of: store.caseFilter.statusFilter) { _, _ in
+            refreshDimensionOptions()
+        }
     }
 
     // MARK: - Header
@@ -1394,9 +1452,13 @@ private struct SidebarFilterPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             timeRangeSection
             Divider().opacity(0.6)
-            personsSection
+            partyRoleSection
             Divider().opacity(0.6)
             statusSection
+            if !store.caseFilter.personIDs.isEmpty {
+                Divider().opacity(0.6)
+                selectedPersonsSection
+            }
             Divider().opacity(0.6)
             dimensionsSection
         }
@@ -1575,29 +1637,17 @@ private struct SidebarFilterPopover: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Section 2: 涉及人员
+    // MARK: - Section 2: 诉讼身份
 
-    private var personsSection: some View {
-        let trimmedQuery = personSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let grouped = filteredPersonGroups(query: trimmedQuery)
-        let selectedIDs = sortedSelectedPersonIDs
-
+    private var partyRoleSection: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel("涉及人员")
-                if !selectedIDs.isEmpty {
-                    Text("已选 \(selectedIDs.count)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                }
+                sectionLabel("诉讼身份")
                 Spacer(minLength: 4)
-                if !selectedIDs.isEmpty {
-                    Button("清空") {
-                        store.caseFilter.personIDs.removeAll()
+                if !store.caseFilter.partyRoles.isEmpty {
+                    Button("不限") {
+                        store.caseFilter.partyRoles.removeAll()
                     }
                     .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
                     .font(NetlasTheme.TypeScale.caption)
@@ -1605,113 +1655,55 @@ private struct SidebarFilterPopover: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-
-                TextField("搜索当事人、律师或联系人…", text: $personSearchText)
-                    .textFieldStyle(.plain)
-                    .font(NetlasTheme.TypeScale.bodySmall)
-
-                if !personSearchText.isEmpty {
-                    Button {
-                        personSearchText = ""
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(NetlasTheme.Text.secondary)
-                    }
-                    .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .circle, horizontalPadding: 4, verticalPadding: 4))
-                }
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(NetlasTheme.Surface.surfaceSubtle, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(NetlasTheme.Stroke.subtle, lineWidth: 1)
-            }
-
-            if !selectedIDs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(selectedIDs, id: \.self) { personID in
-                            let person = store.person(id: personID)
-                            SidebarActiveFilterChip(
-                                systemImage: person?.kind.systemImage ?? "person",
-                                title: person?.name ?? store.personNameMap[personID] ?? "未知人员"
-                            ) {
-                                store.caseFilter.personIDs.remove(personID)
-                            }
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(PartyRole.allCases) { role in
+                    let isSelected = store.caseFilter.partyRoles.contains(role)
+                    FilterPopoverPill(
+                        title: role.label,
+                        isSelected: isSelected,
+                        tint: role.netlasTone.foreground
+                    ) {
+                        if isSelected {
+                            store.caseFilter.partyRoles.remove(role)
+                        } else {
+                            store.caseFilter.partyRoles.insert(role)
                         }
                     }
                 }
             }
-
-            Group {
-                if grouped.isEmpty {
-                    Text(trimmedQuery.isEmpty ? "暂无涉案人员" : "未找到匹配的人员")
-                        .font(NetlasTheme.TypeScale.bodySmall)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                } else {
-                    ViewThatFits(in: .vertical) {
-                        personGroupsList(grouped)
-                        ScrollView(.vertical, showsIndicators: true) {
-                            personGroupsList(grouped)
-                        }
-                        .frame(height: 112)
-                    }
-                    .frame(maxHeight: 112)
-                }
-            }
-            .background(
-                NetlasTheme.Surface.surfaceSubtle,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
         }
     }
 
-    private func personGroupsList(_ groups: [(title: String, persons: [Person])]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(groups, id: \.title) { group in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(group.title)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 3)
+    // MARK: - 已选人员（从人员库/关系图谱跳转筛选时展示）
 
-                    ForEach(group.persons) { person in
-                        let isSelected = store.caseFilter.personIDs.contains(person.id)
-                        CapsuleMenuOptionRow(
-                            title: person.name,
-                            trailingText: "\(store.caseCount(forPerson: person.id)) 案",
-                            systemImage: person.kind.systemImage,
-                            iconColor: sidebarPersonKindTint(person.kind),
-                            isSelected: isSelected
+    private var selectedPersonsSection: some View {
+        let selectedIDs = sortedSelectedPersonIDs
+        let personNameMap = store.personNameMap
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                sectionLabel("已选人员")
+                Spacer(minLength: 4)
+                Button("清空") {
+                    store.caseFilter.personIDs.removeAll()
+                }
+                .buttonStyle(NetlasInteractiveButtonStyle(role: .ghost, shape: .roundedRect(NetlasTheme.Radius.sm), horizontalPadding: NetlasTheme.Space.s6, verticalPadding: NetlasTheme.Space.s2))
+                .font(NetlasTheme.TypeScale.caption)
+                .foregroundStyle(Color.accentColor)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(selectedIDs, id: \.self) { personID in
+                        let person = store.person(id: personID)
+                        SidebarActiveFilterChip(
+                            systemImage: person?.kind.systemImage ?? "person",
+                            title: person?.name ?? personNameMap[personID] ?? "未知人员"
                         ) {
-                            if isSelected {
-                                store.caseFilter.personIDs.remove(person.id)
-                            } else {
-                                store.caseFilter.personIDs.insert(person.id)
-                            }
+                            store.caseFilter.personIDs.remove(personID)
                         }
                     }
                 }
             }
-        }
-        .padding(5)
-    }
-
-    private func filteredPersonGroups(query: String) -> [(title: String, persons: [Person])] {
-        let base = store.filterablePersonsGrouped
-        guard !query.isEmpty else { return base }
-        return base.compactMap { group in
-            let matches = group.persons.filter { $0.matches(query: query) }
-            return matches.isEmpty ? nil : (title: group.title, persons: matches)
         }
     }
 
@@ -1750,7 +1742,6 @@ private struct SidebarFilterPopover: View {
 
     private var dimensionsSection: some View {
         let hasUnitOptions = !availableUnits.isEmpty || unassignedCount > 0 || store.caseFilter.unit != nil
-        let hasProjectOptions = !availableBusinessProjects.isEmpty || store.caseFilter.businessProject != nil
         let hasStageOptions = !availableStages.isEmpty || store.caseFilter.stage != nil
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -1794,37 +1785,6 @@ private struct SidebarFilterPopover: View {
                             ) {
                                 store.caseFilter.unit = SidebarCaseFilter.unassignedUnitKey
                                 dismiss()
-                            }
-                        }
-                    }
-                }
-
-                dimensionRow("涉案项目") {
-                    FilterPopoverSelectButton(
-                        title: store.caseFilter.businessProject ?? (hasProjectOptions ? "全部项目" : "暂无项目"),
-                        isPlaceholder: store.caseFilter.businessProject == nil,
-                        isActive: store.caseFilter.businessProject != nil,
-                        isDisabled: !hasProjectOptions,
-                        popoverMinWidth: 224
-                    ) { dismiss in
-                        CapsuleMenuOptionRow(
-                            title: "全部项目",
-                            isSelected: store.caseFilter.businessProject == nil
-                        ) {
-                            store.caseFilter.businessProject = nil
-                            dismiss()
-                        }
-                        if !availableBusinessProjects.isEmpty {
-                            Divider().padding(.vertical, 2)
-                            ForEach(availableBusinessProjects, id: \.name) { item in
-                                CapsuleMenuOptionRow(
-                                    title: item.name,
-                                    trailingText: "\(item.count)",
-                                    isSelected: store.caseFilter.businessProject == item.name
-                                ) {
-                                    store.caseFilter.businessProject = item.name
-                                    dismiss()
-                                }
                             }
                         }
                     }
@@ -1889,11 +1849,48 @@ private struct SidebarFilterPopover: View {
         store.caseFilter.timeBasis = .nodeDeadline
         store.caseFilter.customStartDate = nil
         store.caseFilter.customEndDate = nil
+        store.caseFilter.partyRoles.removeAll()
         store.caseFilter.personIDs.removeAll()
         store.caseFilter.statusFilter = .allActive
         store.caseFilter.unit = nil
         store.caseFilter.businessProject = nil
         store.caseFilter.stage = nil
+    }
+
+    private func refreshDimensionOptions() {
+        let pool = store.caseFilter.statusFilter == .includingArchived
+            ? store.data.projects
+            : store.data.projects.filter { !$0.isArchived }
+        availableUnits = Self.unitItems(from: pool)
+        unassignedCount = pool.filter {
+            Self.projectUnitKey($0) == SidebarCaseFilter.unassignedUnitKey
+        }.count
+        availableStages = store.availableCaseStages(in: pool)
+    }
+
+    private static func projectUnitKey(_ project: Project) -> String {
+        let unit = project.ledgerRegistrationUnit?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return unit.isEmpty ? SidebarCaseFilter.unassignedUnitKey : unit
+    }
+
+    private static func unitItems(from projects: [Project]) -> [SidebarUnitItem] {
+        let grouped = Dictionary(
+            grouping: projects.filter {
+                projectUnitKey($0) != SidebarCaseFilter.unassignedUnitKey
+            },
+            by: projectUnitKey
+        )
+        return grouped.map {
+            SidebarUnitItem(unit: $0.key, count: $0.value.count)
+        }.sorted(by: unitItemSort)
+    }
+
+    private static func unitItemSort(_ lhs: SidebarUnitItem, _ rhs: SidebarUnitItem) -> Bool {
+        if lhs.unit == SidebarCaseFilter.unassignedUnitKey { return false }
+        if rhs.unit == SidebarCaseFilter.unassignedUnitKey { return true }
+        if lhs.count != rhs.count { return lhs.count > rhs.count }
+        return lhs.unit.localizedStandardCompare(rhs.unit) == .orderedAscending
     }
 
     private func formatSlashDate(_ date: Date) -> String {
@@ -2005,21 +2002,12 @@ private struct FilterPopoverSelectButton<PopoverContent: View>: View {
                     }
                     .padding(6)
                 }
+                .scrollIndicators(.visible)
                 .frame(minWidth: popoverMinWidth, maxWidth: popoverMaxWidth)
                 .frame(height: popoverMaxHeight)
             }
             .frame(maxHeight: popoverMaxHeight)
         }
-    }
-}
-
-private func sidebarPersonKindTint(_ kind: PersonKind) -> Color {
-    switch kind {
-    case .natural: return .blue
-    case .legalEntity: return .indigo
-    case .otherOrganization: return .purple
-    case .lawyer: return .teal
-    case .internalContact: return .orange
     }
 }
 
@@ -2296,8 +2284,11 @@ private struct SidebarActiveCaseRow: View {
     let onViewActivityLog: () -> Void
     let onToggleArchive: () -> Void
     let onDelete: () -> Void
+    let onOpenAIWorkbench: () -> Void
+    let onDropFiles: ([NSItemProvider]) -> Bool
 
     @State private var isHovered = false
+    @State private var isDropTargeted = false
 
     private var ratio: Double {
         nodeCount > 0 ? Double(doneCount) / Double(nodeCount) : 0
@@ -2423,9 +2414,15 @@ private struct SidebarActiveCaseRow: View {
         .background {
             SidebarRowSelectionBackground(
                 isSelected: isSelected || isMultiSelected,
-                isHovered: isHovered,
+                isHovered: isHovered || isDropTargeted,
                 cornerRadius: NetlasTheme.Radius.md
             )
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+            }
         }
         .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous))
         .onTapGesture {
@@ -2438,8 +2435,12 @@ private struct SidebarActiveCaseRow: View {
         .onHover { isHovered = $0 }
         .help(rowHelpText)
         .draggable(project.id.uuidString)
+        .onDrop(of: AppStore.aiAcceptedDropTypes, isTargeted: $isDropTargeted) { providers in
+            onDropFiles(providers)
+        }
         .contextMenu {
             Button("查看\(projectNoun)卷宗概览", action: onOpenDossier)
+            Button("AI 识别文书归入本案…", action: onOpenAIWorkbench)
             Button(isPinned ? "取消置顶" : "置顶此\(projectNoun)", action: onTogglePin)
             Button(
                 isMultiSelected ? "移出多选聚焦" : "加入多选聚焦",
@@ -2605,6 +2606,7 @@ private struct CaseGroupMembersSheet: View {
     let group: SavedCaseGroup
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
     @State private var selectedIDs: Set<UUID>
 
@@ -2685,7 +2687,9 @@ private struct CaseGroupMembersSheet: View {
                 .padding(.horizontal, NetlasTheme.Space.s16)
                 .padding(.vertical, NetlasTheme.Space.s12)
 
-                Divider()
+                Rectangle()
+                    .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                    .frame(height: 0.75)
 
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: NetlasTheme.Space.s4) {
@@ -2705,7 +2709,6 @@ private struct CaseGroupMembersSheet: View {
                 }
                 .frame(minHeight: 260, maxHeight: 380)
             }
-            .background(NetlasTheme.Surface.surfaceSubtle)
         } footer: {
             ModalSheetConfirmFooter(
                 primaryTitle: "保存",
@@ -2772,7 +2775,9 @@ private struct CaseGroupMembersSheet: View {
             .padding(.horizontal, NetlasTheme.Space.s8)
             .padding(.vertical, NetlasTheme.Space.s6)
             .background(
-                isSelected ? Color.accentColor.opacity(0.10) : NetlasTheme.Surface.surface,
+                isSelected
+                    ? Color.accentColor.opacity(0.12)
+                    : NetlasTheme.Surface.surfaceRaised.opacity(colorScheme == .dark ? 0.68 : 0.82),
                 in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.md, style: .continuous)
             )
             .overlay {

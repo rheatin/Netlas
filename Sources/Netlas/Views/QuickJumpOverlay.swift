@@ -157,6 +157,7 @@ struct QuickJumpOverlay: View {
 
     var body: some View {
         let rows = currentRows()
+        let cardShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return ZStack {
             Color.black.opacity(0.28)
                 .ignoresSafeArea()
@@ -168,9 +169,32 @@ struct QuickJumpOverlay: View {
             card(rows: rows)
                 .frame(width: 560)
                 .frame(maxHeight: 460)
-                .contentShape(RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: NetlasTheme.Radius.xl, style: .continuous))
-                .shadow(color: .black.opacity(0.28), radius: 26, y: 12)
+                .background {
+                    ZStack {
+                        cardShape.fill(.ultraThinMaterial)
+                        cardShape.fill(
+                            NetlasTheme.Surface.surfaceRaised
+                                .opacity(colorScheme == .dark ? 0.56 : 0.74)
+                        )
+                    }
+                }
+                .glassEffect(.regular, in: cardShape)
+                .clipShape(cardShape)
+                .overlay {
+                    cardShape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.16 : 0.75),
+                                NetlasTheme.Stroke.subtle,
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    )
+                }
+                .contentShape(cardShape)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.38 : 0.22), radius: 28, y: 12)
                 .onKeyPress(.downArrow) {
                     moveSelection(by: 1, rows: currentRows())
                     return .handled
@@ -283,7 +307,9 @@ struct QuickJumpOverlay: View {
             .padding(.horizontal, NetlasTheme.Space.s16)
             .padding(.vertical, NetlasTheme.Space.s12)
 
-            Divider()
+            Rectangle()
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
 
             HStack {
                 Text(resultHeader(count: rows.count))
@@ -330,8 +356,8 @@ struct QuickJumpOverlay: View {
             }
 
             Rectangle()
-                .fill(NetlasTheme.Stroke.subtle)
-                .frame(height: 0.5)
+                .fill(NetlasTheme.Stroke.subtle.opacity(0.55))
+                .frame(height: 0.75)
 
             HStack {
                 Text("↩ 聚焦定位 · ⌘↩ 关系图谱 · ↑↓ 选择 · Esc 关闭")
@@ -340,7 +366,8 @@ struct QuickJumpOverlay: View {
                 Spacer()
             }
             .padding(.horizontal, NetlasTheme.Space.s16)
-            .frame(height: 24)
+            .frame(height: 26)
+            .background(NetlasTheme.Surface.headerBar.opacity(0.28))
         }
     }
 

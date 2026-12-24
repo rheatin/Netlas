@@ -9,7 +9,7 @@ struct ExtractedShareLink: Equatable {
 /// 节点上的一条文档外链（链接式接入）：名称 + URL，点击用默认浏览器打开。
 /// 面向 WPS 金山文档等云文档的分享链接——个人版无公开 API 可对接，故只存链接不存文件。
 /// 与 `DocumentAttachment`（本地文件 Bookmark 引用）是两条独立通道，互不影响。
-struct DocumentLink: Identifiable, Codable, Hashable {
+struct DocumentLink: Identifiable, Codable, Hashable, Sendable {
     var id: UUID = UUID()
     var name: String
     /// 备注（可选）：用于在 ⌘K 中按备注定位外链。
